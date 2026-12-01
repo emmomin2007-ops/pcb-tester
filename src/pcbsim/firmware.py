@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +30,11 @@ def find_pio() -> str:
     env = os.environ.get("PCBSIM_PIO")
     if env and Path(env).exists():
         return env
+    # Primeiro o pio do mesmo ambiente Python (venv), depois o do PATH.
+    for name in ("pio", "platformio"):
+        local = Path(sys.executable).parent / name
+        if local.exists():
+            return str(local)
     for name in ("pio", "platformio"):
         found = shutil.which(name)
         if found:

@@ -26,6 +26,8 @@ vermelho no GPIO2) e o sketch Arduino que o faz piscar.
 
 ## Instalar no Mac
 
+Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo.
+
 ```sh
 brew install libgcrypt glib pixman sdl2 libslirp   # bibliotecas do QEMU
 python3 -m venv .venv && source .venv/bin/activate
@@ -33,6 +35,10 @@ pip install -e '.[firmware,dev]'                   # pcbsim + PlatformIO + pytes
 pcbsim instalar-qemu                               # QEMU da Espressif em ~/.pcbsim/qemu
 pcbsim verificar
 ```
+
+Se aparecer `No module named 'pcbsim'`: o macOS marcou o ficheiro `.pth` do venv
+como oculto e o Python 3.13+ ignora-o. Corrige com
+`chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
 
 O KiCad 7+ é opcional: se estiver em `/Applications/KiCad`, o `kicad-cli` é
 usado automaticamente.
