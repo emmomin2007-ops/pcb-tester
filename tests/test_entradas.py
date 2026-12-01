@@ -50,6 +50,9 @@ class _RunnerFalso:
     def reset(self):
         self.resets += 1
 
+    def hold_reset(self):
+        self.parado = True
+
 
 def test_premir_muda_o_gpio_e_o_reset_reinicia():
     amb, _, _ = build_environment(kicad.load(RELES, use_kicad_cli=False), RELES)
@@ -64,7 +67,7 @@ def test_premir_muda_o_gpio_e_o_reset_reinicia():
     sim.entrada("SW2", False)
     assert sim.runner.niveis[-1] == {0: 1}
     sim.entrada("SW1", True)
-    assert sim.runner.resets == 0  # o chip só volta a arrancar quando se larga
+    assert sim.runner.resets == 0 and sim.runner.parado  # parado enquanto se carrega; arranca ao largar
     sim.entrada("SW1", False)
     assert sim.runner.resets == 1
 

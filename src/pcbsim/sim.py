@@ -282,7 +282,9 @@ class Simulacao:
                 if m.set(valor):
                     if self.runner.running() and not self.ambiente.alimentacao:
                         if m.p.tipo == "reset":
-                            if not m.ativo:  # ao largar o botão, o chip volta a arrancar
+                            if m.ativo:  # EN a 0: o chip para e as saídas soltam-se
+                                self.runner.hold_reset()
+                            else:  # ao largar o botão, o chip volta a arrancar
                                 self.runner.reset()
                         else:
                             self.runner.set_inputs(self._niveis())

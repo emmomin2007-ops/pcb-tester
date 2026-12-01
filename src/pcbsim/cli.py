@@ -49,6 +49,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} {p.tipo} NÃO FUNCIONA na placa ({onde})")
         elif p.gpio < 0 and p.tipo == "led":
             print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
+        elif p.tipo == "reset":
+            print(f"  Periférico: {p.ref} botão de reset no pino EN ({onde})")
         elif p.tipo in ("fonte", "bateria"):
             print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
         elif p.ativo in ("nunca", "sempre"):

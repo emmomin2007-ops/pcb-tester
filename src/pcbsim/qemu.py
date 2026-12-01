@@ -410,6 +410,16 @@ class QemuRunner:
         """Botão de reset (EN): reinicia o chip, como na placa."""
         if self._qmp is not None:
             self._qmp.cmd("system_reset")
+            self._qmp.cmd("cont")
+
+    def hold_reset(self) -> None:
+        """EN a 0: o chip para e os pinos ficam soltos (saídas desligadas) até se largar."""
+        if self._qmp is None:
+            return
+        self._qmp.cmd("stop")
+        time.sleep(0.1)  # deixar chegar o rasto das escritas feitas antes de parar
+        self.tracker.write(GPIO_ENABLE, 0)
+        self.tracker.write(GPIO_ENABLE1, 0)
 
     def _connect_serial(self, timeout: float = 10.0) -> socket.socket:
         deadline = time.monotonic() + timeout
