@@ -2,7 +2,7 @@
 
 Simulador de PCBs com o firmware real do MCU. Importa o esquemático, compila o
 projeto do microcontrolador, corre-o num emulador e mostra o estado de cada
-periférico numa bancada virtual. A IA só prepara o ambiente (fase 1, via MCP);
+periférico numa janela própria com a PCB física em 3D. A IA só prepara o ambiente (fase 1, via MCP);
 a simulação corre sem IA.
 
 Plano completo: https://claude.ai/artifact/WwpER242BZ8ugm4CEXf3dP
@@ -15,14 +15,20 @@ Objetivo: o LED do esquemático pisca com o código real, no Mac.
 | --- | --- | --- |
 | Importação KiCad | `src/pcbsim/kicad.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma folha) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
 | Modelo interno | `src/pcbsim/netlist.py` | Componentes, pinos e nets; todos os formatos convertem para isto |
-| Análise da placa | `src/pcbsim/board.py` | Encontra o ESP32, mapeia pinos para GPIO, encontra LEDs (diretos ou com resistência em série) e gera avisos (LED sem resistência, GPIO só-entrada, pinos de strapping) |
+| Análise da placa | `src/pcbsim/board.py` | Encontra o ESP32, mapeia pinos para GPIO, encontra LEDs (diretos, com resistência, via optoacoplador ou transístor), relés e os periféricos ligados aos conectores (cargas nos contactos dos relés, fontes e baterias) e gera avisos (GPIO só-entrada, pinos de strapping) |
+| Placa física | `src/pcbsim/kicad_pcb.py` | Lê o `.kicad_pcb`: contorno, furos, componentes, pads, pistas, vias, zonas e serigrafia |
 | Firmware | `src/pcbsim/firmware.py` | `pio run` + metadados do PlatformIO para juntar bootloader, partições e aplicação numa flash de 4 MB |
 | Emulador | `src/pcbsim/qemu.py` | QEMU da Espressif (`-machine esp32`). O estado dos GPIO é reconstruído a partir do rasto de escritas MMIO (`-trace memory_region_ops_write`), porque o modelo de GPIO do ESP32 clássico no QEMU não guarda as saídas |
-| Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos de periféricos (LED, por agora) e emite eventos |
-| Bancada | `src/pcbsim/server.py`, `src/pcbsim/ui/index.html` | Página local com um cartão por periférico, avisos e monitor série |
+| Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria) e emite eventos |
+| App | `src/pcbsim/cli.py`, `src/pcbsim/server.py`, `src/pcbsim/ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js); os periféricos ligados aos conectores ficam num painel à direita, com os avisos e o monitor série. Não abre o browser |
 
-Exemplo: `examples/blink/` tem um esquemático (ESP32-WROOM-32, R1 de 330 Ω, LED
-vermelho no GPIO2) e o sketch Arduino que o faz piscar.
+Exemplos:
+
+- `examples/reles-4-canais/`: placa real de 4 relés com ESP32 (projeto aberto de
+  leomanangka, licença CERN-OHL-P, ver `ORIGEM.md`) e um firmware que liga os
+  relés em sequência.
+- `examples/blink/`: placa mínima (ESP32-WROOM-32, LED no GPIO2 e um LED
+  externo no conector J1).
 
 ## Instalar no Mac
 
@@ -30,15 +36,16 @@ Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo.
 
 ```sh
 brew install libgcrypt glib pixman sdl2 libslirp   # bibliotecas do QEMU
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e '.[firmware,dev]'                   # pcbsim + PlatformIO + pytest + graphify
+python3 -m venv ~/.venvs/pcb-tester && source ~/.venvs/pcb-tester/bin/activate
+pip install -e '.[firmware,dev]'                   # pcbsim + pywebview + PlatformIO + pytest + graphify
 pcbsim instalar-qemu                               # QEMU da Espressif em ~/.pcbsim/qemu
 pcbsim verificar
 ```
 
-Se aparecer `No module named 'pcbsim'`: o macOS marcou o ficheiro `.pth` do venv
-como oculto e o Python 3.13+ ignora-o. Corrige com
-`chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
+O venv fica fora da pasta do projeto de propósito: dentro de `~/Documents` (com
+o iCloud) o macOS marca os ficheiros `.pth` como ocultos e o Python 3.13+
+ignora-os, o que dá `No module named 'pcbsim'`. Se já tiveres um `.venv` no
+projeto, corrige com `chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
 
 O KiCad 7+ é opcional: se estiver em `/Applications/KiCad`, o `kicad-cli` é
 usado automaticamente.
@@ -46,8 +53,8 @@ usado automaticamente.
 ## Usar
 
 ```sh
-pcbsim importar examples/blink/blink.kicad_sch      # ver o que foi reconhecido
-pcbsim simular examples/blink                       # compila, corre e abre a bancada
+pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch# ver o que foi reconhecido
+pcbsim simular examples/reles-4-canais             # compila, corre e abre a janela 3D
 pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
 ```
 
@@ -70,4 +77,6 @@ graphify god-nodes           # módulos mais ligados
 - Só saídas digitais: o QEMU ainda não recebe entradas (botões, sensores). Para
   isso vamos precisar de um canal de GPIO próprio no QEMU (fase 1).
 - Só ESP32 clássico, sem Wi-Fi nem Bluetooth.
-- A interface é uma página local no browser; a app macOS vem depois.
+- A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
+- Os corpos dos componentes em 3D são formas geradas por tipo, não os modelos
+  STEP do KiCad.

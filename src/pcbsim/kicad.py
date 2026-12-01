@@ -291,7 +291,7 @@ def _parse_schematic(root, source: str) -> Netlist:
             # Etiquetas com o mesmo nome ligam-se entre si (uma folha: todas).
             uf.union(("p", p), ("label", lab[1]))
             # Como o KiCad: etiquetas locais levam o caminho da folha ("/").
-            shown = lab[1] if kind == "global_label" else f"/{lab[1]}"
+            shown = _esc(lab[1]) if kind == "global_label" else f"/{_esc(lab[1])}"
             names.setdefault(("label", lab[1]), []).append((prio, shown))
 
     nl = Netlist(source=source)
@@ -311,16 +311,18 @@ def _parse_schematic(root, source: str) -> Netlist:
         props = sx.properties(inst)
         ref = _instance_reference(inst) or props.get("Reference", "?")
         value = props.get("Value", "")
-        if sx.value(inst, "dnp") == "yes":
-            continue
+        dnp = sx.value(inst, "dnp") == "yes"
 
         if lib.is_power:
             for lp in lib.pins:
                 x, y = _transform(lp.x, lp.y, sx0, sy0, angle, mir)
                 p = _pt(x, y)
                 attach_points.append(p)
-                uf.union(("p", p), ("label", value))
-                names.setdefault(("label", value), []).append((4, value))
+                uf.find(("p", p))
+                # Só símbolos com pino power_in criam uma net global (o PWR_FLAG não).
+                if lp.etype == "power_in":
+                    uf.union(("p", p), ("label", value))
+                    names.setdefault(("label", value), []).append((4, _esc(value)))
             continue
 
         comp = nl.components.get(ref)
@@ -332,6 +334,8 @@ def _parse_schematic(root, source: str) -> Netlist:
                 footprint=props.get("Footprint", ""),
                 fields={k: v for k, v in props.items() if k not in ("Reference", "Value", "Footprint")},
             )
+            if dnp:
+                comp.fields["dnp"] = "yes"  # não montado: fica na netlist, como no KiCad
             nl.components[ref] = comp
         for lp in lib.pins:
             if lp.unit not in (0, unit) or lp.style not in (0, style):
@@ -369,7 +373,7 @@ def _parse_schematic(root, source: str) -> Netlist:
             net = best[r][1]
         else:
             ref, num = min(members, key=lambda m: (_natural(m[0]), _natural(m[1])))
-            pname = nl.components[ref].pins[num].name
+            pname = _esc(nl.components[ref].pins[num].name)
             tag = pname if pname else f"Pad{num}"  # como o KiCad 7+
             if len(members) == 1:
                 net = f"unconnected-({ref}-{tag}-Pad{num})" if pname else f"unconnected-({ref}-Pad{num})"
@@ -390,6 +394,11 @@ def _instance_reference(inst) -> str | None:
             if ref:
                 return ref
     return None
+
+
+def _esc(name: str) -> str:
+    """O KiCad escapa '/' nos nomes das nets ('/' separa as folhas)."""
+    return name.replace("/", "{slash}")
 
 
 def _natural(s: str):

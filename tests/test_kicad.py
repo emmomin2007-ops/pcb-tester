@@ -22,8 +22,10 @@ def test_transform_rotacao():
 
 def test_exemplo_blink_leitor_proprio():
     nl = kicad.load(EXAMPLE, use_kicad_cli=False)
-    assert set(nl.components) == {"U1", "R1", "D1"}
+    assert set(nl.components) == {"U1", "R1", "D1", "J1", "J2"}
     u1 = nl.components["U1"]
+    assert nl.components["J1"].pins["1"].net == "/LED_EXT"
+    assert u1.pins["26"].net == "/LED_EXT"
     assert u1.pins["24"].name == "IO2"
     assert u1.pins["24"].net == "/LED_STATUS"
     assert nl.components["R1"].pins["1"].net == "/LED_STATUS"

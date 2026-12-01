@@ -14,38 +14,81 @@ from typing import Callable
 from .board import Ambiente, Periferico
 from .qemu import GpioState, QemuRunner
 
+TEXTOS = {
+    "led": ("aceso", "apagado"),
+    "rele": ("ligado", "desligado"),
+    "carga": ("COM–NO fechado", "COM–NC fechado"),
+    "sinal": ("nível alto", "nível baixo"),
+}
+
 
 @dataclass
-class LedModel:
-    """Modelo comportamental de um LED ligado a um GPIO."""
+class OutputModel:
+    """Periférico comandado por um GPIO: LED, relé, carga num relé, sinal digital."""
 
     p: Periferico
-    aceso: bool = False
+    ativo: bool = False
     transicoes: int = 0
 
     def update(self, gpio: GpioState) -> bool:
         level = gpio.level(self.p.gpio)
         driven = gpio.is_output(self.p.gpio)
-        on = driven and (level == 1 if self.p.ativo == "alto" else level == 0)
-        if on != self.aceso:
-            self.aceso = on
+        if self.p.tipo == "sinal":
+            on = driven and level == 1
+        else:
+            on = driven and (level == 1 if self.p.ativo == "alto" else level == 0)
+        if on != self.ativo:
+            self.ativo = on
             self.transicoes += 1
             return True
         return False
 
     def card(self) -> dict:
+        on_txt, off_txt = TEXTOS.get(self.p.tipo, ("ligado", "desligado"))
         return {
-            "tipo": "led",
+            "tipo": self.p.tipo,
             "ref": self.p.ref,
             "gpio": self.p.gpio,
+            "local": self.p.local,
+            "conector": self.p.conector,
+            "detalhes": self.p.detalhes,
             "cor": self.p.detalhes.get("cor", "vermelho"),
-            "aceso": self.aceso,
+            "aceso": self.ativo,
             "transicoes": self.transicoes,
-            "texto": "aceso" if self.aceso else "apagado",
+            "texto": on_txt if self.ativo else off_txt,
         }
 
 
-MODELS = {"led": LedModel}
+@dataclass
+class SupplyModel:
+    """Fonte ou bateria externa ligada a um conector."""
+
+    p: Periferico
+    ligada: bool = True
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    def card(self) -> dict:
+        v = self.p.detalhes.get("tensao_v")
+        return {
+            "tipo": self.p.tipo,
+            "ref": self.p.ref,
+            "gpio": -1,
+            "local": self.p.local,
+            "conector": self.p.conector,
+            "detalhes": self.p.detalhes,
+            "aceso": self.ligada,
+            "texto": f"{v:.1f} V".replace(".", ",") if v is not None else "ligada",
+        }
+
+
+def make_model(p: Periferico):
+    if p.tipo in ("fonte", "bateria"):
+        return SupplyModel(p)
+    if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
+        return OutputModel(p, ativo=True)
+    return OutputModel(p)
 
 
 @dataclass
@@ -61,14 +104,14 @@ class Simulacao:
     flash_image: Path
     qemu: str | None = None
     listeners: list[Callable[[Evento], None]] = field(default_factory=list)
+    placa: dict | None = None  # geometria da PCB (kicad_pcb.parse_pcb) para a vista 3D
+    nome: str = ""
 
     def __post_init__(self):
-        self.models = [MODELS[p.tipo](p) for p in self.ambiente.perifericos if p.tipo in MODELS]
+        self.models = [make_model(p) for p in self.ambiente.perifericos]
         self.serial: list[str] = []
         self._lock = threading.Lock()
-        self.runner = QemuRunner(
-            self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio
-        )
+        self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio)
 
     # --- eventos ---------------------------------------------------------
     def _emit(self, tipo: str, dados: dict) -> None:
@@ -102,12 +145,15 @@ class Simulacao:
         with self._lock:
             serial = list(self.serial[-200:])
         return {
+            "nome": self.nome,
             "mcu": self.ambiente.mcu.modelo if self.ambiente.mcu else None,
+            "mcu_ref": self.ambiente.mcu.ref if self.ambiente.mcu else None,
             "tempo": round(self.runner.elapsed(), 1),
             "a_correr": self.runner.running(),
             "perifericos": [m.card() for m in self.models],
             "avisos": [a.__dict__ for a in self.ambiente.avisos],
             "serie": serial,
+            "tem_placa": self.placa is not None,
         }
 
     def wait(self, seconds: float) -> None:

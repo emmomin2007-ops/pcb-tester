@@ -17,8 +17,9 @@ def test_gpio_por_nome():
 def test_exemplo_blink():
     amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
     assert amb.mcu.ref == "U1"
-    assert len(amb.perifericos) == 1
-    led = amb.perifericos[0]
+    placa = [p for p in amb.perifericos if p.local == "placa"]
+    assert len(placa) == 1
+    led = placa[0]
     assert (led.ref, led.gpio, led.ativo) == ("D1", 2, "alto")
     assert led.detalhes["resistencia"] == {"ref": "R1", "valor": "330"}
     assert led.detalhes["cor"] == "vermelho"
@@ -54,3 +55,26 @@ def test_led_ativo_baixo():
 def test_gpio_so_entrada():
     amb = board.analyse(_nl("N34", "GND"))
     assert any("só funciona como entrada" in a.mensagem for a in amb.avisos)
+
+
+def test_periferico_externo_no_conector():
+    amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
+    ext = [p for p in amb.perifericos if p.local == "externo" and p.tipo == "led"]
+    assert len(ext) == 1
+    assert (ext[0].conector, ext[0].gpio, ext[0].tipo) == ("J1.1", 4, "led")
+
+
+def test_fonte_externa_no_conector():
+    amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
+    fontes = [p for p in amb.perifericos if p.tipo == "fonte"]
+    assert len(fontes) == 1
+    f = fontes[0]
+    assert (f.ref, f.conector, f.detalhes["tensao_v"]) == ("J2", "J2.1", 3.3)
+
+
+def test_tensao_pelo_nome():
+    assert board._supply_voltage("+3V3") == 3.3
+    assert board._supply_voltage("+5V") == 5.0
+    assert board._supply_voltage("12V") == 12.0
+    assert board._supply_voltage("VBAT") == 3.7
+    assert board._supply_voltage("/LED_EXT") is None

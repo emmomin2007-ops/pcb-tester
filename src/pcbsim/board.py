@@ -39,6 +39,8 @@ class Periferico:
     ativo: str  # "alto" ou "baixo"
     net: str
     detalhes: dict = field(default_factory=dict)
+    local: str = "placa"  # "placa" (componente da PCB) ou "externo" (ligado a um conector)
+    conector: str = ""  # ex.: "J1.1" para periféricos externos
 
 
 @dataclass
@@ -127,6 +129,179 @@ def _trace_to_gpio(nl: Netlist, mcu: Mcu, net: str, exclude: str):
     return None, None, None
 
 
+def _is_opto(c: Component) -> bool:
+    return bool(re.search(r"PC817|EL817|LTV|TLP\d|opto|Isolator", f"{c.lib_id} {c.value}", re.I))
+
+
+def _is_diode(c: Component) -> bool:
+    return c.ref.upper().startswith("D") and len(c.pins) == 2
+
+
+def _is_relay(c: Component) -> bool:
+    return bool(re.search(r"relay|rel[eé]|SRD-|RAS-|G5LE|HK19", f"{c.lib_id} {c.value} {c.footprint}", re.I)) and c.ref.upper().startswith(
+        ("K", "REL", "RL", "RY")
+    )
+
+
+_CONTACT = re.compile(r"^(COM|NO|NC)\d*$", re.I)
+
+
+def _is_rail(net: str | None) -> bool:
+    n = (net or "").lstrip("/")
+    return bool(GROUND_NETS.match(n) or SUPPLY_NETS.match(n) or _supply_voltage(n) is not None or n.upper().startswith(("+", "VCC", "VDD")))
+
+
+def _pass_through(comp: Component, pin) -> list:
+    """Pinos pelos quais um sinal passa em série: resistências, díodos e a entrada de um optoacoplador."""
+    if _is_resistor(comp) or _is_diode(comp) or _is_led(comp):
+        return [p for p in comp.pins.values() if p.number != pin.number]
+    if _is_opto(comp) and pin.number in ("1", "2"):
+        return [comp.pins[n] for n in ("1", "2") if n != pin.number and n in comp.pins]
+    return []
+
+
+def _series_resistor(nl: Netlist, net: str, exclude: set[str], depth: int = 4):
+    """Procura uma resistência no caminho em série a partir de `net` até uma alimentação."""
+    if depth == 0 or not net or _is_rail(net):
+        return None
+    for comp, pin in nl.members(net):
+        if comp.ref in exclude:
+            continue
+        if _is_resistor(comp):
+            return comp
+        for other in _pass_through(comp, pin):
+            found = _series_resistor(nl, other.net, exclude | {comp.ref}, depth - 1)
+            if found:
+                return found
+    return None
+
+
+def _gpio_chain(nl: Netlist, mcu: Mcu, net: str, exclude: set[str], depth: int = 4):
+    """GPIO alcançado a partir de `net` por elementos em série (R, LED, entrada de opto)."""
+    if depth == 0 or not net or _is_rail(net):
+        return None
+    g = _gpio_on_net(nl, mcu, net)
+    if g is not None:
+        return g
+    for comp, pin in nl.members(net):
+        if comp.ref in exclude or comp.ref == mcu.ref:
+            continue
+        for other in _pass_through(comp, pin):
+            g = _gpio_chain(nl, mcu, other.net, exclude | {comp.ref}, depth - 1)
+            if g is not None:
+                return g
+    return None
+
+
+def _control(nl: Netlist, mcu: Mcu, net: str, exclude: set[str], depth: int = 5):
+    """Que GPIO controla esta net (base de transístor, etc.) e com que nível fica ativa.
+
+    Devolve (gpio, "alto"|"baixo") ou (None, "").
+    """
+    if depth == 0 or not net or _is_rail(net):
+        return None, ""
+    g = _gpio_on_net(nl, mcu, net)
+    if g is not None:
+        return g, "alto"
+    for comp, pin in nl.members(net):
+        if comp.ref in exclude or comp.ref == mcu.ref:
+            continue
+        if _is_resistor(comp):
+            other = next(p for p in comp.pins.values() if p.number != pin.number)
+            g, lvl = _control(nl, mcu, other.net, exclude | {comp.ref}, depth - 1)
+            if g is not None:
+                return g, lvl
+        elif _is_opto(comp) and pin.number in ("3", "4"):
+            # Saída do opto: conduz quando o LED de entrada (pinos 1-2) acende.
+            anode, cathode = comp.pins.get("1"), comp.pins.get("2")
+            if cathode is not None:
+                g = _gpio_chain(nl, mcu, cathode.net, exclude | {comp.ref})
+                if g is not None:
+                    return g, "baixo"
+            if anode is not None:
+                g = _gpio_chain(nl, mcu, anode.net, exclude | {comp.ref})
+                if g is not None:
+                    return g, "alto"
+    return None, ""
+
+
+SUPPLY_SIDE, GROUND_SIDE = "alimentacao", "massa"
+
+
+def _reaches(nl: Netlist, net: str, avoid: str, exclude: str, side: str, depth: int = 2) -> bool:
+    """A net chega à alimentação (ou à massa) diretamente ou por uma resistência?"""
+    def ok(n):
+        n0 = (n or "").lstrip("/")
+        if side == GROUND_SIDE:
+            return bool(GROUND_NETS.match(n0))
+        return _is_rail(n) and not GROUND_NETS.match(n0)
+    if ok(net):
+        return True
+    if depth == 0 or not net or net.startswith("unconnected-"):
+        return False
+    for comp, pin in nl.members(net):
+        if comp.ref == exclude or not _is_resistor(comp):
+            continue
+        other = next(p for p in comp.pins.values() if p.number != pin.number)
+        if other.net and other.net != avoid and _reaches(nl, other.net, avoid, comp.ref, side, depth - 1):
+            return True
+    return False
+
+
+def _switch_driving(nl: Netlist, net: str):
+    """Transístor (NPN/MOSFET N) cujo coletor/dreno está em `net`; devolve a net da base/gate."""
+    for comp, pin in nl.members(net):
+        if not comp.ref.upper().startswith(("Q", "T", "FET")):
+            continue
+        if pin.name.upper() in ("C", "D", "C1", "D1"):
+            base = comp.pin_by_name("B") or comp.pin_by_name("G")
+            if base is not None and base.net:
+                return comp, base.net
+    return None, None
+
+
+def _relays(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
+    out: list[Periferico] = []
+    for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
+        if not _is_relay(comp):
+            continue
+        coil = [p for p in comp.pins.values() if not (_CONTACT.match(p.name) or _CONTACT.match(p.number))]
+        contacts = {(p.name or p.number).upper(): p.net for p in comp.pins.values() if _CONTACT.match(p.name) or _CONTACT.match(p.number)}
+        g, ativo, driver = None, "", None
+        for cp in coil:
+            if cp.net and not _is_rail(cp.net):
+                driver, base = _switch_driving(nl, cp.net)
+                if base:
+                    g, ativo = _control(nl, mcu, base, {driver.ref})
+                else:
+                    g, ativo = _control(nl, mcu, cp.net, {comp.ref})
+                if g is not None:
+                    break
+        if g is None:
+            avisos.append(Aviso("info", f"{comp.ref}: relé sem GPIO de controlo identificado.", [comp.ref]))
+            continue
+        det = {"modelo": comp.value, "contactos": contacts}
+        if driver is not None:
+            det["transistor"] = driver.ref
+        out.append(Periferico("rele", comp.ref, g, ativo, "", det))
+        # O que está ligado aos contactos do relé é uma carga externa.
+        for conn in sorted({c.ref for n in contacts.values() if n for c, _ in nl.members(n) if c.ref != comp.ref and _is_connector(c)}):
+            c = nl.components[conn]
+            mapa = {k: f"{conn}.{p.number}" for k, n in contacts.items() for p in c.pins.values() if p.net == n}
+            out.append(
+                Periferico(
+                    "carga", conn, g, ativo, "",
+                    {"rele": comp.ref, "nome": c.value, "terminais": mapa},
+                    local="externo", conector=conn,
+                )
+            )
+    return out
+
+
+def _natural_ref(ref: str):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", ref)]
+
+
 def analyse(nl: Netlist) -> Ambiente:
     avisos: list[Aviso] = []
     mcu = find_mcu(nl)
@@ -136,7 +311,7 @@ def analyse(nl: Netlist) -> Ambiente:
         return Ambiente(None, [], avisos)
 
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
-        if not _is_led(comp):
+        if not _is_led(comp) or comp.fields.get("dnp") == "yes":
             continue
         a, k = _led_pins(comp)
         if not a or not k or not a.net or not k.net:
@@ -149,10 +324,35 @@ def analyse(nl: Netlist) -> Ambiente:
         else:
             g, gnet, res = _trace_to_gpio(nl, mcu, k.net, comp.ref)
             ativo = "baixo" if g is not None else ""
+        detalhes = {"cor": _led_colour(comp.value)}
         if g is None:
+            # LED comandado por um transístor (ex.: indicador de relé).
+            driver, base = _switch_driving(nl, k.net)
+            if base:
+                g, ativo = _control(nl, mcu, base, {driver.ref})
+                gnet = base
+                if g is not None:
+                    detalhes["transistor"] = driver.ref
+                    res = _series_resistor(nl, a.net, {comp.ref, mcu.ref}) or None
+                    if res is not None:
+                        detalhes["resistencia"] = {"ref": res.ref, "valor": res.value}
+                    perifericos.append(Periferico("led", comp.ref, g, ativo, gnet or "", detalhes))
+                    continue
+        if g is None:
+            # LED de alimentação: ânodo na alimentação e cátodo à massa (com resistência pelo meio).
+            if _reaches(nl, a.net, k.net, comp.ref, SUPPLY_SIDE) and _reaches(nl, k.net, a.net, comp.ref, GROUND_SIDE):
+                res = _series_resistor(nl, k.net, {comp.ref}) or _series_resistor(nl, a.net, {comp.ref})
+                if res is not None:
+                    detalhes["resistencia"] = {"ref": res.ref, "valor": res.value}
+                detalhes["funcao"] = "alimentação"
+                perifericos.append(Periferico("led", comp.ref, -1, "sempre", a.net, detalhes))
+                continue
             avisos.append(Aviso("info", f"{comp.ref}: LED não está ligado a um GPIO do {mcu.ref}.", [comp.ref]))
             continue
-        detalhes = {"cor": _led_colour(comp.value)}
+        if res is None:
+            # A resistência pode estar do outro lado do LED (ou depois de um opto).
+            other = k.net if ativo == "alto" else a.net
+            res = _series_resistor(nl, other, {comp.ref, mcu.ref})
         if res is None:
             avisos.append(
                 Aviso("erro", f"{comp.ref} está ligado ao GPIO{g} sem resistência em série.", [comp.ref, mcu.ref])
@@ -161,18 +361,112 @@ def analyse(nl: Netlist) -> Ambiente:
             detalhes["resistencia"] = {"ref": res.ref, "valor": res.value}
         perifericos.append(Periferico("led", comp.ref, g, ativo, gnet or "", detalhes))
 
+    perifericos += _relays(nl, mcu, avisos)
+    perifericos += _external_on_connectors(nl, mcu)
+
+    por_gpio: dict[int, list[str]] = {}
     for p in perifericos:
-        if p.gpio in (34, 35, 36, 37, 38, 39):
-            avisos.append(Aviso("erro", f"{p.ref} usa o GPIO{p.gpio}, que no ESP32 só funciona como entrada.", [p.ref]))
-        if p.gpio in (0, 2, 5, 12, 15):
+        if p.gpio >= 0 and p.local == "placa":
+            por_gpio.setdefault(p.gpio, []).append(p.ref)
+    for g, refs in sorted(por_gpio.items()):
+        lista = ", ".join(refs)
+        if g in (34, 35, 36, 37, 38, 39):
+            avisos.append(Aviso("erro", f"{lista} usa(m) o GPIO{g}, que no ESP32 só funciona como entrada.", refs))
+        if g in (0, 2, 5, 12, 15):
             avisos.append(
                 Aviso(
                     "info",
-                    f"{p.ref} está no GPIO{p.gpio}, um pino de strapping do ESP32; confirma que o LED não muda o modo de arranque.",
-                    [p.ref],
+                    f"GPIO{g} ({lista}) é um pino de strapping do ESP32; confirma que este circuito não muda o modo de arranque.",
+                    refs,
                 )
             )
     return Ambiente(mcu, perifericos, avisos)
+
+
+def _is_connector(c: Component) -> bool:
+    return c.ref.upper().startswith(("J", "P", "CN", "X", "USB", "BAT", "CON")) and bool(
+        re.search(r"conn|header|pinheader|terminal|jst|molex|usb|type-c|jack|bat_con", f"{c.lib_id} {c.footprint}", re.I)
+    ) or bool(re.search(r"USB|TYPE-C|BAT_CON|PWR.?J", f"{c.lib_id} {c.value}", re.I))
+
+
+def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
+    """Periféricos externos: pinos de conectores ligados a GPIO.
+
+    O tipo do periférico vem do nome da net (na fase 1 é a IA que o decide e o
+    utilizador confirma). Sem pista no nome, fica como sinal digital.
+    """
+    out: list[Periferico] = []
+    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
+        if not _is_connector(comp):
+            continue
+        fonte = _power_input(comp)
+        if fonte:
+            out.append(fonte)
+        for num, pin in sorted(comp.pins.items()):
+            if not pin.net:
+                continue
+            g, gnet, res = _trace_to_gpio(nl, mcu, pin.net, comp.ref)
+            if g is None:
+                continue
+            name = pin.net.lstrip("/")
+            tipo = "led" if re.search(r"LED", name, re.I) else "sinal"
+            det = {"nome": name}
+            if tipo == "led":
+                det["cor"] = _led_colour(name) if _led_colour(name) != "vermelho" else "verde"
+            if res is not None:
+                det["resistencia"] = {"ref": res.ref, "valor": res.value}
+            out.append(
+                Periferico(tipo, f"{comp.ref}.{num}", g, "alto", gnet or pin.net, det, local="externo", conector=f"{comp.ref}.{num}")
+            )
+    return out
+
+
+_VBUS_OVERRIDE: dict[str, float] = {}
+
+
+def _supply_voltage(net: str) -> float | None:
+    """'+3V3' -> 3.3, '+5V' -> 5.0, 'VBAT' -> 3.7, '12V' -> 12.0."""
+    if net in _VBUS_OVERRIDE:
+        return _VBUS_OVERRIDE[net]
+    if net.startswith(("unconnected-", "Net-(")):
+        return None
+    n = net.lstrip("/+").upper()
+    m = re.match(r"(\d+)V(\d*)(?:_|$)", n) or re.match(r"(\d+)\.(\d+)V(?:_|$)", n)
+    if m:
+        return float(f"{m.group(1)}.{m.group(2) or 0}")
+    if "BAT" in n:
+        return 3.7
+    if n in ("VBUS", "USB", "5V") or "VBUS" in n or "USB" in n:
+        return 5.0
+    return None
+
+
+def _power_input(comp: Component) -> Periferico | None:
+    """Conector com um pino de alimentação e um de massa: fonte ou bateria externa."""
+    nets = [p.net for p in comp.pins.values() if p.net and not p.net.startswith(("unconnected-", "Net-("))]
+    vbus = [p.net for p in comp.pins.values() if p.net and p.name.upper() == "VBUS"]
+    if vbus and not any(_supply_voltage(n) for n in nets):
+        nets = [n for n in nets if n not in vbus]
+        fake = vbus[0]
+        nets.append(fake)
+        _VBUS_OVERRIDE[fake] = 5.0
+    bat = [p.net for p in comp.pins.values() if p.net and p.net.startswith("Net-(") and re.search(r"BAT", comp.ref + comp.lib_id, re.I)]
+    for n in bat:
+        nets.append(n)
+        _VBUS_OVERRIDE[n] = 3.7
+    gnd = [n for n in nets if GROUND_NETS.match(n.lstrip("/"))]
+    supplies = [(n, _supply_voltage(n)) for n in nets if not GROUND_NETS.match(n.lstrip("/"))]
+    supplies = [(n, v) for n, v in supplies if v is not None]
+    if not gnd or not supplies:
+        return None
+    net, volts = supplies[0]
+    pin = next(num for num, p in sorted(comp.pins.items()) if p.net == net)
+    tipo = "bateria" if "BAT" in f"{net} {comp.ref} {comp.lib_id}".upper() else "fonte"
+    return Periferico(
+        tipo, comp.ref, -1, "", net,
+        {"nome": comp.value or net.lstrip("/"), "net": net, "tensao_v": volts, "corrente_max_a": 1.0 if tipo == "fonte" else None},
+        local="externo", conector=f"{comp.ref}.{pin}",
+    )
 
 
 def _led_colour(value: str) -> str:
@@ -180,7 +474,7 @@ def _led_colour(value: str) -> str:
     for key, col in [
         ("red", "vermelho"), ("verm", "vermelho"), ("green", "verde"), ("verde", "verde"),
         ("blue", "azul"), ("azul", "azul"), ("yellow", "amarelo"), ("amarel", "amarelo"),
-        ("orange", "laranja"), ("white", "branco"), ("branc", "branco"),
+        ("orange", "laranja"), ("white", "branco"), ("branc", "branco"), ("ir", "infravermelho"),
     ]:
         if key in v:
             return col

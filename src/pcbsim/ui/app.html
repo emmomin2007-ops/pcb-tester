@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcbsim</title>
+<script type="importmap">
+{ "imports": { "three": "/vendor/three.module.min.js", "three/addons/OrbitControls.js": "/vendor/OrbitControls.js" } }
+</script>
+<style>
+  :root {
+    --bg: #111214; --panel: #17191c; --panel2: #1e2125; --line: #2a2e33; --ink: #e9e7e2; --muted: #8e8b84;
+    --ok: #5fcf8a; --warn: #e6b04a; --err: #f07a6e; --accent: #7fb2ff;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden;
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-user-select: none; user-select: none; }
+  .app { display: grid; grid-template-rows: 44px 1fr; grid-template-columns: 1fr 340px; height: 100vh; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 14px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 13px; font-weight: 600; margin: 0; }
+  .pill { font: 11px var(--mono); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+  .pill.off { color: var(--err); border-color: color-mix(in srgb, var(--err) 50%, transparent); }
+  .spacer { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+  .seg button { background: transparent; color: var(--muted); border: 0; padding: 4px 10px; font: inherit; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button:hover { color: var(--ink); background: var(--panel2); }
+  .seg button.sel { color: var(--ink); background: var(--panel2); }
+
+  #view { position: relative; min-width: 0; min-height: 0;
+    background: radial-gradient(ellipse at 50% 35%, #2a2d33 0%, #16181b 60%, #0e0f11 100%); }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  #tip { position: absolute; pointer-events: none; background: rgba(20,22,25,.92); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; max-width: 260px; }
+  #tip b { font-family: var(--mono); }
+  #tip .st { color: var(--accent); }
+  #hint { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
+  #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+
+  aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  aside section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  aside section.grow { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600;
+    display: flex; justify-content: space-between; }
+  .cards { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
+  .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid;
+    grid-template-columns: 34px 1fr; gap: 10px; align-items: center; cursor: default; transition: border-color .15s; }
+  .card:hover, .card.hl { border-color: var(--accent); }
+  .card .ico { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; background: #0f1113; }
+  .card .t { font-weight: 600; }
+  .card .s { color: var(--muted); font-size: 12px; }
+  .card .v { font-family: var(--mono); font-size: 12px; }
+  .card .v.on { color: var(--ok); }
+  .lamp { width: 16px; height: 16px; border-radius: 50%; background: #333; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  .lamp.on { background: var(--c); box-shadow: 0 0 8px 2px var(--c); }
+  .sw { display: flex; gap: 4px; margin-top: 4px; }
+  .sw span { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+  .sw span.on { color: #111; background: var(--ok); border-color: var(--ok); }
+  .empty { color: var(--muted); font-size: 12px; }
+  ul.avisos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 18vh; overflow: auto; }
+  ul.avisos li { border-left: 3px solid var(--muted); padding: 2px 0 2px 8px; font-size: 12px; color: #cfccc5; }
+  ul.avisos li.erro { border-left-color: var(--err); }
+  ul.avisos li.aviso { border-left-color: var(--warn); }
+  pre#serie { margin: 0; flex: 1; min-height: 80px; background: #0c0d0f; color: #cfe3c8; font: 11px/1.5 var(--mono);
+    border-radius: 8px; padding: 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1 id="nome">pcbsim</h1>
+    <span class="pill" id="mcu">MCU</span>
+    <span class="spacer"></span>
+    <div class="seg" id="vistas">
+      <button data-v="iso" class="sel">3D</button><button data-v="topo">Topo</button><button data-v="baixo">Baixo</button>
+    </div>
+    <span class="pill" id="tempo">0,0 s</span>
+    <span class="pill" id="estado">a ligar</span>
+  </header>
+  <main id="view">
+    <div id="loading">A carregar a placa…</div>
+    <div id="tip"></div>
+    <div id="hint">Arrastar para rodar · botão direito para mover · roda para zoom</div>
+  </main>
+  <aside>
+    <section>
+      <h2><span>Periféricos ligados à placa</span><span id="nperif"></span></h2>
+      <div class="cards" id="externos"></div>
+    </section>
+    <section>
+      <h2>Avisos do projeto</h2>
+      <ul class="avisos" id="avisos"></ul>
+    </section>
+    <section class="grow">
+      <h2>Monitor série</h2>
+      <pre id="serie"></pre>
+    </section>
+  </aside>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

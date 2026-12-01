@@ -8,7 +8,9 @@ version = "0.0.1"
 description = "Simulador de PCBs: importa KiCad, compila o firmware e corre a placa virtual"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+  "pywebview>=5; sys_platform == 'darwin'",
+]
 
 [project.optional-dependencies]
 firmware = ["platformio"]
@@ -21,7 +23,7 @@ pcbsim = "pcbsim.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pcbsim = ["ui/*.html"]
+pcbsim = ["ui/*.html", "ui/*.js", "ui/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

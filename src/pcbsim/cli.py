@@ -4,7 +4,7 @@
     pcbsim instalar-qemu                  descarrega o QEMU da Espressif
     pcbsim importar esquema.kicad_sch     lê o esquemático e mostra o ambiente
     pcbsim compilar pasta_firmware        compila com o PlatformIO e gera a flash
-    pcbsim simular pasta_projeto          tudo junto, com a bancada no browser
+    pcbsim simular pasta_projeto          tudo junto, com a PCB em 3D numa janela própria
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import argparse
 import json
 import sys
 import time
-import webbrowser
 from pathlib import Path
 
 from . import __version__, board, firmware, kicad, qemu
@@ -29,7 +28,13 @@ def _print_ambiente(nl, amb) -> None:
         if "resistencia" in p.detalhes:
             r = p.detalhes["resistencia"]
             extra = f" via {r['ref']} ({r['valor']})"
-        print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo}")
+        onde = "na placa" if p.local == "placa" else f"externo, no conector {p.conector}"
+        if p.gpio < 0 and p.tipo == "led":
+            print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
+        elif p.tipo in ("fonte", "bateria"):
+            print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
+        else:
+            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo} ({onde})")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
@@ -107,6 +112,18 @@ def cmd_compilar(args) -> int:
     return 0
 
 
+def open_window(url: str, title: str, on_closed) -> bool:
+    """Abre a janela da app (pywebview). Devolve False se o pywebview não estiver instalado."""
+    try:
+        import webview  # pywebview
+    except ImportError:
+        return False
+    win = webview.create_window(title, url, width=1440, height=900, min_size=(960, 620), background_color="#111214")
+    win.events.closed += on_closed
+    webview.start()  # bloqueia até a janela fechar (tem de correr na thread principal no macOS)
+    return True
+
+
 def cmd_simular(args) -> int:
     from .sim import Simulacao
 
@@ -122,8 +139,18 @@ def cmd_simular(args) -> int:
     if amb.mcu is None:
         return 1
 
+    placa = None
+    pcb = find_pcb(sch)
+    if pcb:
+        from . import kicad_pcb
+
+        placa = kicad_pcb.parse_pcb(pcb)
+        print(f"Placa: {pcb.name} ({len(placa['componentes'])} componentes)")
+    elif not args.sem_interface:
+        print("Aviso: não há .kicad_pcb ao lado do esquemático; a vista 3D fica vazia.")
+
     flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work)
-    sim = Simulacao(amb, flash)
+    sim = Simulacao(amb, flash, placa=placa, nome=proj.name)
 
     def show(ev):
         if ev.tipo == "periferico":
@@ -134,17 +161,19 @@ def cmd_simular(args) -> int:
 
     sim.listeners.append(show)
     httpd = None
-    if not args.sem_interface:
-        from .server import serve
-
-        httpd = serve(sim, port=args.porta)
-        url = f"http://127.0.0.1:{args.porta}/"
-        print(f"Bancada: {url}")
-        webbrowser.open(url)
-
     sim.start()
     try:
-        if args.duracao:
+        if not args.sem_interface:
+            from .server import serve
+
+            httpd = serve(sim, port=args.porta)
+            url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+            if not open_window(url, f"{proj.name} — pcbsim", lambda: sim.stop()):
+                print("A janela precisa do pywebview: pip install pywebview", file=sys.stderr)
+                print(f"(Enquanto isso, a interface está em {url})")
+                while sim.runner.running():
+                    time.sleep(0.2)
+        elif args.duracao:
             sim.wait(args.duracao)
         else:
             while sim.runner.running():
@@ -157,15 +186,24 @@ def cmd_simular(args) -> int:
             httpd.shutdown()
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
-    resumo = {m.p.ref: m.transicoes for m in sim.models}
+    resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print(f"Resumo: {resumo}")
-    if args.esperar_transicoes and any(n < args.esperar_transicoes for n in resumo.values()):
+    mudam = [n for m, n in ((m, getattr(m, "transicoes", 0)) for m in sim.models) if m.p.gpio >= 0]
+    if args.esperar_transicoes and any(n < args.esperar_transicoes for n in mudam):
         return 2
     return 0
 
 
+def find_pcb(sch: Path) -> Path | None:
+    same = sch.with_suffix(".kicad_pcb")
+    if same.exists():
+        return same
+    others = sorted(sch.parent.glob("*.kicad_pcb"))
+    return others[0] if others else None
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="pcbsim", description="Simulador de PCBs com firmware real (fase 0)")
+    ap = argparse.ArgumentParser(prog="pcbsim", description="Simulador de PCBs com o firmware real do MCU")
     ap.add_argument("--version", action="version", version=f"pcbsim {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -192,9 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("-e", "--env")
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=float, help="segundos a simular (por omissão, até Ctrl+C)")
-    s.add_argument("--sem-interface", action="store_true", help="não abre a bancada no browser")
+    s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
-    s.add_argument("--porta", type=int, default=8765)
+    s.add_argument("--porta", type=int, default=0, help="porta interna da interface (0 = livre)")
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
     s.set_defaults(fn=cmd_simular)

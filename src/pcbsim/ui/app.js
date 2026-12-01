@@ -1,0 +1,649 @@
+// Vista 3D da PCB e painel de periféricos externos.
+// Coordenadas: X = x do KiCad, Z = y do KiCad, Y = altura (mm). Topo da placa em Y = 0.
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/OrbitControls.js";
+
+const $ = (id) => document.getElementById(id);
+const LED_COLORS = {
+  vermelho: 0xff2a1a, verde: 0x23e05f, azul: 0x2f7dff, amarelo: 0xffd21a, laranja: 0xff8a00,
+  branco: 0xffffff, infravermelho: 0x9a2cff,
+};
+const CSS_COLORS = { vermelho: "#ff3b2f", verde: "#2fe06a", azul: "#3b8cff", amarelo: "#ffd60a", laranja: "#ff9500", branco: "#ffffff", infravermelho: "#b05cff" };
+
+// ---------------------------------------------------------------------------
+// Cena
+
+const view = $("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+view.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(32, 1, 0.5, 5000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.screenSpacePanning = true;
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1712, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+scene.add(sun);
+scene.add(sun.target);
+const fill = new THREE.DirectionalLight(0xb8c8ff, 0.5);
+scene.add(fill);
+
+const root = new THREE.Group(); // tudo o que é da placa
+scene.add(root);
+
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+
+// ---------------------------------------------------------------------------
+// Materiais e texturas
+
+const M = {
+  mask: new THREE.MeshStandardMaterial({ color: 0x1d5e36, roughness: 0.45, metalness: 0.05 }),
+  core: new THREE.MeshStandardMaterial({ color: 0xc9b98a, roughness: 0.9 }),
+  copperUnderMask: new THREE.MeshStandardMaterial({ color: 0x2a7a45, roughness: 0.4, metalness: 0.1 }),
+  pad: new THREE.MeshStandardMaterial({ color: 0xd8b25a, roughness: 0.3, metalness: 0.85 }),
+  silk: new THREE.LineBasicMaterial({ color: 0xf2f2ea }),
+  black: new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.55 }),
+  darkGrey: new THREE.MeshStandardMaterial({ color: 0x2f3134, roughness: 0.6 }),
+  metal: new THREE.MeshStandardMaterial({ color: 0xc9ccd1, roughness: 0.28, metalness: 0.9 }),
+  tin: new THREE.MeshStandardMaterial({ color: 0xd6d8da, roughness: 0.35, metalness: 0.8 }),
+  ceramic: new THREE.MeshStandardMaterial({ color: 0xb89a6b, roughness: 0.6 }),
+  relay: new THREE.MeshStandardMaterial({ color: 0x1d4fb5, roughness: 0.4 }),
+  terminal: new THREE.MeshStandardMaterial({ color: 0x2c8a4f, roughness: 0.5 }),
+  moduleBoard: new THREE.MeshStandardMaterial({ color: 0x18242c, roughness: 0.5 }),
+  white: new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.5 }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xe2b84f, roughness: 0.25, metalness: 0.95 }),
+};
+
+function labelTexture(text, { bg = "#c9ccd1", fg = "#222", w = 512, h = 256, size = 64 } = {}) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d");
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  g.fillStyle = fg;
+  g.font = `600 ${size}px -apple-system, Helvetica, sans-serif`;
+  g.textAlign = "center"; g.textBaseline = "middle";
+  const lines = String(text).split("\n");
+  lines.forEach((l, i) => g.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * size * 1.15));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+let haloTex = null;
+function halo() {
+  if (haloTex) return haloTex;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.25, "rgba(255,255,255,.45)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+  haloTex = new THREE.CanvasTexture(c);
+  return haloTex;
+}
+
+// ---------------------------------------------------------------------------
+// Construção da placa
+
+const byRef = new Map(); // ref -> { group, fp, state }
+let board = null;
+let T = 1.6;
+
+function rotXY(x, y, deg) {
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return [x * c + y * s, -x * s + y * c];
+}
+
+function shapeFrom(points) {
+  const s = new THREE.Shape();
+  points.forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y)));
+  return s;
+}
+
+function buildBoard(pcb) {
+  T = pcb.espessura || 1.6;
+  const outline = shapeFrom(pcb.contorno);
+  for (const cut of pcb.recortes || []) outline.holes.push(new THREE.Path(cut.map(([x, y]) => new THREE.Vector2(x, y))));
+  for (const h of pcb.furos || []) {
+    const r = Math.min(h.w, h.h) / 2;
+    if (r < 0.15) continue;
+    const p = new THREE.Path();
+    p.absarc(h.x, h.y, r, 0, Math.PI * 2, true);
+    outline.holes.push(p);
+  }
+  for (const v of pcb.vias || []) {
+    const p = new THREE.Path();
+    p.absarc(v.x, v.y, v.furo / 2, 0, Math.PI * 2, true);
+    outline.holes.push(p);
+  }
+  // Substrato: as faces de cima/baixo têm a máscara verde, as laterais o FR4.
+  const geo = new THREE.ExtrudeGeometry(outline, { depth: T, bevelEnabled: false, curveSegments: 18 });
+  geo.rotateX(Math.PI / 2); // y do KiCad -> z; extrusão para baixo
+  const pcbMesh = new THREE.Mesh(geo, [M.mask, M.core]);
+  pcbMesh.receiveShadow = true;
+  root.add(pcbMesh);
+
+  // Cobre sob a máscara (zonas e pistas), em verde mais claro.
+  const layerY = { "F.Cu": 0.012, "B.Cu": -T - 0.012 };
+  for (const lay of ["F.Cu", "B.Cu"]) {
+    const shapes = (pcb.zonas || []).filter((z) => z.camada === lay).map((z) => shapeFrom(z.pontos));
+    if (shapes.length) {
+      const g = new THREE.ShapeGeometry(shapes);
+      g.rotateX(Math.PI / 2);
+      const m = new THREE.Mesh(g, M.copperUnderMask);
+      m.position.y = layerY[lay];
+      if (lay === "B.Cu") m.scale.y = -1;
+      m.receiveShadow = true;
+      root.add(m);
+    }
+    const tr = (pcb.pistas || []).filter((t) => t.camada === lay);
+    if (tr.length) {
+      const box = new THREE.BoxGeometry(1, 0.02, 1);
+      const inst = new THREE.InstancedMesh(box, M.copperUnderMask, tr.length * 2);
+      const disc = new THREE.CylinderGeometry(0.5, 0.5, 0.02, 12);
+      const ends = new THREE.InstancedMesh(disc, M.copperUnderMask, tr.length * 2);
+      const o = new THREE.Object3D();
+      let ei = 0;
+      tr.forEach((t, i) => {
+        const dx = t.x2 - t.x1, dy = t.y2 - t.y1, len = Math.hypot(dx, dy);
+        o.position.set((t.x1 + t.x2) / 2, layerY[lay] + 0.004, (t.y1 + t.y2) / 2);
+        o.rotation.set(0, -Math.atan2(dy, dx), 0);
+        o.scale.set(Math.max(len, 0.001), 1, t.w);
+        o.updateMatrix();
+        inst.setMatrixAt(i, o.matrix);
+        for (const [x, y] of [[t.x1, t.y1], [t.x2, t.y2]]) {
+          o.position.set(x, layerY[lay] + 0.004, y);
+          o.rotation.set(0, 0, 0);
+          o.scale.set(t.w, 1, t.w);
+          o.updateMatrix();
+          ends.setMatrixAt(ei++, o.matrix);
+        }
+      });
+      inst.count = tr.length;
+      ends.count = ei;
+      root.add(inst, ends);
+    }
+  }
+
+  // Pads expostos (dourados) e vias.
+  const padsTop = [], padsBot = [];
+  for (const fp of pcb.componentes) {
+    for (const p of fp.pads) {
+      const cams = p.camadas.join(" ");
+      const top = /\*\.Cu|F\.Cu/.test(cams), bot = /\*\.Cu|B\.Cu/.test(cams);
+      if (p.tipo === "np_thru_hole") continue;
+      if (top) padsTop.push(p);
+      if (bot) padsBot.push(p);
+    }
+  }
+  const addPads = (list, y) => {
+    const rect = list.filter((p) => p.forma !== "circle");
+    const circ = list.filter((p) => p.forma === "circle");
+    const o = new THREE.Object3D();
+    if (rect.length) {
+      const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.035, 1), M.pad, rect.length);
+      rect.forEach((p, i) => {
+        o.position.set(p.x, y, p.y);
+        o.rotation.set(0, (p.rot * Math.PI) / 180, 0);
+        o.scale.set(p.w, 1, p.h);
+        o.updateMatrix();
+        im.setMatrixAt(i, o.matrix);
+      });
+      im.receiveShadow = true;
+      root.add(im);
+    }
+    if (circ.length) {
+      const im = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.5, 0.5, 0.035, 24), M.pad, circ.length);
+      circ.forEach((p, i) => {
+        o.position.set(p.x, y, p.y);
+        o.rotation.set(0, 0, 0);
+        o.scale.set(p.w, 1, p.h);
+        o.updateMatrix();
+        im.setMatrixAt(i, o.matrix);
+      });
+      im.receiveShadow = true;
+      root.add(im);
+    }
+  };
+  addPads(padsTop, 0.02);
+  addPads(padsBot, -T - 0.02);
+  if ((pcb.vias || []).length) {
+    const ring = new THREE.RingGeometry(0.5, 1, 20);
+    ring.rotateX(-Math.PI / 2);
+    for (const [y, flip] of [[0.016, 1], [-T - 0.016, -1]]) {
+      const im = new THREE.InstancedMesh(ring, M.copperUnderMask, pcb.vias.length);
+      const o = new THREE.Object3D();
+      pcb.vias.forEach((v, i) => {
+        o.position.set(v.x, y, v.y);
+        o.scale.set(v.d / 2, flip, v.d / 2);
+        o.updateMatrix();
+        im.setMatrixAt(i, o.matrix);
+      });
+      root.add(im);
+    }
+  }
+
+  // Serigrafia.
+  for (const [side, y] of [["F", 0.03], ["B", -T - 0.03]]) {
+    const segs = [];
+    for (const poly of (pcb.serigrafia || {})[side] || []) {
+      for (let i = 0; i + 1 < poly.length; i++) segs.push(poly[i][0], y, poly[i][1], poly[i + 1][0], y, poly[i + 1][1]);
+    }
+    if (segs.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(segs, 3));
+      root.add(new THREE.LineSegments(g, M.silk));
+    }
+  }
+
+  for (const fp of pcb.componentes) buildComponent(fp);
+}
+
+function box(w, h, d, mat) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  return m;
+}
+
+// Corpo de cada componente: forma simples conforme o tipo (sem modelos 3D externos).
+function buildComponent(fp) {
+  if (fp.tipo === "nenhum" || fp.dnp) return;
+  const [x1, y1, x2, y2] = fp.caixa;
+  const w = Math.max(x2 - x1, 0.4), d = Math.max(y2 - y1, 0.4);
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  const g = new THREE.Group();
+  const H = fp.altura;
+  const label = (txt, mat, hh, opts) => {
+    const top = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.92, d * 0.92), new THREE.MeshStandardMaterial({ map: labelTexture(txt, opts), roughness: 0.5, metalness: mat === M.metal ? 0.6 : 0 }));
+    top.rotation.x = -Math.PI / 2;
+    top.position.y = hh + 0.01;
+    return top;
+  };
+  let lens = null;
+
+  switch (fp.tipo) {
+    case "modulo": {
+      const base = box(w, 0.8, d, M.moduleBoard);
+      base.position.y = 0.4;
+      g.add(base);
+      // blindagem metálica: a antena fica do lado de y mínimo
+      const sd = d * 0.7, sz = d / 2 - sd / 2 - 0.3;
+      const shield = box(w - 1.2, H - 0.8, sd, M.metal);
+      shield.position.set(0, 0.8 + (H - 0.8) / 2, sz);
+      g.add(shield);
+      const lab = new THREE.Mesh(new THREE.PlaneGeometry(w - 2, sd - 1.5),
+        new THREE.MeshStandardMaterial({ map: labelTexture(fp.valor.replace(/_/g, "-").replace(/-N\d+$/, ""), { bg: "#c9ccd1", fg: "#3a3d42", size: 52 }), roughness: 0.3, metalness: 0.6 }));
+      lab.rotation.x = -Math.PI / 2;
+      lab.position.set(0, H + 0.01, sz);
+      g.add(lab);
+      // antena impressa (zigue-zague dourado)
+      const ant = box(w * 0.7, 0.04, 0.35, M.gold);
+      ant.position.set(0, 0.82, -d / 2 + 2);
+      g.add(ant);
+      break;
+    }
+    case "rele": {
+      const b = box(w, H, d, M.relay);
+      b.position.y = H / 2;
+      g.add(b);
+      g.add(label(fp.valor.split("(")[0].trim(), M.relay, H, { bg: "#1d4fb5", fg: "#e8eefc", size: 44 }));
+      break;
+    }
+    case "terminal": {
+      const b = box(w, H, d, M.terminal);
+      b.position.y = H / 2;
+      g.add(b);
+      for (const p of fp.pads) {
+        const [lx, ly] = rotXY(p.x - fp.x, p.y - fp.y, -fp.rot);
+        const screw = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 0.4, 20), M.metal);
+        screw.position.set(lx - cx, H + 0.1, ly - cy);
+        g.add(screw);
+      }
+      break;
+    }
+    case "header": {
+      const b = box(w, 2.5, d, M.black);
+      b.position.y = 1.25;
+      g.add(b);
+      for (const p of fp.pads) {
+        const [lx, ly] = rotXY(p.x - fp.x, p.y - fp.y, -fp.rot);
+        const pin = box(0.64, H, 0.64, M.gold);
+        pin.position.set(lx - cx, H / 2, ly - cy);
+        g.add(pin);
+      }
+      break;
+    }
+    case "led":
+    case "led5": {
+      const base = box(w * 0.9, H * 0.45, d * 0.9, M.white);
+      base.position.y = H * 0.225;
+      g.add(base);
+      lens = new THREE.Mesh(
+        fp.tipo === "led5" ? new THREE.CylinderGeometry(Math.min(w, d) * 0.42, Math.min(w, d) * 0.42, H * 0.55, 24) : new THREE.BoxGeometry(w * 0.8, H * 0.55, d * 0.8),
+        new THREE.MeshStandardMaterial({ color: 0x772222, roughness: 0.15, transparent: true, opacity: 0.85, emissive: 0x000000 })
+      );
+      lens.position.y = H * 0.45 + H * 0.275;
+      lens.castShadow = true;
+      g.add(lens);
+      break;
+    }
+    case "passivo": {
+      const isCap = /^C/i.test(fp.ref);
+      const long = w >= d;
+      const body = box(long ? w * 0.62 : w * 0.92, H, long ? d * 0.92 : d * 0.62, isCap ? M.ceramic : M.black);
+      body.position.y = H / 2;
+      g.add(body);
+      for (const sgn of [-1, 1]) {
+        const cap = box(long ? w * 0.2 : w * 0.95, H * 1.02, long ? d * 0.95 : d * 0.2, M.tin);
+        cap.position.set(long ? sgn * w * 0.4 : 0, H / 2, long ? 0 : sgn * d * 0.4);
+        g.add(cap);
+      }
+      break;
+    }
+    case "usb":
+    case "cristal": {
+      const b = box(w * 0.95, H, d * 0.95, M.metal);
+      b.position.y = H / 2;
+      g.add(b);
+      break;
+    }
+    case "botao": {
+      const b = box(w * 0.9, H * 0.6, d * 0.9, M.darkGrey);
+      b.position.y = H * 0.3;
+      g.add(b);
+      const k = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(w, d) * 0.25, Math.min(w, d) * 0.25, H * 0.5, 24), M.black);
+      k.position.y = H * 0.6 + H * 0.25;
+      k.castShadow = true;
+      g.add(k);
+      break;
+    }
+    case "ic":
+    case "smd": {
+      const b = box(w * 0.8, H, d * 0.8, M.black);
+      b.position.y = H / 2;
+      g.add(b);
+      if (fp.tipo === "ic" && w > 3) g.add(label(fp.valor, M.black, H, { bg: "#1b1b1d", fg: "#8b8b8b", size: 54 }));
+      break;
+    }
+    default: {
+      const b = box(w * 0.9, H, d * 0.9, fp.tipo === "jack" || fp.tipo === "rj45" ? M.black : M.darkGrey);
+      b.position.y = H / 2;
+      g.add(b);
+    }
+  }
+
+  const holder = new THREE.Group();
+  g.position.set(cx, 0, cy);
+  holder.add(g);
+  holder.rotation.y = (fp.rot * Math.PI) / 180;
+  holder.position.set(fp.x, 0, fp.y);
+  if (fp.lado === "B") {
+    holder.position.y = -T;
+    holder.scale.y = -1;
+  }
+  holder.userData = { ref: fp.ref, valor: fp.valor };
+  holder.traverse((o) => (o.userData.ref = fp.ref));
+  root.add(holder);
+
+  const entry = { group: holder, fp, lens, light: null, halo: null, glowColor: null, state: null };
+  byRef.set(fp.ref, entry);
+}
+
+// ---------------------------------------------------------------------------
+// Estados vindos da simulação
+
+const highlightMat = new THREE.MeshBasicMaterial({ color: 0x7fb2ff, wireframe: true, transparent: true, opacity: 0.7 });
+
+function setLed(entry, on, colorName) {
+  if (!entry.lens) return;
+  const col = LED_COLORS[colorName] ?? LED_COLORS.vermelho;
+  if (!entry.light) {
+    entry.light = new THREE.PointLight(col, 0, 30, 1.6);
+    entry.light.position.y = entry.fp.altura + 1.5;
+    entry.lens.parent.add(entry.light);
+    entry.halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo(), color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    const s = Math.max(entry.fp.caixa[2] - entry.fp.caixa[0], entry.fp.caixa[3] - entry.fp.caixa[1]) * 4.5;
+    entry.halo.scale.set(s, s, s);
+    entry.halo.position.y = entry.fp.altura * 0.8;
+    entry.lens.parent.add(entry.halo);
+  }
+  entry.lens.material.color.setHex(on ? col : new THREE.Color(col).multiplyScalar(0.35).getHex());
+  entry.lens.material.emissive.setHex(on ? col : 0x000000);
+  entry.lens.material.emissiveIntensity = on ? 2.4 : 0;
+  entry.light.intensity = on ? 14 : 0;
+  entry.halo.visible = on;
+}
+
+function setRelay(entry, on) {
+  let ind = entry.indicator;
+  if (!ind) {
+    const [x1, y1, x2, y2] = entry.fp.caixa;
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(x2 - x1 + 0.6, entry.fp.altura + 0.6, y2 - y1 + 0.6));
+    ind = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x5fcf8a, transparent: true, opacity: 0.9 }));
+    ind.position.set((x1 + x2) / 2, entry.fp.altura / 2, (y1 + y2) / 2);
+    entry.group.add(ind);
+    entry.indicator = ind;
+  }
+  ind.visible = on;
+}
+
+const hlBoxes = new Map();
+function highlight(ref, on) {
+  const e = byRef.get(ref);
+  if (!e) return;
+  let b = hlBoxes.get(ref);
+  if (!b) {
+    const [x1, y1, x2, y2] = e.fp.caixa;
+    b = new THREE.Mesh(new THREE.BoxGeometry(x2 - x1 + 1.2, e.fp.altura + 1.2, y2 - y1 + 1.2), highlightMat);
+    b.position.set((x1 + x2) / 2, e.fp.altura / 2, (y1 + y2) / 2);
+    e.group.add(b);
+    hlBoxes.set(ref, b);
+  }
+  b.visible = on;
+}
+
+const states = new Map(); // ref -> card
+function applyCard(card) {
+  states.set(card.ref, card);
+  if (card.local === "placa") {
+    const e = byRef.get(card.ref);
+    if (e) {
+      if (card.tipo === "led") setLed(e, card.aceso, card.cor);
+      if (card.tipo === "rele") setRelay(e, card.aceso);
+    }
+  } else {
+    renderExternal(card);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Painel de periféricos externos
+
+const ICONS = {
+  fonte: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e6b04a" stroke-width="2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+  bateria: '<svg width="20" height="18" viewBox="0 0 26 24" fill="none" stroke="#5fcf8a" stroke-width="2"><rect x="2" y="6" width="19" height="12" rx="2"/><path d="M23 10v4"/><rect x="5" y="9" width="9" height="6" fill="#5fcf8a" stroke="none"/></svg>',
+  carga: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M3 12h5l6-5M14 12h7"/><circle cx="8" cy="12" r="1.5"/><circle cx="14" cy="12" r="1.5"/></svg>',
+  sinal: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M2 17h5V7h6v10h4V7h5"/></svg>',
+};
+const TITULOS = { fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital" };
+
+function renderExternal(card) {
+  const box = $("externos");
+  box.querySelector(".empty")?.remove();
+  let el = box.querySelector(`[data-ref="${CSS.escape(card.ref)}"]`);
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "card";
+    el.dataset.ref = card.ref;
+    el.innerHTML = '<div class="ico"></div><div><div class="t"></div><div class="s"></div><div class="v"></div></div>';
+    el.addEventListener("mouseenter", () => highlight(el.dataset.conn, true));
+    el.addEventListener("mouseleave", () => highlight(el.dataset.conn, false));
+    box.appendChild(el);
+  }
+  const conn = (card.conector || card.ref).split(".")[0];
+  el.dataset.conn = conn;
+  const d = card.detalhes || {};
+  el.querySelector(".t").textContent = `${TITULOS[card.tipo] || card.tipo} · ${conn}`;
+  let sub = d.nome || "";
+  if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · GPIO${card.gpio}`;
+  else if (card.tipo === "led" || card.tipo === "sinal") sub = `${d.nome || ""} · GPIO${card.gpio}`;
+  else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
+  el.querySelector(".s").textContent = sub;
+  const ico = el.querySelector(".ico");
+  const v = el.querySelector(".v");
+  if (card.tipo === "led") {
+    ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}"></div>`;
+    v.textContent = card.texto;
+    v.className = "v" + (card.aceso ? " on" : "");
+  } else if (card.tipo === "carga") {
+    ico.innerHTML = ICONS.carga;
+    const t = d.terminais || {};
+    const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
+    v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
+    v.className = "v";
+  } else if (card.tipo === "fonte" || card.tipo === "bateria") {
+    ico.innerHTML = ICONS[card.tipo];
+    const lim = d.corrente_max_a ? ` · limite ${String(d.corrente_max_a).replace(".", ",")} A` : "";
+    v.textContent = `${card.texto}${lim} · ligada`;
+    v.className = "v on";
+  } else {
+    ico.innerHTML = ICONS.sinal;
+    v.textContent = card.texto;
+    v.className = "v" + (card.aceso ? " on" : "");
+  }
+  $("nperif").textContent = box.querySelectorAll(".card").length;
+}
+
+// ---------------------------------------------------------------------------
+// Câmara
+
+let fitInfo = null;
+function frame(kind) {
+  if (!fitInfo) return;
+  const { size } = fitInfo;
+  const dist = size * 1.55;
+  controls.target.set(0, 0, 0);
+  if (kind === "topo") camera.position.set(0, dist * 1.15, 0.001);
+  else if (kind === "baixo") camera.position.set(0, -dist * 1.15, 0.001);
+  else camera.position.set(dist * 0.35, dist * 0.85, dist * 0.75);
+  camera.up.set(0, 1, 0);
+  if (kind === "topo") camera.up.set(0, 0, -1);
+  if (kind === "baixo") camera.up.set(0, 0, 1);
+  camera.lookAt(0, 0, 0);
+  controls.update();
+  document.querySelectorAll("#vistas button").forEach((b) => b.classList.toggle("sel", b.dataset.v === kind));
+}
+document.querySelectorAll("#vistas button").forEach((b) => b.addEventListener("click", () => frame(b.dataset.v)));
+
+// ---------------------------------------------------------------------------
+// Dica ao passar o rato
+
+const ray = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+const tip = $("tip");
+renderer.domElement.addEventListener("pointermove", (ev) => {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(root.children, true).find((h) => h.object.userData.ref);
+  if (!hit) { tip.style.display = "none"; return; }
+  const ref = hit.object.userData.ref;
+  const e = byRef.get(ref);
+  const st = states.get(ref);
+  const extra = [...states.values()].filter((c) => c.local === "externo" && (c.conector || "").split(".")[0] === ref);
+  tip.innerHTML = `<b>${ref}</b> ${e ? e.fp.valor : ""}` +
+    (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · GPIO" + st.gpio : ""}</div>` : "") +
+    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("");
+  tip.style.display = "block";
+  tip.style.left = `${ev.clientX - r.left + 14}px`;
+  tip.style.top = `${ev.clientY - r.top + 14}px`;
+});
+renderer.domElement.addEventListener("pointerleave", () => (tip.style.display = "none"));
+
+// ---------------------------------------------------------------------------
+// Arranque
+
+function addSerial(line) {
+  const pre = $("serie");
+  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  pre.textContent += line + "\n";
+  if (pre.textContent.length > 60000) pre.textContent = pre.textContent.slice(-40000);
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+function setRunning(on) {
+  const e = $("estado");
+  e.textContent = on ? "a correr" : "parado";
+  e.className = "pill " + (on ? "on" : "off");
+}
+
+async function init() {
+  const [pcb, s] = await Promise.all([fetch("/placa").then((r) => r.json()), fetch("/estado").then((r) => r.json())]);
+  $("nome").textContent = s.nome || "pcbsim";
+  $("mcu").textContent = s.mcu ? `${s.mcu_ref} · ${s.mcu}` : "sem MCU";
+  document.title = s.nome ? `${s.nome} — pcbsim` : "pcbsim";
+  setRunning(s.a_correr);
+
+  if (pcb && pcb.contorno) {
+    buildBoard(pcb);
+    const [x1, y1, x2, y2] = pcb.limites;
+    root.position.set(-(x1 + x2) / 2, 0, -(y1 + y2) / 2);
+    const size = Math.max(x2 - x1, y2 - y1);
+    fitInfo = { size };
+    sun.position.set(size * 0.35, size * 2.2, size * 0.55);
+    const sc = sun.shadow.camera;
+    sc.left = sc.bottom = -size; sc.right = sc.top = size; sc.near = 1; sc.far = size * 5;
+    fill.position.set(-size, size * 0.5, -size);
+    controls.maxDistance = size * 6;
+    controls.minDistance = 5;
+    frame("iso");
+  }
+  $("loading").remove();
+
+  if (!s.perifericos.some((p) => p.local === "externo")) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  s.perifericos.forEach(applyCard);
+  const av = $("avisos");
+  if (!s.avisos.length) av.innerHTML = "<li>Sem avisos.</li>";
+  s.avisos.forEach((a) => { const li = document.createElement("li"); li.className = a.gravidade; li.textContent = a.mensagem; av.appendChild(li); });
+  s.serie.forEach(addSerial);
+
+  const es = new EventSource("/eventos");
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
+    if (ev.tipo === "periferico") applyCard(ev.dados);
+    else if (ev.tipo === "serie") addSerial(ev.dados.linha);
+    else if (ev.tipo === "sistema") setRunning(ev.dados.estado === "a correr");
+  };
+  es.onerror = () => setRunning(false);
+  window.__pcbsimReady = true;
+}
+
+resize();
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
+init().catch((e) => { $("loading").textContent = "Erro ao carregar a placa: " + e; console.error(e); });

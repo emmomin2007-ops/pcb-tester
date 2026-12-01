@@ -1,8 +1,12 @@
-"""Servidor local da bancada: serve a página e envia os eventos por SSE."""
+"""Servidor interno da app: serve a interface, a geometria da placa e os eventos (SSE).
+
+Só escuta em 127.0.0.1. A janela da app (pywebview) liga-se aqui; não há browser.
+"""
 
 from __future__ import annotations
 
 import json
+import mimetypes
 import queue
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,8 +14,16 @@ from importlib import resources
 
 from .sim import Evento, Simulacao
 
+STATIC = {
+    "/": "ui/app.html",
+    "/app.html": "ui/app.html",
+    "/app.js": "ui/app.js",
+    "/vendor/three.module.min.js": "ui/vendor/three.module.min.js",
+    "/vendor/OrbitControls.js": "ui/vendor/OrbitControls.js",
+}
 
-def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+
+def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
     clients: list[queue.Queue] = []
     lock = threading.Lock()
 
@@ -22,7 +34,8 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 8765) -> Threadin
                 q.put(msg)
 
     sim.listeners.append(broadcast)
-    page = resources.files("pcbsim").joinpath("ui/index.html").read_bytes()
+    pkg = resources.files("pcbsim")
+    placa_json = json.dumps(sim.placa or {}, ensure_ascii=False).encode()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # silencioso
@@ -37,12 +50,19 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 8765) -> Threadin
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
-                self._send(200, page, "text/html; charset=utf-8")
-            elif self.path == "/estado":
+            path = self.path.split("?", 1)[0]
+            if path in STATIC:
+                rel = STATIC[path]
+                ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
+                if ctype in ("text/javascript", "application/javascript"):
+                    ctype = "text/javascript"
+                self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
+            elif path == "/estado":
                 body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
-            elif self.path == "/eventos":
+            elif path == "/placa":
+                self._send(200, placa_json, "application/json; charset=utf-8")
+            elif path == "/eventos":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-store")

@@ -5,7 +5,7 @@ import pytest
 
 from pcbsim import firmware, qemu
 from pcbsim.board import Periferico
-from pcbsim.sim import LedModel
+from pcbsim.sim import OutputModel as LedModel
 
 
 def test_merge_flash(tmp_path):
@@ -53,11 +53,11 @@ def test_tracker_e_led():
     t = qemu.GpioTracker(on_change=on)
     line = "memory_region_ops_write cpu 0 mr 0x1 addr 0x3ff4{off:03x} value 0x{v:x} size 4 name 'esp32.gpio'"
     t.feed_line(line.format(off=0x024, v=1 << 2))  # pinMode(2, OUTPUT)
-    assert not led.aceso
+    assert not led.ativo
     t.feed_line(line.format(off=0x008, v=1 << 2))  # digitalWrite(2, HIGH)
-    assert led.aceso
+    assert led.ativo
     t.feed_line(line.format(off=0x00C, v=1 << 2))  # digitalWrite(2, LOW)
-    assert not led.aceso and led.transicoes == 2
+    assert not led.ativo and led.transicoes == 2
     # escritas noutros blocos são ignoradas
     assert not t.feed_line("memory_region_ops_write cpu 0 mr 0x1 addr 0x3ff40000 value 0x41 size 4 name 'esp32.uart'")
     assert (2, 1) in changes
@@ -67,9 +67,9 @@ def test_led_ativo_baixo_modelo():
     led = LedModel(Periferico("led", "D2", 4, "baixo", "N"))
     t = qemu.GpioTracker(on_change=lambda s, g, l: led.update(s))
     t.write(qemu.GPIO_ENABLE_W1TS, 1 << 4)
-    assert led.aceso  # saída a 0 com LED ativo a nível baixo
+    assert led.ativo  # saída a 0 com LED ativo a nível baixo
     t.write(qemu.GPIO_OUT_W1TS, 1 << 4)
-    assert not led.aceso
+    assert not led.ativo
 
 
 @pytest.mark.skipif(qemu.find_qemu() is None, reason="QEMU da Espressif não instalado")

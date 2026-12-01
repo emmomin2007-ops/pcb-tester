@@ -8,3 +8,4 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 - Testes: `pytest` (os testes de QEMU e kicad-cli são saltados se as ferramentas não existirem).
 - Grafo do código: `graphify update .` (sem IA), saída em `graphify-out/` (ignorado no git).
 - O QEMU oficial não guarda as saídas GPIO do ESP32 clássico; lemos o rasto `memory_region_ops_write` (ver `src/pcbsim/qemu.py`).
+- Interface: janela nativa (pywebview) com a PCB em 3D (three.js vendorizado em `src/pcbsim/ui/vendor`); periféricos externos só no painel lateral. Nada de browser.
