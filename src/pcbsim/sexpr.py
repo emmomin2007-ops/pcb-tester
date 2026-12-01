@@ -116,6 +116,8 @@ def has_flag(node: SExpr, flag: str) -> bool:
     if not isinstance(node, list):
         return False
     for c in node[1:]:
-        if c == flag or (isinstance(c, list) and c and c[0] == flag):
+        if c == flag:
             return True
+        if isinstance(c, list) and c and c[0] == flag:
+            return not (len(c) > 1 and c[1] == "no")  # (hide no) = falso
     return False

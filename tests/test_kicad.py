@@ -25,8 +25,8 @@ def test_exemplo_blink_leitor_proprio():
     assert set(nl.components) == {"U1", "R1", "D1"}
     u1 = nl.components["U1"]
     assert u1.pins["24"].name == "IO2"
-    assert u1.pins["24"].net == "LED_STATUS"
-    assert nl.components["R1"].pins["1"].net == "LED_STATUS"
+    assert u1.pins["24"].net == "/LED_STATUS"
+    assert nl.components["R1"].pins["1"].net == "/LED_STATUS"
     # resistência -> ânodo do LED
     assert nl.components["R1"].pins["2"].net == nl.components["D1"].pins["2"].net
     assert nl.components["D1"].pins["1"].net == "GND"
@@ -45,3 +45,36 @@ def test_leitor_proprio_igual_ao_kicad_cli():
     assert groups(ours) == groups(theirs)
     named = {n for n in ours.nets if not n.startswith(("Net-", "unconnected-"))}
     assert named <= set(theirs.nets)
+
+
+def test_flags_hide():
+    assert sexpr.has_flag(sexpr.parse("(pin hide)"), "hide")
+    assert sexpr.has_flag(sexpr.parse("(pin (hide yes))"), "hide")
+    assert not sexpr.has_flag(sexpr.parse("(pin (hide no))"), "hide")
+
+
+def _rotated_example(tmp_path, ang, mir):
+    """Exemplo com o D1 rodado/espelhado e os fios ligados onde o KiCad põe os pinos."""
+    import re
+
+    s = re.sub(
+        r'\(symbol \(lib_id "Device:LED"\) \(at [\d.]+ [\d.]+ \d+\)',
+        f'(symbol (lib_id "Device:LED") (at 140 140 {ang}){" (mirror " + mir + ")" if mir else ""}',
+        EXAMPLE.read_text(),
+    )
+    a = kicad._transform(3.81, 0, 140, 140, ang, mir)
+    k = kicad._transform(-3.81, 0, 140, 140, ang, mir)
+    s = s.replace("(wire (pts (xy 129.54 100) (xy 129.54 102.87))", f"(wire (pts (xy 129.54 100) (xy {a[0]:.2f} {a[1]:.2f}))")
+    s = s.replace("(wire (pts (xy 129.54 110.49) (xy 129.54 114.3))", f"(wire (pts (xy {k[0]:.2f} {k[1]:.2f}) (xy 129.54 114.3))")
+    p = tmp_path / f"r{ang}{mir}.kicad_sch"
+    p.write_text(s)
+    return p
+
+
+@pytest.mark.skipif(kicad.find_kicad_cli() is None, reason="kicad-cli não instalado")
+@pytest.mark.parametrize("ang", [0, 90, 180, 270])
+@pytest.mark.parametrize("mir", [None, "x", "y"])
+def test_rotacao_espelho_igual_ao_kicad(tmp_path, ang, mir):
+    nl = kicad.load(_rotated_example(tmp_path, ang, mir), use_kicad_cli=True)
+    assert nl.components["D1"].pins["1"].net == "GND"
+    assert nl.components["D1"].pins["2"].net == nl.components["R1"].pins["2"].net

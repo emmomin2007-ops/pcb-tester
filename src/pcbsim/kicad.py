@@ -210,17 +210,17 @@ def _transform(px: float, py: float, sx_: float, sy_: float, angle: float, mirro
     """Posição absoluta de um pino.
 
     As coordenadas da biblioteca têm Y para cima; o esquemático tem Y para baixo.
-    Espelha primeiro, depois roda no sentido anti-horário visual.
+    Roda no sentido anti-horário visual e depois espelha (confirmado com o kicad-cli).
     """
     x, y = px, -py
-    if mirror == "x":
-        y = -y
-    elif mirror == "y":
-        x = -x
     a = math.radians(angle)
     c, s = round(math.cos(a)), round(math.sin(a))
     rx = x * c + y * s
     ry = -x * s + y * c
+    if mirror == "x":
+        ry = -ry
+    elif mirror == "y":
+        rx = -rx
     return sx_ + rx, sy_ + ry
 
 
@@ -290,7 +290,9 @@ def _parse_schematic(root, source: str) -> Netlist:
             attach_points.append(p)
             # Etiquetas com o mesmo nome ligam-se entre si (uma folha: todas).
             uf.union(("p", p), ("label", lab[1]))
-            names.setdefault(("label", lab[1]), []).append((prio, lab[1]))
+            # Como o KiCad: etiquetas locais levam o caminho da folha ("/").
+            shown = lab[1] if kind == "global_label" else f"/{lab[1]}"
+            names.setdefault(("label", lab[1]), []).append((prio, shown))
 
     nl = Netlist(source=source)
     pin_nodes: list[tuple[str, str, tuple]] = []  # (ref, número, nó)
