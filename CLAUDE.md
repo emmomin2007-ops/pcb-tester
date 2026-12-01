@@ -1,0 +1,10 @@
+# pcb-tester
+
+Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifact/WwpER242BZ8ugm4CEXf3dP
+
+- O dono escreve em português de Portugal: código, mensagens e documentação em PT-PT.
+- A IA só configura o ambiente (fase 1, via ferramentas MCP expostas pelo pcbsim); a simulação nunca chama a IA.
+- Primeiro MCU: ESP32 clássico no QEMU da Espressif, sem Wi-Fi/BT. Firmware compilado com PlatformIO.
+- Testes: `pytest` (os testes de QEMU e kicad-cli são saltados se as ferramentas não existirem).
+- Grafo do código: `graphify update .` (sem IA), saída em `graphify-out/` (ignorado no git).
+- O QEMU oficial não guarda as saídas GPIO do ESP32 clássico; lemos o rasto `memory_region_ops_write` (ver `src/pcbsim/qemu.py`).

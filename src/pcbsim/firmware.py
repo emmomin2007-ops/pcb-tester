@@ -1,0 +1,112 @@
+"""Compilação do firmware do MCU com o PlatformIO e preparação da imagem de flash."""
+
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+FLASH_SIZE = 4 * 1024 * 1024
+
+
+class FirmwareError(RuntimeError):
+    pass
+
+
+@dataclass
+class Build:
+    env: str
+    elf: Path
+    app_bin: Path
+    images: list[tuple[int, Path]]  # (offset, ficheiro), incluindo a aplicação
+
+
+def find_pio() -> str:
+    env = os.environ.get("PCBSIM_PIO")
+    if env and Path(env).exists():
+        return env
+    for name in ("pio", "platformio"):
+        found = shutil.which(name)
+        if found:
+            return found
+    home = Path.home() / ".platformio" / "penv" / "bin" / "pio"
+    if home.exists():
+        return str(home)
+    raise FirmwareError(
+        "PlatformIO não encontrado. Instala com `pip install platformio` "
+        "ou define PCBSIM_PIO com o caminho do executável `pio`."
+    )
+
+
+def default_env(project: Path) -> str:
+    ini = project / "platformio.ini"
+    if not ini.exists():
+        raise FirmwareError(f"{project} não tem platformio.ini")
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(ini, encoding="utf-8")
+    if cp.has_option("platformio", "default_envs"):
+        return cp.get("platformio", "default_envs").split(",")[0].strip()
+    envs = [s[4:] for s in cp.sections() if s.startswith("env:")]
+    if not envs:
+        raise FirmwareError("platformio.ini sem nenhuma secção [env:...]")
+    return envs[0]
+
+
+def build(project: str | os.PathLike, env: str | None = None, log=print) -> Build:
+    project = Path(project).resolve()
+    env = env or default_env(project)
+    pio = find_pio()
+    log(f"A compilar {project.name} (env {env}) com o PlatformIO...")
+    r = subprocess.run([pio, "run", "-d", str(project), "-e", env], capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
+        raise FirmwareError(f"a compilação falhou:\n{tail}")
+
+    r = subprocess.run(
+        [pio, "project", "metadata", "-d", str(project), "-e", env, "--json-output"],
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        raise FirmwareError(f"não consegui ler os metadados do PlatformIO: {r.stderr.strip()}")
+    return _build_from_metadata(_last_json(r.stdout), env)
+
+
+def _last_json(text: str) -> dict:
+    # O PlatformIO por vezes escreve avisos antes do JSON.
+    start = text.find("{")
+    if start < 0:
+        raise FirmwareError("o PlatformIO não devolveu JSON")
+    return json.loads(text[start:])
+
+
+def _build_from_metadata(meta: dict, env: str) -> Build:
+    data = meta.get(env) or next(iter(meta.values()))
+    elf = Path(data["prog_path"])
+    app_bin = elf.with_suffix(".bin")
+    extra = data.get("extra", {})
+    images = [(int(img["offset"], 0), Path(img["path"])) for img in extra.get("flash_images", [])]
+    app_off = int(extra.get("application_offset", "0x10000"), 0)
+    images.append((app_off, app_bin))
+    for _, p in images:
+        if not p.exists():
+            raise FirmwareError(f"falta o ficheiro {p} depois da compilação")
+    return Build(env=env, elf=elf, app_bin=app_bin, images=sorted(images))
+
+
+def merge_flash(images: list[tuple[int, Path]], out: str | os.PathLike, size: int = FLASH_SIZE) -> Path:
+    """Junta bootloader, tabela de partições e aplicação numa imagem de flash
+    completa (o QEMU precisa de uma flash com 2, 4, 8 ou 16 MB)."""
+    flash = bytearray(b"\xff" * size)
+    for off, path in sorted(images):
+        data = Path(path).read_bytes()
+        if off + len(data) > size:
+            raise FirmwareError(f"{path.name} não cabe na flash de {size // 1024 // 1024} MB")
+        flash[off : off + len(data)] = data
+    out = Path(out)
+    out.write_bytes(bytes(flash))
+    return out
