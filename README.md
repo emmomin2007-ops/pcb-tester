@@ -40,6 +40,8 @@ brew install libgcrypt glib pixman sdl2 libslirp   # bibliotecas do QEMU
 python3 -m venv ~/.venvs/pcb-tester && source ~/.venvs/pcb-tester/bin/activate
 pip install -e '.[firmware,dev]'                   # pcbsim + pywebview + PlatformIO + pytest + graphify
 pcbsim instalar-qemu                               # QEMU da Espressif em ~/.pcbsim/qemu
+brew install ninja pkg-config                      # para compilar o QEMU com entradas
+pcbsim instalar-qemu --compilar                    # QEMU com entradas (botões) em ~/.pcbsim/qemu-pcbsim
 pcbsim verificar
 ```
 
@@ -125,8 +127,10 @@ graphify god-nodes           # módulos mais ligados
 
 - Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
   projetos hierárquicos funcionam via `kicad-cli`).
-- Só saídas digitais: o QEMU ainda não recebe entradas (botões, sensores). Para
-  isso vamos precisar de um canal de GPIO próprio no QEMU (fase 1).
+- Entradas digitais (botões, interruptores) só chegam ao firmware com o QEMU
+  compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`); são lidas por
+  polling (`digitalRead`), ainda sem interrupções de GPIO. Entradas analógicas
+  (ADC) ainda não.
 - Só ESP32 clássico, sem Wi-Fi nem Bluetooth.
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
@@ -140,3 +144,11 @@ footprint), por esta ordem: pasta do projeto (`${KIPRJMOD}`), instalação do Ki
 a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. Peças sem
 modelo continuam com a forma simples gerada por tipo. O STEP é lido na própria
 janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).
+
+## Entradas (botões)
+
+Os botões da própria placa (ex.: SW2 no IO0) premem-se na vista 3D, e os que
+estão ligados aos conectores premem-se no painel. O nível chega ao firmware pelo
+registo GPIO_IN do ESP32, graças a um patch pequeno ao QEMU da Espressif
+(`src/pcbsim/qemu_patches/entradas-gpio.patch`). Um botão no EN faz reset ao
+chip. Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`.

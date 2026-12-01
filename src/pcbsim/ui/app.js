@@ -593,6 +593,14 @@ function setLed(entry, on, colorName) {
   }
 }
 
+function setButton(entry, pressed) {
+  // Botão da placa: desce um pouco enquanto está premido e fica com o contorno verde.
+  if (entry.baseY === undefined) entry.baseY = entry.group.position.y;
+  const lado = entry.fp.lado === "B" ? 1 : -1;
+  entry.group.position.y = entry.baseY + (pressed ? lado * 0.35 : 0);
+  setRelay(entry, pressed);
+}
+
 function setRelay(entry, on) {
   let ind = entry.indicator;
   if (!ind) {
@@ -630,6 +638,7 @@ function applyCard(card) {
     if (e) {
       if (card.tipo === "led") setLed(e, card.aceso, card.cor);
       if (card.tipo === "rele") setRelay(e, card.aceso);
+      if (card.entrada) setButton(e, card.aceso);
     }
   } else {
     renderExternal(card);
@@ -650,9 +659,9 @@ const ICONS = {
 };
 const TITULOS = {
   fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
-  botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital",
+  botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
 };
-const ENTRADAS = new Set(["botao", "interruptor", "entrada"]);
+const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset"]);
 
 async function enviarEntrada(ref, valor) {
   await fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) });
@@ -719,10 +728,12 @@ function renderExternal(card) {
     v.innerHTML = "";
     v.className = "v" + (card.aceso ? " on" : "");
     v.textContent = card.texto;
-    const n = document.createElement("div");
-    n.className = "nota";
-    n.textContent = "o firmware ainda não lê entradas no simulador";
-    v.appendChild(n);
+    if (!card.firmware) {
+      const n = document.createElement("div");
+      n.className = "nota";
+      n.textContent = "o firmware não vê esta entrada: falta o QEMU com entradas (pcbsim instalar-qemu --compilar)";
+      v.appendChild(n);
+    }
   } else if (card.tipo === "fonte" || card.tipo === "bateria") {
     ico.innerHTML = ICONS[card.tipo];
     const lim = d.corrente_max_a ? ` · limite ${String(d.corrente_max_a).replace(".", ",")} A` : "";
@@ -1090,12 +1101,35 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
     (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · GPIO" + st.gpio : ""}</div>` : "") +
     (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
+    (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
     extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;
   tip.style.top = `${ev.clientY - r.top + 14}px`;
 });
 renderer.domElement.addEventListener("pointerleave", () => (tip.style.display = "none"));
+
+// Carregar nos botões da própria placa (na vista 3D).
+let premido = null;
+renderer.domElement.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hit = ray.intersectObjects(root.children, true).find((h) => h.object.userData.ref);
+  const st = hit && states.get(hit.object.userData.ref);
+  if (!st || !st.entrada || st.local !== "placa") return;
+  controls.enabled = false; // não rodar a placa enquanto se carrega no botão
+  premido = st;
+  if (st.tipo === "interruptor") enviarEntrada(st.ref, !st.aceso);
+  else enviarEntrada(st.ref, true);
+});
+window.addEventListener("pointerup", () => {
+  if (!premido) return;
+  if (premido.tipo !== "interruptor") enviarEntrada(premido.ref, false);
+  premido = null;
+  controls.enabled = true;
+});
 
 // ---------------------------------------------------------------------------
 // Arranque

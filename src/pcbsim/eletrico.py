@@ -559,7 +559,7 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
     """Passa os resultados elétricos para os periféricos e gera os avisos."""
     avisos = res.avisos
     for p in amb.perifericos:
-        if p.detalhes.get("avaria"):
+        if p.detalhes.get("avaria") or p.tipo in ("botao", "interruptor", "entrada", "reset"):
             continue
         if p.gpio == -1 and p.tipo == "led" and p.ref in res.sempre:
             i = res.sempre[p.ref]["i_a"]

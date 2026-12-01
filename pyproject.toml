@@ -23,7 +23,7 @@ pcbsim = "pcbsim.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pcbsim = ["ui/*.html", "ui/*.js", "ui/vendor/*", "biblioteca/*.toml", "biblioteca/*.md"]
+pcbsim = ["ui/*.html", "ui/*.js", "ui/vendor/*", "biblioteca/*.toml", "biblioteca/*.md", "qemu_patches/*.patch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

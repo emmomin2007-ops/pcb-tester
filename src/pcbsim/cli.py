@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def cmd_verificar(args) -> int:
 
 
 def cmd_instalar_qemu(args) -> int:
-    exe = qemu.install_qemu()
+    exe = qemu.compile_qemu() if args.compilar else qemu.install_qemu()
     print(qemu.check_qemu(exe))
     return 0
 
@@ -380,6 +381,21 @@ def cmd_simular(args) -> int:
     if args.sem_interface:
         signal.signal(signal.SIGTERM, _terminar)
     sim.start()
+    for txt in args.entrada or []:
+        # --entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)
+        try:
+            ref, resto = txt.split("=", 1)
+            valor, quando = resto.split("@", 1)
+            atraso = float(quando)
+        except ValueError:
+            raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
+        if not any(m.p.ref == ref and hasattr(m, "nivel") for m in sim.models):
+            raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
+        t = threading.Timer(atraso, sim.entrada, (ref, valor.strip() not in ("0", "false", "solto")))
+        t.daemon = True
+        t.start()
+    if not sim.runner.entradas and any(hasattr(m, "nivel") for m in sim.models):
+        print("Aviso: este QEMU não recebe entradas; o firmware não vê os botões. Corre `pcbsim instalar-qemu --compilar`.")
     try:
         if not args.sem_interface:
             from .server import serve
@@ -444,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_verificar)
 
     s = sub.add_parser("instalar-qemu", help="descarrega o QEMU da Espressif para ~/.pcbsim")
+    s.add_argument("--compilar", action="store_true", help="compila o QEMU com o patch das entradas (botões, sensores)")
     s.set_defaults(fn=cmd_instalar_qemu)
 
     s = sub.add_parser("importar", help="lê um esquemático KiCad e mostra o ambiente")
@@ -483,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
+    s.add_argument("--entrada", action="append", metavar="REF=0|1@s", help="muda uma entrada a meio (ex.: SW2=1@3); pode repetir-se")
     s.set_defaults(fn=cmd_simular)
 
     args = ap.parse_args(argv)

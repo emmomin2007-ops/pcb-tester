@@ -91,10 +91,11 @@ class SupplyModel:
 
 @dataclass
 class InputModel:
-    """Botão, interruptor ou sinal de entrada ligado a um conector.
+    """Botão, interruptor ou sinal de entrada (na placa ou ligado a um conector).
 
-    O estado muda na janela. Ainda não chega ao firmware: o QEMU da Espressif não
-    tem forma de receber entradas de GPIO (fica para quando tivermos esse canal).
+    O estado muda na janela e chega ao firmware pelo registo GPIO_IN quando o QEMU
+    tem o patch do pcbsim (`pcbsim instalar-qemu --compilar`). O botão de reset
+    (pino EN) reinicia o chip.
     """
 
     p: Periferico
@@ -124,8 +125,12 @@ class InputModel:
             return int(self.ativo)
         return int(self.ativo) if self.p.ativo == "alto" else int(not self.ativo)
 
+    firmware: bool = False  # o firmware vê esta entrada?
+
     def card(self) -> dict:
-        if self.p.tipo == "entrada":
+        if self.p.tipo == "reset":
+            texto = "premido: chip em reset" if self.ativo else "solto"
+        elif self.p.tipo == "entrada":
             texto = "nível alto" if self.ativo else "nível baixo"
         elif self.p.tipo == "interruptor":
             texto = "ligado" if self.ativo else "desligado"
@@ -140,13 +145,15 @@ class InputModel:
             "detalhes": self.p.detalhes,
             "aceso": self.ativo,
             "transicoes": self.transicoes,
-            "texto": f"{texto} · pino a {self.nivel()}",
+            "texto": texto if self.p.gpio < 0 else f"{texto} · pino a {self.nivel()}",
             "modo": self.p.ativo,
             "entrada": True,
+            "firmware": self.firmware,
+            "cor": "vermelho",
         }
 
 
-ENTRADAS = ("botao", "interruptor", "entrada")
+ENTRADAS = ("botao", "interruptor", "entrada", "reset")
 
 
 def make_model(p: Periferico):
@@ -214,8 +221,18 @@ class Simulacao:
             # Na placa real o MCU não arrancava: não há firmware a correr.
             self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
             return
+        self.runner.niveis_iniciais = self._niveis()
         self.runner.start()
-        self._emit("sistema", {"estado": "a correr"})
+        self._marcar_entradas()
+        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas})
+
+    def _niveis(self) -> dict[int, int]:
+        return {m.p.gpio: m.nivel() for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0}
+
+    def _marcar_entradas(self) -> None:
+        for m in self.models:
+            if isinstance(m, InputModel):
+                m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
 
     def stop(self) -> None:
         self.runner.stop()
@@ -236,6 +253,7 @@ class Simulacao:
             "tem_placa": self.placa is not None,
             "alimentacao": self.ambiente.alimentacao,
             "origem": self.ambiente.origem,
+            "entradas_firmware": self.runner.entradas,
         }
 
     def reconfigurar(self, ambiente: Ambiente) -> None:
@@ -252,6 +270,9 @@ class Simulacao:
         with self._lock:
             self.ambiente = ambiente
             self.models = models
+        self._marcar_entradas()
+        if self.runner.running():
+            self.runner.set_inputs(self._niveis())
         self._emit("config", {"perifericos": [m.card() for m in models]})
 
     def entrada(self, ref: str, valor: bool) -> bool:
@@ -259,6 +280,12 @@ class Simulacao:
         for m in self.models:
             if isinstance(m, InputModel) and m.p.ref == ref:
                 if m.set(valor):
+                    if self.runner.running() and not self.ambiente.alimentacao:
+                        if m.p.tipo == "reset":
+                            if not m.ativo:  # ao largar o botão, o chip volta a arrancar
+                                self.runner.reset()
+                        else:
+                            self.runner.set_inputs(self._niveis())
                     self._emit("periferico", m.card())
                 return True
         return False

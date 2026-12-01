@@ -1,0 +1,72 @@
+diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
+index 5e25782..b584392 100644
+--- a/hw/gpio/esp32_gpio.c
++++ b/hw/gpio/esp32_gpio.c
+@@ -33,9 +33,12 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+     } else if (s->enable_off && addr == s->enable_off) {
+         r = s->gpio_enable;
+     } else if (s->in_off && addr == s->in_off) {
+-        /* Output-enabled pins loop back; undriven pins reflect pull-up state */
+-        r = (s->gpio_out & s->gpio_enable) |
+-            (s->gpio_pullup & ~s->gpio_enable);
++        /* Output-enabled pins loop back; undriven pins reflect the external
++         * level set by pcbsim, or the pull-up state when there is none */
++        uint32_t ext = (s->ext_in & s->ext_mask) | (s->gpio_pullup & ~s->ext_mask);
++        r = (s->gpio_out & s->gpio_enable) | (ext & ~s->gpio_enable);
++    } else if (s->in1_off && addr == s->in1_off) {
++        r = s->ext_in1 & s->ext_mask1;
+     }
+ 
+     return r;
+@@ -124,6 +127,12 @@ static void esp32_gpio_init(Object *obj)
+     sysbus_init_mmio(sbd, &s->iomux);
+ 
+     sysbus_init_irq(sbd, &s->irq);
++
++    /* pcbsim: alteráveis em execução por QMP (qom-set) */
++    object_property_add_uint32_ptr(obj, "pcbsim-in", &s->ext_in, OBJ_PROP_FLAG_READWRITE);
++    object_property_add_uint32_ptr(obj, "pcbsim-mask", &s->ext_mask, OBJ_PROP_FLAG_READWRITE);
++    object_property_add_uint32_ptr(obj, "pcbsim-in1", &s->ext_in1, OBJ_PROP_FLAG_READWRITE);
++    object_property_add_uint32_ptr(obj, "pcbsim-mask1", &s->ext_mask1, OBJ_PROP_FLAG_READWRITE);
+ }
+ 
+ static Property esp32_gpio_properties[] = {
+diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
+index c3cf32e..b08012b 100644
+--- a/hw/xtensa/esp32.c
++++ b/hw/xtensa/esp32.c
+@@ -612,6 +612,15 @@ static void esp32_soc_init(Object *obj)
+     object_property_add_alias(obj, "serial2", OBJECT(&s->uart[2]), "chardev");
+ 
+     object_initialize_child(obj, "gpio", &s->gpio, TYPE_ESP32_GPIO);
++    /* pcbsim: registos GPIO do ESP32 clássico (TRM, cap. 4) */
++    s->gpio.out_off = 0x04;
++    s->gpio.out_w1ts_off = 0x08;
++    s->gpio.out_w1tc_off = 0x0c;
++    s->gpio.enable_off = 0x20;
++    s->gpio.enable_w1ts_off = 0x24;
++    s->gpio.enable_w1tc_off = 0x28;
++    s->gpio.in_off = 0x3c;
++    s->gpio.in1_off = 0x40;
+ 
+     object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
+ 
+diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
+index 39d8733..1f8b2d1 100644
+--- a/include/hw/gpio/esp32_gpio.h
++++ b/include/hw/gpio/esp32_gpio.h
+@@ -40,6 +40,14 @@ typedef struct Esp32GpioState {
+     uint32_t enable_w1ts_off;
+     uint32_t enable_w1tc_off;
+     uint32_t in_off;        /* GPIO_IN_REG offset */
++    uint32_t in1_off;       /* GPIO_IN1_REG offset (GPIO32-39), 0 = sem registo */
++
++    /* pcbsim: níveis impostos de fora nos pinos de entrada (botões, sensores).
++     * ext_mask diz que pinos têm um nível externo; os outros seguem o pull-up. */
++    uint32_t ext_in;
++    uint32_t ext_mask;
++    uint32_t ext_in1;
++    uint32_t ext_mask1;
+ 
+     /* IO_MUX state */
+     uint32_t iomux_regs[ESP_GPIO_MAX_PINS];

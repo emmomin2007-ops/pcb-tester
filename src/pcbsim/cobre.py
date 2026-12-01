@@ -803,7 +803,11 @@ def environment(nl: Netlist, pcb: str | Path, bib=None):
                     )
                 )
         perifericos.append(q)
+    soltos = {r for e in ver.erros if e.tipo == "solto" for r in e.refs}
     for q in por_chave.values():
+        if q.ref in soltos:  # já há o aviso de que o esquemático e a PCB não batem certo
+            perifericos.append(q)
+            continue
         avisos.append(Aviso("aviso", f"{q.ref}: na PCB aparece como {q.tipo} no GPIO{q.gpio}, o que não acontece no esquemático.", [q.ref], "diferente"))
         perifericos.append(q)
 

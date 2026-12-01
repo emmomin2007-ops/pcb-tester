@@ -365,6 +365,74 @@ def _relays(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
     return out
 
 
+_EN_PINS = ("EN", "CHIP_PU", "CHIP_EN", "RST", "RESET")
+
+
+def _en_net(nl: Netlist, mcu: Mcu) -> str | None:
+    comp = nl.components.get(mcu.ref)
+    if comp is None:
+        return None
+    for nome in _EN_PINS:
+        p = comp.pin_by_name(nome)
+        if p is not None and p.net:
+            return p.net
+    return None
+
+
+def _buttons(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
+    """Botões da própria placa: entre um GPIO (ou o EN, que faz reset) e a massa ou a alimentação."""
+    out: list[Periferico] = []
+    en = _en_net(nl, mcu)
+    for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
+        if _tipo(comp) != "botao" or _biblioteca.nao_montado(comp):
+            continue
+        nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
+        if len(nets) != 2:
+            continue
+        for lado, outro in (nets, nets[::-1]):
+            o = outro.lstrip("/")
+            if GROUND_NETS.match(o):
+                ativo = "baixo"
+            elif _is_rail(outro):
+                ativo = "alto"
+            else:
+                continue
+            if en and (lado == en or _series_resistor(nl, lado, {comp.ref}) is not None and en in _vizinhas(nl, lado, comp.ref)):
+                out.append(Periferico("reset", comp.ref, -1, ativo, lado, {"nome": "reset (EN)"}))
+                break
+            g, gnet, res = _trace_to_gpio(nl, mcu, lado, comp.ref)
+            if g is None:
+                continue
+            det: dict = {}
+            if res is not None:
+                det["resistencia"] = {"ref": res.ref, "valor": res.value}
+            puxa = SUPPLY_SIDE if ativo == "baixo" else GROUND_SIDE
+            if _reaches(nl, gnet, outro, comp.ref, puxa):
+                det["pull"] = "externo"
+            else:
+                det["pull"] = "interno"
+                avisos.append(
+                    Aviso(
+                        "info",
+                        f"{comp.ref}: o GPIO{g} não tem resistência de pull-{'up' if ativo == 'baixo' else 'down'} na placa; "
+                        f"o firmware tem de ligar o pull-{'up' if ativo == 'baixo' else 'down'} interno.",
+                        [comp.ref],
+                    )
+                )
+            out.append(Periferico("botao", comp.ref, g, ativo, gnet or lado, det))
+            break
+    return out
+
+
+def _vizinhas(nl: Netlist, net: str, exclude: str) -> set[str]:
+    """Nets do outro lado das resistências ligadas a esta net."""
+    out = set()
+    for comp, pin in nl.members(net):
+        if comp.ref != exclude and _is_resistor(comp):
+            out |= {p.net for p in comp.pins.values() if p.net and p.net != net}
+    return out
+
+
 def _natural_ref(ref: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", ref)]
 
@@ -438,6 +506,7 @@ def _analyse(nl: Netlist) -> Ambiente:
         perifericos.append(Periferico("led", comp.ref, g, ativo, gnet or "", detalhes))
 
     perifericos += _relays(nl, mcu, avisos)
+    perifericos += _buttons(nl, mcu, avisos)
     perifericos += _external_on_connectors(nl, mcu)
 
     por_gpio: dict[int, list[str]] = {}

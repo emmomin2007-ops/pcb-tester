@@ -4,9 +4,14 @@ O modelo de GPIO do ESP32 clássico no QEMU da Espressif não guarda o estado
 das saídas (no ESP32 clássico os registos OUT/ENABLE não estão ligados). Por
 isso, na fase 0, o estado é reconstruído a partir do rasto (trace) de escritas
 MMIO que o próprio QEMU emite: cada escrita no bloco `esp32.gpio` passa por
-aqui. Funciona com o binário oficial, sem compilar o QEMU. Mais tarde, quando
-os periféricos precisarem de injetar entradas (botões, sensores), passamos a
-um QEMU com um canal de GPIO próprio.
+aqui. Funciona com o binário oficial, sem compilar o QEMU.
+
+Entradas (botões, sensores digitais): o QEMU oficial não tem maneira de receber o
+nível de um pino. O pcbsim aplica um pequeno patch ao QEMU da Espressif
+(`qemu_patches/entradas-gpio.patch`, instalado com `pcbsim instalar-qemu
+--compilar`) que acrescenta ao bloco esp32.gpio as propriedades `pcbsim-in` e
+`pcbsim-mask`; mudam-se em execução pelo QMP (`qom-set`) e o firmware lê-as no
+registo GPIO_IN. Com o QEMU oficial, as entradas ficam só na janela.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from typing import Callable
 
 QEMU_TAG = "esp-develop-9.2.2-20261109"
 QEMU_HOME = Path(os.environ.get("PCBSIM_HOME", Path.home() / ".pcbsim")) / "qemu"
+QEMU_PCBSIM_HOME = QEMU_HOME.parent / "qemu-pcbsim"  # QEMU com o patch das entradas
 
 # Registos GPIO do ESP32 (offset dentro do bloco esp32.gpio, base 0x3FF44000)
 GPIO_OUT, GPIO_OUT_W1TS, GPIO_OUT_W1TC = 0x04, 0x08, 0x0C
@@ -69,6 +75,9 @@ def find_qemu() -> str | None:
     env = os.environ.get("PCBSIM_QEMU")
     if env and Path(env).exists():
         return env
+    patched = QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa"
+    if patched.exists():
+        return str(patched)
     local = QEMU_HOME / "qemu" / "bin" / "qemu-system-xtensa"
     if local.exists():
         return str(local)
@@ -94,6 +103,49 @@ def install_qemu(log=print) -> str:
         raise QemuError("o arquivo descarregado não tem qemu-system-xtensa")
     exe.chmod(0o755)
     log(f"QEMU instalado em {exe}")
+    return str(exe)
+
+
+QEMU_GIT = "https://github.com/espressif/qemu"
+
+
+def compile_qemu(log=print, jobs: int | None = None) -> str:
+    """Compila o QEMU da Espressif com o patch das entradas para ~/.pcbsim/qemu-pcbsim.
+
+    Precisa de git, ninja, pkg-config e das bibliotecas do QEMU (no macOS:
+    brew install ninja pkg-config glib pixman libgcrypt libslirp). Demora uns minutos.
+    """
+    from importlib import resources
+
+    for tool in ("git", "ninja", "pkg-config"):
+        if not shutil.which(tool):
+            dica = " (brew install ninja pkg-config glib pixman libgcrypt libslirp)" if platform.system() == "Darwin" else ""
+            raise QemuError(f"falta o {tool} para compilar o QEMU{dica}")
+    src = QEMU_PCBSIM_HOME.parent / "qemu-src"
+    patch = resources.files("pcbsim").joinpath("qemu_patches/entradas-gpio.patch").read_bytes()
+    if not (src / ".git").exists():
+        log(f"A descarregar o código do QEMU da Espressif ({QEMU_TAG})...")
+        subprocess.run(["git", "clone", "--depth", "1", "--branch", QEMU_TAG, QEMU_GIT, str(src)], check=True)
+    else:
+        subprocess.run(["git", "-C", str(src), "checkout", "--", "."], check=True)
+    log("A aplicar o patch das entradas GPIO...")
+    subprocess.run(["git", "-C", str(src), "apply", "-"], input=patch, check=True)
+    build = src / "build"
+    build.mkdir(exist_ok=True)
+    opts = [
+        "--target-list=xtensa-softmmu", f"--prefix={QEMU_PCBSIM_HOME}", "--enable-gcrypt", "--enable-slirp",
+        "--disable-werror", "--disable-docs", "--disable-gtk", "--disable-sdl", "--disable-vnc", "--disable-capstone",
+        "--disable-user", "--disable-tools", "--disable-guest-agent",
+    ]
+    log("A configurar...")
+    subprocess.run(["../configure", *opts], cwd=build, check=True)
+    log("A compilar (uns minutos)...")
+    subprocess.run(["ninja", f"-j{jobs or os.cpu_count() or 4}"], cwd=build, check=True)
+    subprocess.run(["ninja", "install"], cwd=build, check=True)
+    exe = QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa"
+    if not exe.exists():
+        raise QemuError("a compilação terminou, mas não encontrei o qemu-system-xtensa")
+    log(f"QEMU com entradas instalado em {exe}")
     return str(exe)
 
 
@@ -185,6 +237,71 @@ class GpioTracker:
 # Processo QEMU
 
 
+class Qmp:
+    """Cliente mínimo do QMP (JSON por um socket unix)."""
+
+    def __init__(self, path: str, timeout: float = 10.0):
+        import json
+
+        self._json = json
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self._s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self._s.connect(path)
+                break
+            except OSError:
+                self._s.close()
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.02)
+        self._s.settimeout(timeout)
+        self._f = self._s.makefile("rwb")
+        self._lock = threading.Lock()
+        self._read()  # saudação
+        self.cmd("qmp_capabilities")
+
+    def _read(self) -> dict:
+        while True:
+            line = self._f.readline()
+            if not line:
+                raise QemuError("o QMP fechou a ligação")
+            msg = self._json.loads(line)
+            if "event" not in msg:  # os eventos (RESET, STOP...) não interessam aqui
+                return msg
+
+    def cmd(self, execute: str, **args):
+        with self._lock:
+            self._f.write(self._json.dumps({"execute": execute, "arguments": args} if args else {"execute": execute}).encode() + b"\n")
+            self._f.flush()
+            r = self._read()
+        if "error" in r:
+            raise QemuError(f"{execute}: {r['error'].get('desc', r['error'])}")
+        return r.get("return")
+
+    def find_type(self, tipo: str, raiz: str = "/machine", fundo: int = 4) -> str | None:
+        for item in self.cmd("qom-list", path=raiz) or []:
+            t = item.get("type", "")
+            if t == f"child<{tipo}>":
+                return f"{raiz}/{item['name']}"
+        if fundo:
+            for item in self.cmd("qom-list", path=raiz) or []:
+                if item.get("type", "").startswith("child<"):
+                    r = self.find_type(tipo, f"{raiz}/{item['name']}", fundo - 1)
+                    if r:
+                        return r
+        return None
+
+    def has_property(self, path: str, nome: str) -> bool:
+        return any(i.get("name") == nome for i in self.cmd("qom-list", path=path) or [])
+
+    def close(self) -> None:
+        try:
+            self._s.close()
+        except OSError:
+            pass
+
+
 class QemuRunner:
     def __init__(
         self,
@@ -206,6 +323,11 @@ class QemuRunner:
         self._tmp = tempfile.mkdtemp(prefix="pcbsim-", dir="/tmp" if os.path.isdir("/tmp") else None)
         self.serial_socket = os.path.join(self._tmp, "uart0.sock")
         self._sock: socket.socket | None = None
+        self.qmp_socket = os.path.join(self._tmp, "qmp.sock")
+        self._qmp: Qmp | None = None
+        self._gpio_path: str | None = None
+        self.entradas = False  # True se este QEMU recebe entradas (patch do pcbsim)
+        self.niveis_iniciais: dict[int, int] = {}  # GPIO -> nível, aplicado antes de o firmware arrancar
 
     def command(self) -> list[str]:
         return [
@@ -220,6 +342,9 @@ class QemuRunner:
             "-drive", f"file={self.flash_image},if=mtd,format=raw",
             "-global", "driver=timer.esp32.timg,property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
+            # Começa parado: liga-se o QMP, põem-se os níveis das entradas e só então arranca.
+            "-S",
+            "-qmp", f"unix:{self.qmp_socket},server=on,wait=off",
         ]
 
     def start(self) -> None:
@@ -234,6 +359,16 @@ class QemuRunner:
         )
         self._vigia_proc = self._vigia(self.proc.pid)
         self._sock = self._connect_serial()
+        try:
+            self._qmp = Qmp(self.qmp_socket)
+            self._gpio_path = self._qmp.find_type("esp32.gpio")
+            self.entradas = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-in")
+            if self.entradas and self.niveis_iniciais:
+                self.set_inputs(self.niveis_iniciais)
+            self._qmp.cmd("cont")
+        except (OSError, QemuError) as e:
+            self.stop()
+            raise QemuError(f"não consegui falar com o QEMU (QMP): {e}") from e
         self.started_at = time.monotonic()
         t1 = threading.Thread(target=self._read_serial, daemon=True)
         t2 = threading.Thread(target=self._read_trace, daemon=True)
@@ -254,6 +389,27 @@ class QemuRunner:
             )
         except OSError:
             return None
+
+    def set_inputs(self, niveis: dict[int, int]) -> bool:
+        """Nível imposto de fora em cada GPIO de entrada (os outros seguem o pull-up)."""
+        if not self.entradas or self._qmp is None:
+            return False
+        v = m = v1 = m1 = 0
+        for g, n in niveis.items():
+            if 0 <= g < 32:
+                m |= 1 << g
+                v |= (1 << g) if n else 0
+            elif 32 <= g < 40:
+                m1 |= 1 << (g - 32)
+                v1 |= (1 << (g - 32)) if n else 0
+        for prop, val in (("pcbsim-in", v), ("pcbsim-mask", m), ("pcbsim-in1", v1), ("pcbsim-mask1", m1)):
+            self._qmp.cmd("qom-set", path=self._gpio_path, property=prop, value=val)
+        return True
+
+    def reset(self) -> None:
+        """Botão de reset (EN): reinicia o chip, como na placa."""
+        if self._qmp is not None:
+            self._qmp.cmd("system_reset")
 
     def _connect_serial(self, timeout: float = 10.0) -> socket.socket:
         deadline = time.monotonic() + timeout
@@ -312,6 +468,9 @@ class QemuRunner:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        if self._qmp is not None:
+            self._qmp.close()
+            self._qmp = None
         vigia = getattr(self, "_vigia_proc", None)
         if vigia is not None and vigia.poll() is None:
             vigia.kill()
