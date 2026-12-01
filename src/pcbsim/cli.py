@@ -374,7 +374,11 @@ def cmd_simular(args) -> int:
     def _terminar(*_):  # kill <pid>: arrumar como no Ctrl+C (o QEMU não pode ficar a correr)
         raise KeyboardInterrupt
 
-    signal.signal(signal.SIGTERM, _terminar)
+    # Com a janela, a thread principal fica no ciclo do Cocoa e um handler em Python
+    # nunca corria: aí deixa-se o SIGTERM terminar o processo e a vigia do QEMU
+    # (qemu.QemuRunner._vigia) para o QEMU logo a seguir.
+    if args.sem_interface:
+        signal.signal(signal.SIGTERM, _terminar)
     sim.start()
     try:
         if not args.sem_interface:
