@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pcbsim</title>
 <script type="importmap">
-{ "imports": { "three": "/vendor/three.module.min.js", "three/addons/OrbitControls.js": "/vendor/OrbitControls.js" } }
+{ "imports": { "three": "/vendor/three.module.min.js", "three/addons/OrbitControls.js": "/vendor/OrbitControls.js", "three/addons/VRMLLoader.js": "/vendor/VRMLLoader.js" } }
 </script>
 <style>
   :root {
@@ -39,6 +39,7 @@
   #tip b { font-family: var(--mono); }
   #tip .st { color: var(--accent); }
   #hint { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
+  #modelos { position: absolute; right: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 
   aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
@@ -98,6 +99,7 @@
     <div id="loading">A carregar a placa…</div>
     <div id="tip"></div>
     <div id="banner"></div>
+    <div id="modelos"></div>
     <div id="hint">Arrastar para rodar · botão direito para mover · roda para zoom</div>
   </main>
   <aside>

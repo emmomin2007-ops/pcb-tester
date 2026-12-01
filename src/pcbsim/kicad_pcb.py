@@ -338,8 +338,17 @@ def parse_pcb(path: str | Path) -> dict:
         x1, y1, x2, y2 = min(xs) - 5, min(ys) - 5, max(xs) + 5, max(ys) + 5
         outline, cutouts = [(x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1)], []
 
+    # Lista única dos modelos 3D; cada modelo do componente aponta para ela por "id".
+    unicos: list[str] = []
+    for fp in footprints:
+        for m in fp["modelos"]:
+            if m["ficheiro"] not in unicos:
+                unicos.append(m["ficheiro"])
+            m["id"] = unicos.index(m["ficheiro"])
+
     xs, ys = [p[0] for p in outline], [p[1] for p in outline]
     return {
+        "modelos3d": unicos,
         "fonte": str(path),
         "espessura": thickness,
         "limites": [min(xs), min(ys), max(xs), max(ys)],

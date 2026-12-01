@@ -12,14 +12,22 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 
+from pathlib import Path
+
+from . import modelos3d
 from .sim import Evento, Simulacao
 
 STATIC = {
     "/": "ui/app.html",
     "/app.html": "ui/app.html",
     "/app.js": "ui/app.js",
+    "/occt-worker.js": "ui/occt-worker.js",
     "/vendor/three.module.min.js": "ui/vendor/three.module.min.js",
     "/vendor/OrbitControls.js": "ui/vendor/OrbitControls.js",
+    "/vendor/VRMLLoader.js": "ui/vendor/VRMLLoader.js",
+    "/vendor/chevrotain.module.min.js": "ui/vendor/chevrotain.module.min.js",
+    "/vendor/occt-import-js.js": "ui/vendor/occt-import-js.js",
+    "/vendor/occt-import-js.wasm": "ui/vendor/occt-import-js.wasm",
 }
 
 
@@ -36,6 +44,8 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHT
     sim.listeners.append(broadcast)
     pkg = resources.files("pcbsim")
     placa_json = json.dumps(sim.placa or {}, ensure_ascii=False).encode()
+    modelos = list((sim.placa or {}).get("modelos3d", []))
+    projeto = Path((sim.placa or {}).get("fonte", ".")).resolve().parent
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # silencioso
@@ -56,7 +66,29 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHT
                 ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
                 if ctype in ("text/javascript", "application/javascript"):
                     ctype = "text/javascript"
-                self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
+                if rel.endswith(".wasm"):
+                    self._send(200, pkg.joinpath(rel).read_bytes(), "application/wasm")
+                else:
+                    self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
+            elif path.startswith("/modelo/"):
+                # Só os modelos que a placa referencia (nunca um caminho qualquer).
+                try:
+                    ficheiro = modelos[int(path.rsplit("/", 1)[1])]
+                except (ValueError, IndexError):
+                    self._send(404, b"nao encontrado", "text/plain")
+                    return
+                got = modelos3d.obter(ficheiro, projeto)
+                if got is None:
+                    self._send(404, b"sem modelo", "text/plain")
+                else:
+                    data, fmt = got
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("X-Formato", fmt)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
             elif path == "/estado":
                 body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")

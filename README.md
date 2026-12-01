@@ -21,7 +21,7 @@ Objetivo: o LED do esquemático pisca com o código real, no Mac.
 | Firmware | `src/pcbsim/firmware.py` | `pio run` + metadados do PlatformIO para juntar bootloader, partições e aplicação numa flash de 4 MB |
 | Emulador | `src/pcbsim/qemu.py` | QEMU da Espressif (`-machine esp32`). O estado dos GPIO é reconstruído a partir do rasto de escritas MMIO (`-trace memory_region_ops_write`), porque o modelo de GPIO do ESP32 clássico no QEMU não guarda as saídas |
 | Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria) e emite eventos |
-| App | `src/pcbsim/cli.py`, `src/pcbsim/server.py`, `src/pcbsim/ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js); os periféricos ligados aos conectores ficam num painel à direita, com os avisos e o monitor série. Não abre o browser |
+| App | `src/pcbsim/cli.py`, `src/pcbsim/server.py`, `src/pcbsim/ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js) e os modelos 3D do KiCad; os periféricos ligados aos conectores ficam num painel à direita, com os avisos e o monitor série. Não abre o browser |
 
 Exemplos:
 
@@ -115,8 +115,14 @@ graphify god-nodes           # módulos mais ligados
   isso vamos precisar de um canal de GPIO próprio no QEMU (fase 1).
 - Só ESP32 clássico, sem Wi-Fi nem Bluetooth.
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
-- Os corpos dos componentes em 3D são formas geradas por tipo, não os modelos
-  STEP do KiCad.
-- O cobre diz que pinos estão ligados, mas ainda não há modelo elétrico: uma
-  resistência de valor errado ou um relé com a tensão errada não fazem falhar a
-  simulação. Isso é o passo seguinte (modelo por componente).
+- O modelo elétrico é só DC (correntes e tensões em regime estável), sem
+  transitórios nem sinais analógicos.
+
+## Modelos 3D
+
+A janela mostra os mesmos modelos 3D que o KiCad (STEP ou WRL indicados em cada
+footprint), por esta ordem: pasta do projeto (`${KIPRJMOD}`), instalação do KiCad
+(ou as variáveis `KICADn_3DMODEL_DIR`), cache em `~/.pcbsim/modelos3d` e, por fim,
+a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. Peças sem
+modelo continuam com a forma simples gerada por tipo. O STEP é lido na própria
+janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).

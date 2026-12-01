@@ -11,3 +11,4 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 - Interface: janela nativa (pywebview) com a PCB em 3D (three.js vendorizado em `src/pcbsim/ui/vendor`); periféricos externos só no painel lateral. Nada de browser.
 - A simulação usa as ligações do cobre da PCB (`src/pcbsim/cobre.py`), não as do esquemático: é para testar a placa como vai ser fabricada (decisão do dono).
 - Peças: fichas TOML em `src/pcbsim/biblioteca/` (formato no LEIA-ME.md); o modelo elétrico DC está em `src/pcbsim/eletrico.py`. A IA só escreve fichas de peças que não estão na biblioteca.
+- Modelos 3D: os do KiCad (`src/pcbsim/modelos3d.py`: projeto, instalação, cache `~/.pcbsim/modelos3d`, biblioteca oficial só STEP); o STEP é lido na janela com occt-import-js num worker.

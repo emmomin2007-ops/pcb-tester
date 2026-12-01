@@ -2,6 +2,7 @@
 // Coordenadas: X = x do KiCad, Z = y do KiCad, Y = altura (mm). Topo da placa em Y = 0.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/OrbitControls.js";
+import { VRMLLoader } from "three/addons/VRMLLoader.js";
 
 const $ = (id) => document.getElementById(id);
 const LED_COLORS = {
@@ -39,6 +40,10 @@ scene.add(sun);
 scene.add(sun.target);
 const fill = new THREE.DirectionalLight(0xb8c8ff, 0.5);
 scene.add(fill);
+// Luz por baixo, sem sombras, para a vista "Baixo" não ficar às escuras.
+const under = new THREE.DirectionalLight(0xffffff, 1.6);
+under.position.set(0.3, -1, 0.4);
+scene.add(under);
 
 const root = new THREE.Group(); // tudo o que é da placa
 scene.add(root);
@@ -301,7 +306,6 @@ function buildComponent(fp) {
       const lab = new THREE.Mesh(new THREE.PlaneGeometry(w - 2, sd - 1.5),
         new THREE.MeshStandardMaterial({ map: labelTexture(fp.valor.replace(/_/g, "-").replace(/-N\d+$/, ""), { bg: "#c9ccd1", fg: "#3a3d42", size: 52 }), roughness: 0.3, metalness: 0.6 }));
       lab.rotation.x = -Math.PI / 2;
-      lab.rotation.z = flipText;
       lab.position.set(0, H + 0.01, sz);
       g.add(lab);
       // antena impressa (zigue-zague dourado)
@@ -413,8 +417,148 @@ function buildComponent(fp) {
   holder.traverse((o) => (o.userData.ref = fp.ref));
   root.add(holder);
 
-  const entry = { group: holder, fp, lens, light: null, halo: null, glowColor: null, state: null };
+  const entry = { group: holder, body: g, fp, lens, light: null, halo: null, glowColor: null, state: null, modelMats: null };
   byRef.set(fp.ref, entry);
+}
+
+// ---------------------------------------------------------------------------
+// Modelos 3D do KiCad (STEP e VRML), os mesmos que o footprint referencia
+
+const DEG = Math.PI / 180;
+let stepWorker = null, stepSeq = 0;
+const stepPending = new Map();
+function readStep(buffer) {
+  if (!stepWorker) {
+    stepWorker = new Worker("/occt-worker.js");
+    stepWorker.onmessage = (ev) => { const f = stepPending.get(ev.data.id); stepPending.delete(ev.data.id); if (f) f(ev.data.res); };
+  }
+  return new Promise((resolve) => { const id = ++stepSeq; stepPending.set(id, resolve); stepWorker.postMessage({ id, buffer }, [buffer]); });
+}
+
+const stepMats = new Map();
+function stepMaterial(rgb) {
+  const key = rgb ? rgb.map((c) => Math.round(c * 255)).join(",") : "-";
+  if (!stepMats.has(key)) {
+    const c = rgb ? new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace) : new THREE.Color(0x8c8f94);
+    const grey = rgb && Math.abs(rgb[0] - rgb[1]) < 0.06 && Math.abs(rgb[1] - rgb[2]) < 0.06 && rgb[0] > 0.55;
+    const gold = rgb && rgb[0] > 0.7 && rgb[1] > 0.5 && rgb[2] < 0.4;
+    stepMats.set(key, new THREE.MeshStandardMaterial({ color: c, roughness: grey || gold ? 0.35 : 0.6, metalness: grey || gold ? 0.7 : 0.05 }));
+  }
+  return stepMats.get(key);
+}
+
+function stepObject(res) {
+  const group = new THREE.Group();
+  for (const m of res.meshes || []) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
+    if (m.attributes.normal) geo.setAttribute("normal", new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
+    geo.setIndex(m.index.array);
+    if (!m.attributes.normal) geo.computeVertexNormals();
+    let mat;
+    const faces = (m.brep_faces || []).filter((f) => f.color);
+    if (faces.length) {
+      const mats = [stepMaterial(m.color)];
+      const idx = new Map();
+      for (const f of m.brep_faces) {
+        const key = f.color ? f.color.join(",") : "";
+        if (f.color && !idx.has(key)) { idx.set(key, mats.length); mats.push(stepMaterial(f.color)); }
+        geo.addGroup(f.first * 3, (f.last - f.first + 1) * 3, f.color ? idx.get(key) : 0);
+      }
+      mat = mats;
+    } else {
+      mat = stepMaterial(m.color);
+    }
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
+const modelTemplates = new Map(); // id -> Promise<Object3D|null>, em mm, no referencial 3D do KiCad
+function loadTemplate(id) {
+  if (!modelTemplates.has(id)) {
+    modelTemplates.set(id, (async () => {
+      const r = await fetch(`/modelo/${id}`);
+      if (!r.ok) return null;
+      const fmt = r.headers.get("X-Formato");
+      const buf = await r.arrayBuffer();
+      if (fmt === "wrl") {
+        const sceneW = new VRMLLoader().parse(new TextDecoder().decode(buf), "");
+        const g = new THREE.Group();
+        g.scale.setScalar(2.54); // VRML do KiCad: unidades de 0,1 polegada
+        g.add(sceneW);
+        sceneW.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+        return g;
+      }
+      const res = await readStep(buf);
+      return res && res.success ? stepObject(res) : null;
+    })().catch((e) => { console.warn("modelo", id, e); return null; }));
+  }
+  return modelTemplates.get(id);
+}
+
+function placeModel(entry, m, tmpl) {
+  // Referencial do KiCad 3D (X direita, Y para cima na placa, Z para fora) -> cena (X, altura, Z = y do KiCad).
+  const axes = new THREE.Group();
+  axes.rotation.x = -Math.PI / 2;
+  if (entry.fp.lado === "B") axes.scale.x = -1; // com o scale.y = -1 do suporte dá a rotação de 180° do KiCad
+  const k = new THREE.Group();
+  k.position.set(...m.offset);
+  k.rotation.set(-m.rotacao[0] * DEG, -m.rotacao[1] * DEG, -m.rotacao[2] * DEG, "ZYX");
+  k.scale.set(...m.escala);
+  const inst = tmpl.clone(true);
+  if (entry.lens) {
+    // LED: materiais próprios para poder acender o modelo.
+    entry.modelMats = [];
+    inst.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = Array.isArray(o.material) ? o.material.map((x) => x.clone()) : o.material.clone();
+      entry.modelMats.push(...(Array.isArray(o.material) ? o.material : [o.material]));
+    });
+  }
+  inst.traverse((o) => (o.userData.ref = entry.fp.ref));
+  k.add(inst);
+  axes.add(k);
+  entry.group.add(axes);
+  // As formas simples deixam de se ver; a luz e o halo do LED ficam.
+  entry.body.children.forEach((c) => { if (c.isMesh) c.visible = false; });
+  const st = states.get(entry.fp.ref);
+  if (st && entry.fp && st.tipo === "led") setLed(entry, st.aceso, st.cor);
+}
+
+async function loadModels(pcb) {
+  const work = [];
+  for (const fp of pcb.componentes) {
+    const e = byRef.get(fp.ref);
+    if (!e || fp.dnp) continue;
+    for (const m of fp.modelos || []) work.push([e, m]);
+  }
+  const ids = [...new Set(work.map(([, m]) => m.id))];
+  let feitos = 0, ok = 0;
+  const info = $("modelos");
+  const mostra = () => (info.textContent = feitos < ids.length ? `Modelos 3D do KiCad: ${feitos}/${ids.length}` : `Modelos 3D do KiCad: ${ok} de ${ids.length}`);
+  mostra();
+  // Primeiro os modelos mais usados (resistências, condensadores...).
+  const uso = new Map();
+  for (const [, m] of work) uso.set(m.id, (uso.get(m.id) || 0) + 1);
+  ids.sort((a, b) => uso.get(b) - uso.get(a));
+  const fila = [...ids];
+  const trabalhador = async () => {
+    while (fila.length) {
+      const id = fila.shift();
+      const tmpl = await loadTemplate(id);
+      feitos++;
+      if (tmpl) {
+        ok++;
+        for (const [e, m] of work) if (m.id === id) placeModel(e, m, tmpl);
+      }
+      mostra();
+    }
+  };
+  await Promise.all([trabalhador(), trabalhador(), trabalhador()]);
+  window.__pcbsimModelos = { total: ids.length, ok, feito: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -440,6 +584,13 @@ function setLed(entry, on, colorName) {
   entry.lens.material.emissiveIntensity = on ? 2.4 : 0;
   entry.light.intensity = on ? 14 : 0;
   entry.halo.visible = on;
+  if (entry.modelMats) {
+    for (const m of entry.modelMats) {
+      if (!m.emissive) continue;
+      m.emissive.setHex(on ? col : 0x000000);
+      m.emissiveIntensity = on ? 0.9 : 0;
+    }
+  }
 }
 
 function setRelay(entry, on) {
@@ -759,6 +910,7 @@ async function init() {
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
   if (pcb && pcb.contorno) buildMarkers(s.avisos);
+  if (pcb && pcb.componentes) loadModels(pcb);
   if (s.alimentacao) setUnpowered(s.alimentacao);
   s.serie.forEach(addSerial);
 

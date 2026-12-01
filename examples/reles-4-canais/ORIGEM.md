@@ -14,3 +14,7 @@ O que o pcbsim reconhece nesta placa:
 - Terminais J1 a J4 (NO, COM, NC) ligados aos contactos dos relés: aparecem no painel como cargas externas
 - USB-C (USB1): fonte de 5 V
 - D1: LED de alimentação, sempre aceso
+
+Os modelos 3D próprios do projeto (`lib/3dmodel/`: relé, USB-C e botão) vêm do
+mesmo repositório e têm a mesma licença. Os restantes modelos são os da
+biblioteca oficial do KiCad (`${KICAD6_3DMODEL_DIR}`).
