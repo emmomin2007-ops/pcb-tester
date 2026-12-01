@@ -467,6 +467,7 @@ function highlight(ref, on) {
 const states = new Map(); // ref -> card
 function applyCard(card) {
   states.set(card.ref, card);
+  if (card.avaria) markBroken(card.ref);
   if (card.local === "placa") {
     const e = byRef.get(card.ref);
     if (e) {
@@ -507,13 +508,20 @@ function renderExternal(card) {
   const d = card.detalhes || {};
   el.querySelector(".t").textContent = `${TITULOS[card.tipo] || card.tipo} · ${conn}`;
   let sub = d.nome || "";
-  if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · GPIO${card.gpio}`;
-  else if (card.tipo === "led" || card.tipo === "sinal") sub = `${d.nome || ""} · GPIO${card.gpio}`;
+  const gp = card.gpio >= 0 ? `GPIO${card.gpio}` : d.gpio_esquema >= 0 ? `GPIO${d.gpio_esquema} sem ligação` : "";
+  if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
+  else if (card.tipo === "led" || card.tipo === "sinal") sub = `${d.nome || ""} · ${gp}`;
   else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
   el.querySelector(".s").textContent = sub;
   const ico = el.querySelector(".ico");
   const v = el.querySelector(".v");
-  if (card.tipo === "led") {
+  el.classList.toggle("avaria", !!card.avaria);
+  el.title = card.avaria ? "Não funciona: " + card.avaria : "";
+  if (card.avaria) {
+    ico.innerHTML = ICONS[card.tipo] || ICONS.sinal;
+    v.textContent = "não funciona · ver verificação";
+    v.className = "v err";
+  } else if (card.tipo === "led") {
     ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}"></div>`;
     v.textContent = card.texto;
     v.className = "v" + (card.aceso ? " on" : "");
@@ -575,6 +583,7 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
   const extra = [...states.values()].filter((c) => c.local === "externo" && (c.conector || "").split(".")[0] === ref);
   tip.innerHTML = `<b>${ref}</b> ${e ? e.fp.valor : ""}` +
     (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · GPIO" + st.gpio : ""}</div>` : "") +
+    (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
     extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;
@@ -593,10 +602,120 @@ function addSerial(line) {
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
 
-function setRunning(on) {
+function setRunning(on, texto) {
   const e = $("estado");
-  e.textContent = on ? "a correr" : "parado";
+  e.textContent = texto || (on ? "a correr" : "parado");
   e.className = "pill " + (on ? "on" : "off");
+}
+
+function setUnpowered(motivo) {
+  setRunning(false, "sem alimentação");
+  const b = $("banner");
+  b.textContent = "A placa não arranca: " + motivo;
+  b.style.display = "block";
+}
+
+// ---------------------------------------------------------------------------
+// Erros do cobre na vista 3D
+
+const SEV = { erro: 0xf07a6e, aviso: 0xe6b04a, info: 0x7fb2ff };
+const markers = new THREE.Group();
+const markerList = []; // { aviso, objs: [], center: Vector3 }
+function ringMesh(color, r) {
+  const m = new THREE.Mesh(
+    new THREE.RingGeometry(r * 0.72, r, 40),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest: false, side: THREE.DoubleSide })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.renderOrder = 10;
+  return m;
+}
+
+function buildMarkers(avisos) {
+  root.add(markers);
+  avisos.forEach((a, i) => {
+    const pts = a.pontos || [], lines = a.linhas || [];
+    if (!pts.length && !lines.length) return;
+    const color = SEV[a.gravidade] ?? SEV.aviso;
+    const objs = [];
+    const y = 0.35;
+    for (const [x1, y1, x2, y2] of lines) {
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x1, y, y1), new THREE.Vector3(x2, y, y2)]);
+      const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color, dashSize: 0.8, gapSize: 0.5, depthTest: false, transparent: true }));
+      l.computeLineDistances();
+      l.renderOrder = 10;
+      objs.push(l);
+    }
+    const seen = new Set();
+    const all = [...pts, ...lines.flatMap(([x1, y1, x2, y2]) => [[x1, y1], [x2, y2]])];
+    for (const [x, z] of all) {
+      const k = `${x.toFixed(2)},${z.toFixed(2)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const r = ringMesh(color, 1.1);
+      r.position.set(x, y, z);
+      r.userData.pulse = true;
+      objs.push(r);
+    }
+    objs.forEach((o) => { o.userData.aviso = i; markers.add(o); });
+    const cx = all.reduce((s, p) => s + p[0], 0) / all.length, cz = all.reduce((s, p) => s + p[1], 0) / all.length;
+    markerList[i] = { aviso: a, objs, center: new THREE.Vector3(cx, 0, cz), span: Math.max(...all.map((p) => Math.hypot(p[0] - cx, p[1] - cz)), 4) };
+  });
+}
+
+const brokenMat = new THREE.MeshBasicMaterial({ color: 0xf07a6e, wireframe: true, transparent: true, opacity: 0.8 });
+const broken = new Set();
+function markBroken(ref) {
+  const conn = ref.split(".")[0];
+  const e = byRef.get(conn);
+  if (!e || broken.has(conn)) return;
+  broken.add(conn);
+  const [x1, y1, x2, y2] = e.fp.caixa;
+  const b = new THREE.Mesh(new THREE.BoxGeometry(x2 - x1 + 0.8, e.fp.altura + 0.8, y2 - y1 + 0.8), brokenMat);
+  b.position.set((x1 + x2) / 2, e.fp.altura / 2, (y1 + y2) / 2);
+  e.group.add(b);
+}
+
+let focusAnim = null;
+function focusOn(i) {
+  const m = markerList[i];
+  document.querySelectorAll("#avisos li").forEach((li) => li.classList.toggle("sel", Number(li.dataset.i) === i));
+  if (!m) return;
+  const target = m.center.clone().add(root.position);
+  const dist = Math.max(m.span * 3.2, 45);
+  const from = { t: controls.target.clone(), p: camera.position.clone() };
+  const to = { t: target, p: target.clone().add(new THREE.Vector3(dist * 0.25, dist, dist * 0.55)) };
+  camera.up.set(0, 1, 0);
+  focusAnim = { from, to, t0: performance.now(), ms: 450, sel: i };
+}
+
+function renderAvisos(s) {
+  const av = $("avisos");
+  av.innerHTML = "";
+  const erros = s.avisos.filter((a) => a.gravidade === "erro").length;
+  const cobre = s.origem === "cobre da PCB";
+  $("navisos").textContent = s.avisos.length || "";
+  $("resumo").innerHTML = cobre
+    ? (erros
+        ? `<b class="mau">${erros} erro${erros > 1 ? "s" : ""}</b> · a simulação usa as ligações reais do cobre`
+        : `<b class="bom">Cobre igual ao esquemático</b> · a simulação usa as ligações reais do cobre`)
+    : "Sem .kicad_pcb: ligações só do esquemático";
+  if (!s.avisos.length) av.innerHTML = "<li>Sem avisos.</li>";
+  s.avisos.forEach((a, i) => {
+    const li = document.createElement("li");
+    li.className = a.gravidade;
+    li.dataset.i = i;
+    li.textContent = a.mensagem;
+    if ((a.pontos || []).length || (a.linhas || []).length) {
+      li.classList.add("loc");
+      const o = document.createElement("span");
+      o.className = "onde";
+      o.textContent = "mostrar na placa";
+      li.appendChild(o);
+      li.addEventListener("click", () => focusOn(i));
+    }
+    av.appendChild(li);
+  });
 }
 
 async function init() {
@@ -624,9 +743,9 @@ async function init() {
 
   if (!s.perifericos.some((p) => p.local === "externo")) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
   s.perifericos.forEach(applyCard);
-  const av = $("avisos");
-  if (!s.avisos.length) av.innerHTML = "<li>Sem avisos.</li>";
-  s.avisos.forEach((a) => { const li = document.createElement("li"); li.className = a.gravidade; li.textContent = a.mensagem; av.appendChild(li); });
+  renderAvisos(s);
+  if (pcb && pcb.contorno) buildMarkers(s.avisos);
+  if (s.alimentacao) setUnpowered(s.alimentacao);
   s.serie.forEach(addSerial);
 
   const es = new EventSource("/eventos");
@@ -635,14 +754,25 @@ async function init() {
     $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
     if (ev.tipo === "periferico") applyCard(ev.dados);
     else if (ev.tipo === "serie") addSerial(ev.dados.linha);
-    else if (ev.tipo === "sistema") setRunning(ev.dados.estado === "a correr");
+    else if (ev.tipo === "sistema") {
+      if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
+      else setRunning(ev.dados.estado === "a correr");
+    }
   };
-  es.onerror = () => setRunning(false);
+  es.onerror = () => { if (!s.alimentacao) setRunning(false); };
   window.__pcbsimReady = true;
 }
 
 resize();
-renderer.setAnimationLoop(() => {
+renderer.setAnimationLoop((now) => {
+  if (focusAnim) {
+    const k = Math.min(1, (now - focusAnim.t0) / focusAnim.ms), e = k * k * (3 - 2 * k);
+    controls.target.lerpVectors(focusAnim.from.t, focusAnim.to.t, e);
+    camera.position.lerpVectors(focusAnim.from.p, focusAnim.to.p, e);
+    if (k >= 1) focusAnim = null;
+  }
+  const pulse = 1 + 0.18 * Math.sin((now || 0) / 180);
+  for (const o of markers.children) if (o.userData.pulse) o.scale.setScalar(pulse);
   controls.update();
   renderer.render(scene, camera);
 });

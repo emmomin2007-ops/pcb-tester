@@ -45,6 +45,7 @@ class OutputModel:
 
     def card(self) -> dict:
         on_txt, off_txt = TEXTOS.get(self.p.tipo, ("ligado", "desligado"))
+        avaria = self.p.detalhes.get("avaria", "")
         return {
             "tipo": self.p.tipo,
             "ref": self.p.ref,
@@ -55,7 +56,8 @@ class OutputModel:
             "cor": self.p.detalhes.get("cor", "vermelho"),
             "aceso": self.ativo,
             "transicoes": self.transicoes,
-            "texto": on_txt if self.ativo else off_txt,
+            "texto": "não funciona" if avaria else (on_txt if self.ativo else off_txt),
+            "avaria": avaria,
         }
 
 
@@ -84,6 +86,8 @@ class SupplyModel:
 
 
 def make_model(p: Periferico):
+    if p.detalhes.get("avaria"):  # existe no esquemático, mas o cobre da PCB não o liga
+        return OutputModel(p)
     if p.tipo in ("fonte", "bateria"):
         return SupplyModel(p)
     if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
@@ -109,6 +113,10 @@ class Simulacao:
 
     def __post_init__(self):
         self.models = [make_model(p) for p in self.ambiente.perifericos]
+        if self.ambiente.alimentacao:  # placa sem energia: nada na placa acende
+            for m in self.models:
+                if isinstance(m, OutputModel):
+                    m.ativo = False
         self.serial: list[str] = []
         self._lock = threading.Lock()
         self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio)
@@ -128,12 +136,18 @@ class Simulacao:
         self._emit("serie", {"linha": line})
 
     def _on_gpio(self, state: GpioState, gpio: int, level: int) -> None:
+        if self.ambiente.alimentacao:
+            return
         for m in self.models:
             if m.p.gpio == gpio and m.update(state):
                 self._emit("periferico", m.card())
 
     # --- controlo --------------------------------------------------------
     def start(self) -> None:
+        if self.ambiente.alimentacao:
+            # Na placa real o MCU não arrancava: não há firmware a correr.
+            self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
+            return
         self.runner.start()
         self._emit("sistema", {"estado": "a correr"})
 
@@ -154,9 +168,11 @@ class Simulacao:
             "avisos": [a.__dict__ for a in self.ambiente.avisos],
             "serie": serial,
             "tem_placa": self.placa is not None,
+            "alimentacao": self.ambiente.alimentacao,
+            "origem": self.ambiente.origem,
         }
 
     def wait(self, seconds: float) -> None:
         end = time.monotonic() + seconds
-        while time.monotonic() < end and self.runner.running():
+        while time.monotonic() < end and (self.runner.running() or self.ambiente.alimentacao):
             time.sleep(0.05)

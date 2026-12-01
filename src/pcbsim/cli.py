@@ -18,9 +18,14 @@ from pathlib import Path
 from . import __version__, board, firmware, kicad, qemu
 
 
-def _print_ambiente(nl, amb) -> None:
+def _print_ambiente(nl, amb, ver=None) -> None:
     print(f"Esquemático: {nl.source}")
     print(f"  {len(nl.components)} componentes, {len(nl.nets)} nets")
+    if ver is not None:
+        erros = sum(1 for e in ver.erros if e.gravidade == "erro")
+        print(f"  Cobre da PCB: {ver.ilhas} ilhas de cobre, {erros} erro(s) de ligação; a simulação usa as ligações do cobre")
+    if amb.alimentacao:
+        print(f"  SEM ALIMENTAÇÃO: {amb.alimentacao}")
     if amb.mcu:
         print(f"  MCU: {amb.mcu.ref} ({amb.mcu.modelo}), {len(amb.mcu.gpio_por_pino)} pinos GPIO")
     for p in amb.perifericos:
@@ -29,7 +34,9 @@ def _print_ambiente(nl, amb) -> None:
             r = p.detalhes["resistencia"]
             extra = f" via {r['ref']} ({r['valor']})"
         onde = "na placa" if p.local == "placa" else f"externo, no conector {p.conector}"
-        if p.gpio < 0 and p.tipo == "led":
+        if p.detalhes.get("avaria"):
+            print(f"  Periférico: {p.ref} {p.tipo} NÃO FUNCIONA na placa ({onde})")
+        elif p.gpio < 0 and p.tipo == "led":
             print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
         elif p.tipo in ("fonte", "bateria"):
             print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
@@ -85,10 +92,21 @@ def cmd_instalar_qemu(args) -> int:
     return 0
 
 
+def build_environment(nl, sch: Path, usar_cobre: bool = True):
+    """Ambiente a partir do cobre da PCB quando há .kicad_pcb; senão, do esquemático."""
+    pcb = find_pcb(Path(sch)) if usar_cobre else None
+    if pcb is None:
+        return board.analyse(nl), None, None
+    from . import cobre
+
+    amb, ver = cobre.environment(nl, pcb)
+    return amb, ver, pcb
+
+
 def cmd_importar(args) -> int:
     nl = kicad.load(args.esquema, use_kicad_cli=False if args.sem_kicad_cli else None)
-    amb = board.analyse(nl)
-    _print_ambiente(nl, amb)
+    amb, ver, _ = build_environment(nl, Path(args.esquema), not args.so_esquema)
+    _print_ambiente(nl, amb, ver)
     if args.saida:
         Path(args.saida).write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"Ambiente guardado em {args.saida}")
@@ -133,14 +151,14 @@ def cmd_simular(args) -> int:
     work.mkdir(exist_ok=True)
 
     nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
-    amb = board.analyse(nl)
-    _print_ambiente(nl, amb)
+    amb, ver, pcb = build_environment(nl, sch, not args.so_esquema)
+    _print_ambiente(nl, amb, ver)
     (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if amb.mcu is None:
         return 1
 
     placa = None
-    pcb = find_pcb(sch)
+    pcb = pcb or find_pcb(sch)
     if pcb:
         from . import kicad_pcb
 
@@ -188,7 +206,10 @@ def cmd_simular(args) -> int:
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print(f"Resumo: {resumo}")
-    mudam = [n for m, n in ((m, getattr(m, "transicoes", 0)) for m in sim.models) if m.p.gpio >= 0]
+    # Periféricos que deviam mudar: os comandados por GPIO e os que o cobre deixou sem ligação.
+    mudam = [getattr(m, "transicoes", 0) for m in sim.models if m.p.gpio >= 0 or m.p.detalhes.get("avaria")]
+    if amb.alimentacao:
+        print(f"A placa não arranca: {amb.alimentacao}")
     if args.esperar_transicoes and any(n < args.esperar_transicoes for n in mudam):
         return 2
     return 0
@@ -218,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("-o", "--saida", help="guarda o ambiente em JSON")
     s.add_argument("--netlist", action="store_true", help="mostra a netlist completa")
     s.add_argument("--sem-kicad-cli", action="store_true", help="usa sempre o leitor próprio")
+    s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.set_defaults(fn=cmd_importar)
 
     s = sub.add_parser("compilar", help="compila o firmware com o PlatformIO")
@@ -234,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
     s.add_argument("--porta", type=int, default=0, help="porta interna da interface (0 = livre)")
     s.add_argument("--sem-kicad-cli", action="store_true")
+    s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
     s.set_defaults(fn=cmd_simular)
 

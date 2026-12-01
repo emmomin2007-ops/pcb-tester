@@ -48,6 +48,9 @@ class Aviso:
     gravidade: str  # "erro" | "aviso" | "info"
     mensagem: str
     refs: list[str] = field(default_factory=list)
+    tipo: str = ""  # "aberto" | "curto" | ... quando vem da verificação do cobre
+    pontos: list[list[float]] = field(default_factory=list)  # onde está o problema na placa (mm)
+    linhas: list[list[float]] = field(default_factory=list)  # ligações em falta [x1, y1, x2, y2]
 
 
 @dataclass
@@ -57,10 +60,14 @@ class Ambiente:
     mcu: Mcu | None
     perifericos: list[Periferico]
     avisos: list[Aviso]
+    alimentacao: str = ""  # vazio = o MCU tem alimentação; senão, porque é que não arranca
+    origem: str = "esquemático"  # "esquemático" ou "cobre da PCB"
 
     def to_dict(self) -> dict:
         return {
             "versao": 1,
+            "origem": self.origem,
+            "alimentacao": self.alimentacao,
             "mcu": asdict(self.mcu) if self.mcu else None,
             "perifericos": [asdict(p) for p in self.perifericos],
             "avisos": [asdict(a) for a in self.avisos],

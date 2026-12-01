@@ -17,6 +17,7 @@ Objetivo: o LED do esquemático pisca com o código real, no Mac.
 | Modelo interno | `src/pcbsim/netlist.py` | Componentes, pinos e nets; todos os formatos convertem para isto |
 | Análise da placa | `src/pcbsim/board.py` | Encontra o ESP32, mapeia pinos para GPIO, encontra LEDs (diretos, com resistência, via optoacoplador ou transístor), relés e os periféricos ligados aos conectores (cargas nos contactos dos relés, fontes e baterias) e gera avisos (GPIO só-entrada, pinos de strapping) |
 | Placa física | `src/pcbsim/kicad_pcb.py` | Lê o `.kicad_pcb`: contorno, furos, componentes, pads, pistas, vias, zonas e serigrafia |
+| Ligações do cobre | `src/pcbsim/cobre.py` | Calcula as ligações reais a partir do cobre (pads, pistas, vias, zonas preenchidas, desenhos em cobre), camada a camada, sem confiar nas nets do ficheiro. Compara com o esquemático (pistas em falta, curtos, peças ou pinos em falta, pinos que deviam estar soltos) e gera a netlist "como fabricada", que é a que a simulação usa |
 | Firmware | `src/pcbsim/firmware.py` | `pio run` + metadados do PlatformIO para juntar bootloader, partições e aplicação numa flash de 4 MB |
 | Emulador | `src/pcbsim/qemu.py` | QEMU da Espressif (`-machine esp32`). O estado dos GPIO é reconstruído a partir do rasto de escritas MMIO (`-trace memory_region_ops_write`), porque o modelo de GPIO do ESP32 clássico no QEMU não guarda as saídas |
 | Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria) e emite eventos |
@@ -50,6 +51,19 @@ projeto, corrige com `chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
 O KiCad 7+ é opcional: se estiver em `/Applications/KiCad`, o `kicad-cli` é
 usado automaticamente.
 
+## A simulação usa a placa como vai ser fabricada
+
+Quando há um `.kicad_pcb` ao lado do esquemático, as ligações vêm do cobre e não
+do esquemático. Se faltar uma pista, o periférico dessa pista não funciona na
+simulação; se houver um curto entre a alimentação e a massa, o ESP32 não
+arranca. Os problemas aparecem em "Verificação da placa", e um clique leva a
+vista 3D ao sítio (a linha tracejada é a ligação que falta). Com `--so-esquema`
+usa-se só o esquemático.
+
+Pontes de cobre dentro de um componente (jumper de solda fechado, resistência de
+0 Ω desenhada em cobre) contam como ligação intencional. Zonas guardadas sem
+preenchimento são aproximadas pelo contorno; preenche-as no KiCad (tecla B).
+
 ## Usar
 
 ```sh
@@ -80,3 +94,6 @@ graphify god-nodes           # módulos mais ligados
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
 - Os corpos dos componentes em 3D são formas geradas por tipo, não os modelos
   STEP do KiCad.
+- O cobre diz que pinos estão ligados, mas ainda não há modelo elétrico: uma
+  resistência de valor errado ou um relé com a tensão errada não fazem falhar a
+  simulação. Isso é o passo seguinte (modelo por componente).
