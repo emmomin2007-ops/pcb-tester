@@ -232,6 +232,7 @@ class QemuRunner:
             text=True,
             errors="replace",
         )
+        self._vigia_proc = self._vigia(self.proc.pid)
         self._sock = self._connect_serial()
         self.started_at = time.monotonic()
         t1 = threading.Thread(target=self._read_serial, daemon=True)
@@ -239,6 +240,20 @@ class QemuRunner:
         self._threads = [t1, t2]
         t1.start()
         t2.start()
+
+    @staticmethod
+    def _vigia(pid: int) -> "subprocess.Popen | None":
+        """Se o pcbsim morrer sem arrumar (kill, crash), o QEMU não fica órfão."""
+        if os.name != "posix":
+            return None
+        script = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill {pid} 2>/dev/null; sleep 3; kill -9 {pid} 2>/dev/null"
+        try:
+            return subprocess.Popen(
+                ["/bin/sh", "-c", script],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+        except OSError:
+            return None
 
     def _connect_serial(self, timeout: float = 10.0) -> socket.socket:
         deadline = time.monotonic() + timeout
@@ -297,6 +312,10 @@ class QemuRunner:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        vigia = getattr(self, "_vigia_proc", None)
+        if vigia is not None and vigia.poll() is None:
+            vigia.kill()
+            vigia.wait()
         if self._sock:
             try:
                 self._sock.close()

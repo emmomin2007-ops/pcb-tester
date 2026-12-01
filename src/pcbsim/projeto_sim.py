@@ -1,0 +1,500 @@
+"""Ficheiro de projeto de simulação `.pcb_sim`.
+
+Um ficheiro de texto (TOML) com tudo o que a simulação precisa: a placa (esquemático e
+PCB), o firmware, os periféricos externos ligados aos conectores e as fichas de peças
+que não estão na biblioteca. A IA pode escrevê-lo e o pcbsim abre-o já pronto a
+simular; o que se muda à mão na janela fica guardado no mesmo ficheiro e a IA
+consegue lê-lo. O formato está descrito em `docs/formato-pcb_sim.md`.
+
+Os periféricos externos funcionam assim:
+
+* sem nenhuma entrada `[[externo]]`, usam-se os que o pcbsim encontra sozinho;
+* cada `[[externo]]` com o `id` de um periférico encontrado altera-o (tipo, GPIO,
+  parâmetros...) ou retira-o (`ligado = false`);
+* um `id` novo acrescenta um periférico ligado ao pino `conector` (ex.: "J3.2");
+* a ordem no ficheiro é a ordem no painel da janela.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import board
+from .board import Ambiente, Aviso, Mcu, Periferico
+from .netlist import Netlist
+
+EXTENSAO = ".pcb_sim"
+FORMATO = "pcb_sim"
+VERSAO = 1
+
+# Tipos de periféricos externos que se podem pôr num conector.
+TIPOS = {
+    "fonte": "Fonte de alimentação",
+    "bateria": "Bateria",
+    "carga": "Carga num relé",
+    "led": "LED externo",
+    "sinal": "Sinal digital (saída)",
+    "botao": "Botão",
+    "interruptor": "Interruptor",
+    "entrada": "Sinal digital (entrada)",
+}
+ENTRADAS = {"botao", "interruptor", "entrada"}
+ALIMENTACAO = {"fonte", "bateria"}
+CORES_LED = ["vermelho", "verde", "azul", "amarelo", "laranja", "branco"]
+
+
+class ErroPcbSim(Exception):
+    pass
+
+
+@dataclass
+class ConfigSim:
+    caminho: Path | None = None
+    nome: str = ""
+    esquematico: str = ""
+    pcb: str = ""
+    ligacoes: str = "cobre"  # "cobre" (como vai ser fabricada) ou "esquema"
+    firmware: str = ""
+    env: str = ""
+    flash: str = ""
+    externos: list[dict] | None = None  # None = usar os encontrados automaticamente
+    pecas: list[dict] = field(default_factory=list)
+    notas: str = ""
+
+    @property
+    def pasta(self) -> Path:
+        return self.caminho.parent if self.caminho else Path(".")
+
+    def _abs(self, rel: str) -> Path | None:
+        return (self.pasta / rel).resolve() if rel else None
+
+    @property
+    def esquematico_path(self) -> Path | None:
+        return self._abs(self.esquematico)
+
+    @property
+    def pcb_path(self) -> Path | None:
+        return self._abs(self.pcb)
+
+    @property
+    def firmware_path(self) -> Path | None:
+        return self._abs(self.firmware)
+
+    @property
+    def flash_path(self) -> Path | None:
+        return self._abs(self.flash)
+
+
+# --- ler e escrever ---------------------------------------------------------------
+
+
+def carregar(caminho: str | Path) -> ConfigSim:
+    caminho = Path(caminho).resolve()
+    try:
+        doc = tomllib.loads(caminho.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise ErroPcbSim(f"{caminho.name}: o ficheiro não é TOML válido ({e})") from e
+    return de_dict(doc, caminho)
+
+
+def de_dict(doc: dict, caminho: Path | None = None) -> ConfigSim:
+    if doc.get("formato", FORMATO) != FORMATO:
+        raise ErroPcbSim(f"formato desconhecido: {doc.get('formato')!r} (esperava {FORMATO!r})")
+    if int(doc.get("versao", VERSAO)) > VERSAO:
+        raise ErroPcbSim(f"o ficheiro é da versão {doc['versao']}; este pcbsim só lê até à {VERSAO}")
+    placa = doc.get("placa", {})
+    fw = doc.get("firmware", {})
+    ligacoes = placa.get("ligacoes", "cobre")
+    if ligacoes not in ("cobre", "esquema"):
+        raise ErroPcbSim(f"[placa] ligacoes tem de ser \"cobre\" ou \"esquema\", não {ligacoes!r}")
+    externos = doc.get("externo")
+    if externos is not None:
+        vistos = set()
+        for i, e in enumerate(externos, 1):
+            if not e.get("id"):
+                raise ErroPcbSim(f"o [[externo]] n.º {i} não tem id")
+            if e["id"] in vistos:
+                raise ErroPcbSim(f"há dois [[externo]] com o id {e['id']!r}")
+            vistos.add(e["id"])
+            if e.get("tipo") and e["tipo"] not in TIPOS:
+                raise ErroPcbSim(f"{e['id']}: tipo {e['tipo']!r} desconhecido (tipos: {', '.join(TIPOS)})")
+    for i, p in enumerate(doc.get("peca", []), 1):
+        if not p.get("id") or not p.get("tipo"):
+            raise ErroPcbSim(f"a [[peca]] n.º {i} precisa de id e tipo (ver biblioteca/LEIA-ME.md)")
+    return ConfigSim(
+        caminho=caminho,
+        nome=doc.get("nome", "") or (caminho.stem if caminho else ""),
+        esquematico=placa.get("esquematico", ""),
+        pcb=placa.get("pcb", ""),
+        ligacoes=ligacoes,
+        firmware=fw.get("pasta", ""),
+        env=fw.get("env", ""),
+        flash=fw.get("flash", ""),
+        externos=[_limpo(e) for e in externos] if externos is not None else None,
+        pecas=[dict(p) for p in doc.get("peca", [])],
+        notas=doc.get("notas", ""),
+    )
+
+
+def _limpo(e: dict) -> dict:
+    """Tira os campos só da janela (começados por _) e valida os tipos."""
+    out = {k: v for k, v in e.items() if not str(k).startswith("_") and v is not None and v != ""}
+    if "gpio" in out:
+        try:
+            out["gpio"] = int(out["gpio"])
+        except (TypeError, ValueError):
+            raise ErroPcbSim(f"{out.get('id')}: gpio tem de ser um número")
+    if out.get("ativo") not in (None, "alto", "baixo"):
+        raise ErroPcbSim(f"{out.get('id')}: ativo tem de ser \"alto\" ou \"baixo\"")
+    par = out.get("parametros")
+    if par is not None and not isinstance(par, dict):
+        raise ErroPcbSim(f"{out.get('id')}: parametros tem de ser uma tabela")
+    if par:
+        for k in ("tensao_v", "corrente_max_a"):
+            if k in par:
+                try:
+                    par[k] = float(par[k])
+                except (TypeError, ValueError):
+                    raise ErroPcbSim(f"{out.get('id')}: {k} tem de ser um número")
+        out["parametros"] = {k: v for k, v in par.items() if v is not None and v != ""}
+    return out
+
+
+def para_dict(cfg: ConfigSim) -> dict:
+    doc: dict = {"formato": FORMATO, "versao": VERSAO, "nome": cfg.nome}
+    if cfg.notas:
+        doc["notas"] = cfg.notas
+    doc["placa"] = {"esquematico": cfg.esquematico, "pcb": cfg.pcb, "ligacoes": cfg.ligacoes}
+    fw = {"pasta": cfg.firmware}
+    if cfg.env:
+        fw["env"] = cfg.env
+    if cfg.flash:
+        fw["flash"] = cfg.flash
+    doc["firmware"] = fw
+    if cfg.externos is not None:
+        doc["externo"] = cfg.externos
+    if cfg.pecas:
+        doc["peca"] = cfg.pecas
+    return doc
+
+
+CABECALHO = """\
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Pode ser escrito pela IA ou editado na janela do pcbsim; é texto TOML.
+"""
+
+
+def guardar(cfg: ConfigSim, caminho: str | Path | None = None) -> Path:
+    caminho = Path(caminho or cfg.caminho).resolve()
+    if caminho.suffix != EXTENSAO:
+        caminho = caminho.with_suffix(EXTENSAO)
+    if cfg.caminho and cfg.caminho.parent != caminho.parent:
+        # Os caminhos são relativos ao ficheiro: recalcula-os para a nova pasta.
+        for attr in ("esquematico", "pcb", "firmware", "flash"):
+            rel = getattr(cfg, attr)
+            if rel:
+                setattr(cfg, attr, _rel((cfg.pasta / rel).resolve(), caminho.parent))
+    cfg.caminho = caminho
+    texto = CABECALHO + "\n" + dumps(para_dict(cfg))
+    tomllib.loads(texto)  # nunca escrever um ficheiro que depois não se consegue abrir
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    tmp = caminho.with_name(caminho.name + ".tmp")
+    tmp.write_text(texto, encoding="utf-8")
+    tmp.replace(caminho)
+    return caminho
+
+
+def _rel(p: Path, base: Path) -> str:
+    try:
+        return p.relative_to(base).as_posix()
+    except ValueError:
+        import os
+
+        return Path(os.path.relpath(p, base)).as_posix()
+
+
+# --- TOML (escrita) ----------------------------------------------------------------
+
+_CHAVE_NUA = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _chave(k: str) -> str:
+    return k if _CHAVE_NUA.match(k) else _str(k)
+
+
+def _str(s: str) -> str:
+    out = s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    out = "".join(c if ord(c) >= 0x20 or c in "\\" else f"\\u{ord(c):04x}" for c in out)
+    return f'"{out}"'
+
+
+def _valor(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if math.isnan(v) or math.isinf(v):
+            raise ValueError("número inválido")
+        return repr(v)
+    if isinstance(v, str):
+        return _str(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_valor(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"{_chave(k)} = {_valor(x)}" for k, x in v.items() if x is not None) + " }" if v else "{}"
+    raise TypeError(f"valor não suportado em TOML: {type(v).__name__}")
+
+
+def _e_tabelas(v) -> bool:
+    return isinstance(v, list) and bool(v) and all(isinstance(x, dict) for x in v)
+
+
+def _tabela(nome: str, d: dict, linhas: list[str], cabecalho: str | None) -> None:
+    simples = {k: v for k, v in d.items() if v is not None and not isinstance(v, dict) and not _e_tabelas(v)}
+    subs = {k: v for k, v in d.items() if isinstance(v, dict)}
+    listas = {k: v for k, v in d.items() if _e_tabelas(v)}
+    if cabecalho:
+        linhas.append(cabecalho)
+    for k, v in simples.items():
+        linhas.append(f"{_chave(k)} = {_valor(v)}")
+    for k, v in subs.items():
+        linhas.append("")
+        _tabela(f"{nome}.{_chave(k)}" if nome else _chave(k), v, linhas, f"[{nome + '.' if nome else ''}{_chave(k)}]")
+    for k, v in listas.items():
+        for item in v:
+            linhas.append("")
+            n = f"{nome}.{_chave(k)}" if nome else _chave(k)
+            _tabela(n, item, linhas, f"[[{n}]]")
+
+
+def dumps(doc: dict) -> str:
+    linhas: list[str] = []
+    _tabela("", doc, linhas, None)
+    return "\n".join(linhas).strip() + "\n"
+
+
+# --- criar a partir de uma pasta de projeto -----------------------------------------
+
+
+def novo(pasta: Path, sch: Path, pcb: Path | None, fw: Path | None, nome: str | None = None) -> ConfigSim:
+    pasta = pasta.resolve()
+    return ConfigSim(
+        caminho=pasta / f"{nome or pasta.name}{EXTENSAO}",
+        nome=nome or pasta.name,
+        esquematico=_rel(sch.resolve(), pasta),
+        pcb=_rel(pcb.resolve(), pasta) if pcb else "",
+        ligacoes="cobre" if pcb else "esquema",
+        firmware=_rel(fw.resolve(), pasta) if fw else "",
+    )
+
+
+def encontrar(pasta: Path) -> Path | None:
+    """O .pcb_sim de uma pasta de projeto, se houver só um."""
+    fs = sorted(pasta.glob(f"*{EXTENSAO}"))
+    return fs[0] if len(fs) == 1 else None
+
+
+# --- periféricos externos -------------------------------------------------------------
+
+
+def id_de(p: Periferico) -> str:
+    return p.ref
+
+
+def externo_de(p: Periferico, origem: str = "auto", completo: bool = False) -> dict:
+    """Como um periférico externo fica escrito no .pcb_sim.
+
+    O GPIO e o nível ativo dos periféricos encontrados vêm das ligações da placa: só
+    se escrevem quando foram mudados à mão (ou com `completo`, para a janela).
+    """
+    d = p.detalhes
+    e: dict = {"id": id_de(p), "tipo": p.tipo, "conector": p.conector or p.ref}
+    if p.tipo not in ALIMENTACAO:
+        g = p.gpio if p.gpio >= 0 else d.get("gpio_esquema", -1)
+        if g is not None and g >= 0 and (completo or d.get("gpio_manual")):
+            e["gpio"] = int(g)
+        if p.ativo in ("alto", "baixo") and (completo or d.get("ativo_manual")):
+            e["ativo"] = p.ativo
+    if d.get("nome"):
+        e["nome"] = str(d["nome"])
+    e["ligado"] = True
+    e["origem"] = origem
+    par = parametros_de(p)
+    if par:
+        e["parametros"] = par
+    return e
+
+
+def parametros_de(p: Periferico) -> dict:
+    d = p.detalhes
+    if p.tipo in ALIMENTACAO:
+        out = {"tensao_v": d.get("tensao_v")}
+        if d.get("corrente_max_a") is not None:
+            out["corrente_max_a"] = d["corrente_max_a"]
+        return {k: v for k, v in out.items() if v is not None}
+    if p.tipo == "led":
+        return {"cor": d.get("cor", "verde")}
+    if p.tipo == "carga":
+        out = {}
+        if d.get("rele"):
+            out["rele"] = d["rele"]
+        if d.get("carga"):
+            out["carga"] = d["carga"]
+        return out
+    if p.tipo in ENTRADAS:
+        return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {"nivel": int(d.get("nivel", 0))}
+    return {}
+
+
+def _pino(nl: Netlist, conector: str):
+    ref, _, num = conector.partition(".")
+    comp = nl.components.get(ref)
+    if comp is None:
+        return None, None
+    if not num:
+        return comp, None
+    return comp, comp.pins.get(num) or comp.pin_by_name(num)
+
+
+def gpio_do_pino(nl: Netlist, mcu: Mcu | None, conector: str) -> tuple[int | None, str]:
+    """GPIO a que chega um pino de conector (pelas ligações usadas na simulação)."""
+    comp, pin = _pino(nl, conector)
+    if mcu is None or pin is None or not pin.net:
+        return None, pin.net if pin is not None else ""
+    g, gnet, _ = board._trace_to_gpio(nl, mcu, pin.net, comp.ref)
+    return g, pin.net
+
+
+def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
+    """Aplica os [[externo]] do ficheiro ao ambiente. Devolve os ids retirados."""
+    if cfg is None or cfg.externos is None:
+        return []
+    externos = [p for p in amb.perifericos if p.local == "externo"]
+    placa = [p for p in amb.perifericos if p.local != "externo"]
+    auto = {id_de(p): p for p in externos}
+    usados: set[str] = set()
+    retirados: list[str] = []
+    novos: list[Periferico] = []
+    for e in cfg.externos:
+        eid = str(e["id"])
+        base = auto.get(eid)
+        if base is not None:
+            usados.add(eid)
+        if not e.get("ligado", True):
+            retirados.append(eid)
+            continue
+        p = _periferico(e, base, nl, amb)
+        if p is not None:
+            novos.append(p)
+    # Periféricos que apareceram depois de o ficheiro ser guardado (ex.: placa alterada).
+    for eid, p in auto.items():
+        if eid not in usados:
+            p.detalhes["novo"] = True
+            novos.append(p)
+    amb.perifericos = placa + novos
+    return retirados
+
+
+def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) -> Periferico | None:
+    eid = str(e["id"])
+    tipo = e.get("tipo") or (base.tipo if base else "sinal")
+    conector = str(e.get("conector") or (base.conector if base else eid))
+    par = dict(e.get("parametros") or {})
+    det = dict(base.detalhes) if base is not None and base.tipo == tipo else {}
+    if base is None or base.tipo != tipo:
+        det.pop("avaria", None)
+    if e.get("nome"):
+        det["nome"] = str(e["nome"])
+    det["manual"] = base is None or e.get("origem") == "manual"
+    mudou_pino = base is not None and conector != base.conector
+    if mudou_pino:
+        det.pop("avaria", None)
+        det.pop("gpio_esquema", None)
+    if tipo in ALIMENTACAO:
+        comp, pin = _pino(nl, conector)
+        net = pin.net if pin is not None and pin.net else (base.net if base is not None and not mudou_pino else "")
+        if not net:
+            amb.avisos.append(Aviso("aviso", f"{eid}: o pino {conector} não existe na placa; a {TIPOS[tipo].lower()} não fica ligada.", [conector.split(".")[0]], "config"))
+            return None
+        det.update({"net": net, "nome": det.get("nome") or (comp.value if comp else net.lstrip("/"))})
+        det["tensao_v"] = float(par.get("tensao_v", det.get("tensao_v") or 5.0))
+        det["corrente_max_a"] = par.get("corrente_max_a", det.get("corrente_max_a"))
+        return Periferico(tipo, eid, -1, "", net, det, local="externo", conector=conector)
+
+    # Saídas e entradas comandadas/lidas por um GPIO.
+    gpio = e.get("gpio")
+    net = base.net if base is not None and not mudou_pino else ""
+    if gpio is None or mudou_pino:
+        g, pnet = gpio_do_pino(nl, amb.mcu, conector) if "." in conector else (None, "")
+        if g is None and base is not None and not mudou_pino:
+            g = base.gpio
+        if g is None and gpio is None:
+            amb.avisos.append(
+                Aviso("aviso", f"{eid}: o pino {conector} não chega a nenhum GPIO do MCU; o {TIPOS.get(tipo, tipo).lower()} não vai mudar.", [conector.split(".")[0]], "config")
+            )
+        gpio = g if gpio is None else gpio
+        net = net or pnet
+    gpio = int(gpio) if gpio is not None else -1
+    if e.get("gpio") is not None and "." in conector:
+        real, _ = gpio_do_pino(nl, amb.mcu, conector)
+        if real != gpio:
+            onde = f"ao GPIO{real}" if real is not None else "a nenhum GPIO"
+            amb.avisos.append(
+                Aviso("aviso", f"{eid}: escolheste o GPIO{gpio}, mas na placa o pino {conector} liga {onde}. A simulação usa o GPIO{gpio}.", [conector.split(".")[0]], "config")
+            )
+    if e.get("gpio") is not None and (base is None or mudou_pino or int(e["gpio"]) not in (base.gpio, det.get("gpio_esquema"))):
+        det["gpio_manual"] = True
+    if base is not None and base.gpio == -2 and gpio == det.get("gpio_esquema") and not mudou_pino:
+        gpio = -2  # continua sem ligação no cobre
+    herdado = base.ativo if base is not None and base.tipo == tipo and base.ativo else ("baixo" if tipo in ("botao", "interruptor") else "alto")
+    ativo = e.get("ativo") or herdado
+    if e.get("ativo") and (base is None or e["ativo"] != herdado):
+        det["ativo_manual"] = True
+    if tipo == "led":
+        det["cor"] = par.get("cor", det.get("cor", "verde"))
+    elif tipo == "carga":
+        if par.get("rele"):
+            det["rele"] = par["rele"]
+        if par.get("carga"):
+            det["carga"] = par["carga"]
+    elif tipo in ("botao", "interruptor"):
+        det["premido"] = bool(par.get("premido", False))
+    elif tipo == "entrada":
+        det["nivel"] = int(par.get("nivel", 0))
+    return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
+
+
+def externos_atuais(amb: Ambiente, completo: bool = False) -> list[dict]:
+    out = []
+    for p in amb.perifericos:
+        if p.local != "externo":
+            continue
+        e = externo_de(p, "manual" if p.detalhes.get("manual") else "auto", completo)
+        if completo:
+            e["_avaria"] = p.detalhes.get("avaria", "")
+            e["_novo"] = bool(p.detalhes.get("novo"))
+            e["_gpio_auto"] = not p.detalhes.get("gpio_manual")
+            e["_ativo_auto"] = not p.detalhes.get("ativo_manual")
+        out.append(e)
+    return out
+
+
+def conectores(nl: Netlist, mcu: Mcu | None) -> list[dict]:
+    """Pinos dos conectores da placa, para escolher onde ligar um periférico."""
+    out = []
+    for comp in sorted(nl.components.values(), key=lambda c: board._natural_ref(c.ref)):
+        if not board._is_connector(comp):
+            continue
+        pinos = []
+        for num, pin in sorted(comp.pins.items(), key=lambda kv: board._natural_ref(kv[0])):
+            g = None
+            if pin.net and mcu is not None:
+                g, _, _ = board._trace_to_gpio(nl, mcu, pin.net, comp.ref)
+            pinos.append({"pino": f"{comp.ref}.{num}", "nome": pin.name, "net": pin.net, "gpio": g})
+        out.append({"ref": comp.ref, "valor": comp.value, "pinos": pinos})
+    return out

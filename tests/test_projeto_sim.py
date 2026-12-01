@@ -1,0 +1,144 @@
+"""Ficheiro .pcb_sim: ler, escrever e aplicar as entradas/saídas editadas à mão."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from pcbsim import kicad, projeto_sim
+from pcbsim.cli import Editor, _build, carregar_projeto, main
+from pcbsim.sim import InputModel, Simulacao
+
+EX = Path(__file__).resolve().parent.parent / "examples"
+
+
+@pytest.fixture
+def reles(tmp_path) -> Path:
+    d = tmp_path / "reles"
+    shutil.copytree(EX / "reles-4-canais", d, ignore=shutil.ignore_patterns(".pcbsim", "*.pcb_sim"))
+    return d
+
+
+def _amb(alvo):
+    cfg, sch, pcb, fw, usar = carregar_projeto(alvo)
+    nl = kicad.load(sch, use_kicad_cli=False)
+    amb, ver, _, usada = _build(nl, sch, usar, cfg, pcb)
+    return cfg, amb, (nl, sch, pcb, usar, usada)
+
+
+def _ext(amb):
+    return {p.ref: p for p in amb.perifericos if p.local == "externo"}
+
+
+def test_toml_ida_e_volta():
+    doc = {
+        "formato": "pcb_sim", "versao": 1, "nome": 'placa "x"',
+        "placa": {"esquematico": "a.kicad_sch", "pcb": "a.kicad_pcb", "ligacoes": "cobre"},
+        "externo": [{"id": "B1", "tipo": "botao", "conector": "J3.2", "parametros": {"premido": True}}],
+        "peca": [{"id": "x", "tipo": "led", "reconhecer": {"valor": ["^X$"]}, "eletrico": {"vf_v": 2.0, "cores": {"r": 1.8}}, "unidades": [{"a": ["1"]}]}],
+    }
+    import tomllib
+
+    assert tomllib.loads(projeto_sim.dumps(doc)) == doc
+
+
+def test_criar_e_validar(reles, capsys):
+    assert main(["criar", str(reles), "--sem-kicad-cli"]) == 0
+    f = reles / "reles.pcb_sim"
+    texto = f.read_text(encoding="utf-8")
+    assert 'esquematico = "reles-4-canais.kicad_sch"' in texto and 'ligacoes = "cobre"' in texto
+    # O GPIO das cargas vem das pistas: não fica preso no ficheiro.
+    assert "gpio =" not in texto
+    with pytest.raises(SystemExit):
+        main(["criar", str(reles), "--sem-kicad-cli"])
+    assert main(["validar", str(f), "--sem-kicad-cli"]) == 0
+    assert "Carga" not in capsys.readouterr().err
+
+
+def test_sem_externos_usa_os_da_placa(reles):
+    _, amb, _ = _amb(reles)
+    assert set(_ext(amb)) == {"J1", "J2", "J3", "J4", "USB1"}
+
+
+def test_editar_retirar_e_acrescentar(reles):
+    cfg, amb, (nl, sch, pcb, usar, usada) = _amb(reles)
+    ed = Editor(cfg, nl, sch, pcb, usar, usada, amb)
+    lista = ed.estado()["externos"]
+    for e in lista:
+        if e["id"] == "J4":
+            e["ligado"] = False
+        if e["id"] == "USB1":
+            e["parametros"]["tensao_v"] = 12.0
+    lista.insert(0, {"id": "BOTAO1", "tipo": "botao", "conector": "J1.1", "gpio": 4, "origem": "manual", "nome": "Teste", "_gpio_auto": False})
+    amb2 = ed.aplicar(lista)
+    f = reles / "reles.pcb_sim"
+    assert f.exists()
+    ext = _ext(amb2)
+    assert "J4" not in ext and ext["USB1"].detalhes["tensao_v"] == 12.0
+    b = ext["BOTAO1"]
+    assert b.tipo == "botao" and b.gpio == 4 and b.ativo == "baixo"
+    # J1.1 é um contacto do relé, não um GPIO: fica um aviso honesto.
+    assert any("BOTAO1" in a.mensagem and "GPIO4" in a.mensagem for a in amb2.avisos)
+    # A ordem do ficheiro é a ordem do painel.
+    assert [p.ref for p in amb2.perifericos if p.local == "externo"][0] == "BOTAO1"
+    # Abrir outra vez dá o mesmo.
+    _, amb3, _ = _amb(f)
+    assert list(_ext(amb3)) == list(ext)
+    assert _ext(amb3)["USB1"].detalhes["tensao_v"] == 12.0
+    # A fonte a 12 V em vez de 5 V muda o modelo elétrico (os 5 V passam a 12 V).
+    assert amb3.rails.get("VCC") == 12.0 or 12.0 in amb3.rails.values()
+
+
+def test_trocar_o_pino_de_uma_fonte_sem_ligacao(reles):
+    cfg, amb, _ = _amb(reles)
+    cfg.externos = projeto_sim.externos_atuais(amb)
+    cfg.externos.append({"id": "BAT1", "tipo": "bateria", "conector": "J9.1", "parametros": {"tensao_v": 3.7}})
+    projeto_sim.guardar(cfg)
+    _, amb2, _ = _amb(cfg.caminho)
+    assert "BAT1" not in _ext(amb2)
+    assert any("J9.1" in a.mensagem for a in amb2.avisos)
+
+
+def test_erros_de_ficheiro(tmp_path):
+    f = tmp_path / "x.pcb_sim"
+    f.write_text('formato = "pcb_sim"\n[[externo]]\ntipo = "botao"\n', encoding="utf-8")
+    with pytest.raises(projeto_sim.ErroPcbSim, match="não tem id"):
+        projeto_sim.carregar(f)
+    f.write_text('[[externo]]\nid = "A"\ntipo = "foguete"\n', encoding="utf-8")
+    with pytest.raises(projeto_sim.ErroPcbSim, match="desconhecido"):
+        projeto_sim.carregar(f)
+    f.write_text("isto não é toml = = \n", encoding="utf-8")
+    with pytest.raises(projeto_sim.ErroPcbSim, match="TOML"):
+        projeto_sim.carregar(f)
+
+
+def test_fichas_de_pecas_no_ficheiro(reles):
+    """Uma ficha escrita no .pcb_sim ganha às da biblioteca (é o que a IA acrescenta)."""
+    cfg, amb, _ = _amb(reles)
+    cfg.pecas = [{
+        "id": "rele-especial", "tipo": "rele", "prioridade": 10,
+        "reconhecer": {"valor": ["SRD-05VDC"]},
+        "pinos": {"bobina_a": ["A1", "1"], "bobina_b": ["A2", "2"], "com": ["COM"], "no": ["NO"], "nc": ["NC"]},
+        "eletrico": {"v_bobina_v": 24.0, "r_bobina_ohm": 1600.0, "operar": 0.75},
+    }]
+    projeto_sim.guardar(cfg)
+    _, amb2, _ = _amb(cfg.caminho)
+    assert amb2.pecas["K1"] == "rele-especial"
+    k1 = next(p for p in amb2.perifericos if p.ref == "K1")
+    assert k1.ativo == "nunca"  # bobina de 24 V com 5 V não fecha
+
+
+def test_entrada_na_simulacao(reles):
+    cfg, amb, _ = _amb(reles)
+    cfg.externos = projeto_sim.externos_atuais(amb) + [{"id": "S1", "tipo": "interruptor", "conector": "J1.1", "gpio": 4}]
+    projeto_sim.guardar(cfg)
+    _, amb2, _ = _amb(cfg.caminho)
+    sim = Simulacao(amb2, Path("/nao/existe.bin"), qemu="/bin/true")
+    eventos = []
+    sim.listeners.append(eventos.append)
+    m = next(m for m in sim.models if m.p.ref == "S1")
+    assert isinstance(m, InputModel) and not m.ativo and m.nivel() == 1  # ativo a 0, solto = 1
+    assert sim.entrada("S1", True) and m.ativo and m.nivel() == 0
+    assert eventos[-1].dados["texto"].startswith("ligado")
+    sim.reconfigurar(amb)
+    assert eventos[-1].tipo == "config" and not any(m.p.ref == "S1" for m in sim.models)

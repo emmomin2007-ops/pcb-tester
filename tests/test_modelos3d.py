@@ -1,6 +1,5 @@
 """Modelos 3D do KiCad: onde se encontram e como a janela os pede."""
 
-import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -75,7 +74,6 @@ def test_servidor_so_serve_modelos_da_placa():
     placa = kicad_pcb.parse_pcb(RELES / "reles-4-canais.kicad_pcb")
     sim = Simulacao(Ambiente(None, [], []), Path("/nao/existe.bin"), qemu="/bin/true", placa=placa, nome="t")
     httpd = serve(sim, port=0)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
     try:
         i = next(n for n, f in enumerate(placa["modelos3d"]) if f.endswith("SRD-05VDC-SL-C.step"))

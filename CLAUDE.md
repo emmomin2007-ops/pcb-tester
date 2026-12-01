@@ -12,3 +12,4 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 - A simulação usa as ligações do cobre da PCB (`src/pcbsim/cobre.py`), não as do esquemático: é para testar a placa como vai ser fabricada (decisão do dono).
 - Peças: fichas TOML em `src/pcbsim/biblioteca/` (formato no LEIA-ME.md); o modelo elétrico DC está em `src/pcbsim/eletrico.py`. A IA só escreve fichas de peças que não estão na biblioteca.
 - Modelos 3D: os do KiCad (`src/pcbsim/modelos3d.py`: projeto, instalação, cache `~/.pcbsim/modelos3d`, biblioteca oficial só STEP); o STEP é lido na janela com occt-import-js num worker.
+- Projeto de simulação: ficheiro `.pcb_sim` (TOML, `src/pcbsim/projeto_sim.py`, formato em `docs/formato-pcb_sim.md`). A IA escreve-o; o utilizador edita as entradas/saídas na janela e guarda no mesmo ficheiro. Os `[[externo]]` nunca mudam as pistas: GPIO/nível só ficam no ficheiro quando mudados à mão.

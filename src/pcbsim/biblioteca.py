@@ -88,8 +88,9 @@ class Biblioteca:
         self._cache: dict[tuple, Reconhecido | None] = {}
 
     @classmethod
-    def carregar(cls, projeto: str | Path | None = None) -> "Biblioteca":
-        pecas: list[Peca] = []
+    def carregar(cls, projeto: str | Path | None = None, extras: list[dict] | None = None, origem_extras: str = ".pcb_sim") -> "Biblioteca":
+        """`extras`: fichas escritas no próprio .pcb_sim, que ganham a todas as outras."""
+        pecas: list[Peca] = [_peca(d, origem_extras, 1000) for d in extras or []]
         dirs: list[Path] = []
         if projeto is not None:
             dirs.append(Path(projeto) / PROJECT_DIR)
@@ -137,22 +138,21 @@ class Biblioteca:
 
 def _load_file(data: bytes, origem: str, bonus: int = 0) -> list[Peca]:
     doc = tomllib.loads(data.decode("utf-8"))
-    out = []
-    for d in doc.get("peca", []):
-        out.append(
-            Peca(
-                id=d["id"],
-                tipo=d["tipo"],
-                descricao=d.get("descricao", ""),
-                prioridade=int(d.get("prioridade", 50)) + bonus,
-                reconhecer=d.get("reconhecer", {}),
-                pinos=d.get("pinos", {}),
-                unidades=d.get("unidades", []),
-                eletrico=d.get("eletrico", {}),
-                origem=origem,
-            )
-        )
-    return out
+    return [_peca(d, origem, bonus) for d in doc.get("peca", [])]
+
+
+def _peca(d: dict, origem: str, bonus: int = 0) -> Peca:
+    return Peca(
+        id=d["id"],
+        tipo=d["tipo"],
+        descricao=d.get("descricao", ""),
+        prioridade=int(d.get("prioridade", 50)) + bonus,
+        reconhecer=d.get("reconhecer", {}),
+        pinos=d.get("pinos", {}),
+        unidades=d.get("unidades", []),
+        eletrico=d.get("eletrico", {}),
+        origem=origem,
+    )
 
 
 def _natural(ref: str):

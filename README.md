@@ -97,6 +97,20 @@ pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 
 
 A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32).
 
+## Projeto de simulação `.pcb_sim`
+
+Tudo o que a simulação precisa fica num ficheiro `.pcb_sim` (texto TOML): a placa,
+o firmware, as entradas e saídas ligadas aos conectores e as fichas de peças novas.
+A IA pode gerá-lo e o pcbsim abre-o já pronto; o que se edita na janela (botão
+**Editar** no painel dos periféricos) fica guardado no mesmo ficheiro, por isso dá
+para simular sem a IA. Formato em [docs/formato-pcb_sim.md](docs/formato-pcb_sim.md).
+
+```sh
+pcbsim criar examples/reles-4-canais        # escreve reles-4-canais.pcb_sim
+pcbsim validar examples/reles-4-canais/reles-4-canais.pcb_sim
+pcbsim simular examples/reles-4-canais/reles-4-canais.pcb_sim
+```
+
 ## Desenvolvimento
 
 ```sh

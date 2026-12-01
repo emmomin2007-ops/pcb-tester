@@ -89,7 +89,69 @@ class SupplyModel:
         }
 
 
+@dataclass
+class InputModel:
+    """Botão, interruptor ou sinal de entrada ligado a um conector.
+
+    O estado muda na janela. Ainda não chega ao firmware: o QEMU da Espressif não
+    tem forma de receber entradas de GPIO (fica para quando tivermos esse canal).
+    """
+
+    p: Periferico
+    transicoes: int = 0
+
+    def __post_init__(self):
+        d = self.p.detalhes
+        self.ativo = bool(d.get("premido")) if self.p.tipo != "entrada" else bool(d.get("nivel"))
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    def set(self, valor: bool) -> bool:
+        if bool(valor) == self.ativo:
+            return False
+        self.ativo = bool(valor)
+        self.transicoes += 1
+        if self.p.tipo == "entrada":
+            self.p.detalhes["nivel"] = int(self.ativo)
+        else:
+            self.p.detalhes["premido"] = self.ativo
+        return True
+
+    def nivel(self) -> int:
+        """Nível no pino do MCU (um botão ativo a nível baixo puxa o pino a 0)."""
+        if self.p.tipo == "entrada":
+            return int(self.ativo)
+        return int(self.ativo) if self.p.ativo == "alto" else int(not self.ativo)
+
+    def card(self) -> dict:
+        if self.p.tipo == "entrada":
+            texto = "nível alto" if self.ativo else "nível baixo"
+        elif self.p.tipo == "interruptor":
+            texto = "ligado" if self.ativo else "desligado"
+        else:
+            texto = "premido" if self.ativo else "solto"
+        return {
+            "tipo": self.p.tipo,
+            "ref": self.p.ref,
+            "gpio": self.p.gpio,
+            "local": self.p.local,
+            "conector": self.p.conector,
+            "detalhes": self.p.detalhes,
+            "aceso": self.ativo,
+            "transicoes": self.transicoes,
+            "texto": f"{texto} · pino a {self.nivel()}",
+            "modo": self.p.ativo,
+            "entrada": True,
+        }
+
+
+ENTRADAS = ("botao", "interruptor", "entrada")
+
+
 def make_model(p: Periferico):
+    if p.tipo in ENTRADAS:
+        return InputModel(p)
     if p.detalhes.get("avaria"):  # existe no esquemático, mas o cobre da PCB não o liga
         return OutputModel(p)
     if p.tipo in ("fonte", "bateria"):
@@ -175,6 +237,31 @@ class Simulacao:
             "alimentacao": self.ambiente.alimentacao,
             "origem": self.ambiente.origem,
         }
+
+    def reconfigurar(self, ambiente: Ambiente) -> None:
+        """Troca os periféricos (editados na janela) sem parar o firmware."""
+        models = [make_model(p) for p in ambiente.perifericos]
+        state = self.runner.tracker.state
+        for m in models:
+            if isinstance(m, OutputModel):
+                if ambiente.alimentacao:
+                    m.ativo = False
+                elif m.p.gpio >= 0 and m.p.ativo not in ("sempre", "nunca"):
+                    m.update(state)
+                    m.transicoes = 0
+        with self._lock:
+            self.ambiente = ambiente
+            self.models = models
+        self._emit("config", {"perifericos": [m.card() for m in models]})
+
+    def entrada(self, ref: str, valor: bool) -> bool:
+        """Carregar num botão / mudar um interruptor na janela."""
+        for m in self.models:
+            if isinstance(m, InputModel) and m.p.ref == ref:
+                if m.set(valor):
+                    self._emit("periferico", m.card())
+                return True
+        return False
 
     def wait(self, seconds: float) -> None:
         end = time.monotonic() + seconds

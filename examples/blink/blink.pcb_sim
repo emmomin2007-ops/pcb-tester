@@ -1,0 +1,37 @@
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Pode ser escrito pela IA ou editado na janela do pcbsim; é texto TOML.
+
+formato = "pcb_sim"
+versao = 1
+nome = "blink"
+
+[placa]
+esquematico = "blink.kicad_sch"
+pcb = "blink.kicad_pcb"
+ligacoes = "cobre"
+
+[firmware]
+pasta = "firmware"
+
+[[externo]]
+id = "J1.1"
+tipo = "led"
+conector = "J1.1"
+nome = "LED_EXT"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+cor = "verde"
+
+[[externo]]
+id = "J2"
+tipo = "fonte"
+conector = "J2.1"
+nome = "PWR_3V3"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+tensao_v = 3.3
+corrente_max_a = 1.0

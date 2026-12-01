@@ -31,7 +31,7 @@ STATIC = {
 }
 
 
-def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
+def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -> ThreadingHTTPServer:
     clients: list[queue.Queue] = []
     lock = threading.Lock()
 
@@ -89,6 +89,11 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHT
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(data)
+            elif path == "/config":
+                if editor is None:
+                    self._send(404, b"sem editor", "text/plain")
+                else:
+                    self._json(200, editor.estado())
             elif path == "/estado":
                 body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
@@ -115,6 +120,41 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0) -> ThreadingHT
                 finally:
                     with lock:
                         clients.remove(q)
+            else:
+                self._send(404, b"nao encontrado", "text/plain")
+
+        def _json(self, code: int, obj) -> None:
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            # Só pedidos JSON da própria janela (um site qualquer não consegue enviar
+            # application/json para aqui sem autorização CORS, que nunca damos).
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._send(415, b"so JSON", "text/plain")
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 2_000_000)) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"erro": "pedido inválido"})
+                return
+            if path == "/entrada":
+                ok = sim.entrada(str(body.get("ref", "")), bool(body.get("valor")))
+                self._json(200 if ok else 404, {"ok": ok})
+            elif path == "/config" and editor is not None:
+                from .projeto_sim import ErroPcbSim
+
+                try:
+                    amb = editor.aplicar(body.get("externos") or [], body.get("caminho") or None, bool(body.get("guardar", True)))
+                except ErroPcbSim as e:
+                    self._json(400, {"erro": str(e)})
+                    return
+                except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
+                    self._json(500, {"erro": f"{type(e).__name__}: {e}"})
+                    return
+                sim.reconfigurar(amb)
+                self._json(200, {"ok": True, **editor.estado(), "avisos": [a.__dict__ for a in amb.avisos]})
             else:
                 self._send(404, b"nao encontrado", "text/plain")
 

@@ -79,6 +79,42 @@
   .card .v.err { color: var(--err); }
   #banner { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: 80%; display: none;
     background: rgba(60,18,16,.92); border: 1px solid var(--err); color: #ffd9d4; border-radius: 8px; padding: 8px 12px; font-size: 12px; }
+  .mini { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px;
+    font: 11px -apple-system, BlinkMacSystemFont, sans-serif; text-transform: none; letter-spacing: 0; cursor: pointer; }
+  .mini:hover { color: var(--ink); border-color: var(--muted); }
+  .mini.prim { color: #0e1a12; background: var(--ok); border-color: var(--ok); font-weight: 600; }
+  .mini.prim:hover { filter: brightness(1.1); }
+  .mini:disabled { opacity: .5; cursor: default; }
+  #ficheiro { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .card.entrada { cursor: pointer; }
+  .card.entrada:active { border-color: var(--ok); }
+  .card .nota { color: var(--muted); font-size: 11px; }
+
+  #editor { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel);
+    border-left: 1px solid var(--line); display: flex; flex-direction: column; box-shadow: -12px 0 30px rgba(0,0,0,.35); z-index: 5; }
+  #editor[hidden] { display: none; }
+  #editor .topo { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  #editor .topo h3 { margin: 0 0 2px; font-size: 13px; }
+  #editor .topo .s { color: var(--muted); font-size: 12px; }
+  #editor .lista { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+  #editor .rodape { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
+  #editor .rodape .erro { color: var(--err); font-size: 12px; flex: 1; }
+  .ext { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid;
+    grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; }
+  .ext.drag { opacity: .4; }
+  .ext.sobre { border-color: var(--accent); }
+  .ext.fora { opacity: .55; }
+  .ext .pega { cursor: grab; color: var(--muted); padding-top: 4px; text-align: center; }
+  .ext .campos { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px 8px; }
+  .ext label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; min-width: 0; }
+  .ext label.c2 { grid-column: span 2; } .ext label.c3 { grid-column: span 3; } .ext label.c6 { grid-column: span 6; }
+  .ext input, .ext select { background: #0f1113; color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px;
+    font: 12px -apple-system, BlinkMacSystemFont, sans-serif; min-width: 0; width: 100%; -webkit-user-select: text; user-select: text; }
+  .ext input:focus, .ext select:focus { outline: none; border-color: var(--accent); }
+  .ext .acoes { display: flex; flex-direction: column; gap: 4px; }
+  .ext .tag { font: 10px var(--mono); color: var(--muted); }
+  .ext .tag.err { color: var(--err); }
+  .ext .tag.novo { color: var(--warn); }
   pre#serie { margin: 0; flex: 1; min-height: 80px; background: #0c0d0f; color: #cfe3c8; font: 11px/1.5 var(--mono);
     border-radius: 8px; padding: 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
 </style>
@@ -92,6 +128,8 @@
     <div class="seg" id="vistas">
       <button data-v="iso" class="sel">3D</button><button data-v="topo">Topo</button><button data-v="baixo">Baixo</button>
     </div>
+    <span class="pill" id="ficheiro" title="">sem ficheiro .pcb_sim</span>
+    <button class="mini" id="abrir" hidden>Abrir…</button>
     <span class="pill" id="tempo">0,0 s</span>
     <span class="pill" id="estado">a ligar</span>
   </header>
@@ -100,11 +138,23 @@
     <div id="tip"></div>
     <div id="banner"></div>
     <div id="modelos"></div>
+    <div id="editor" hidden>
+      <div class="topo"><h3>Entradas e saídas ligadas aos conectores</h3>
+        <div class="s" id="ed-ficheiro"></div></div>
+      <div class="lista" id="ed-lista"></div>
+      <div class="rodape">
+        <button class="mini" id="ed-add">+ Adicionar</button>
+        <span class="erro" id="ed-erro"></span>
+        <button class="mini" id="ed-cancelar">Cancelar</button>
+        <button class="mini" id="ed-como" hidden>Guardar como…</button>
+        <button class="mini prim" id="ed-guardar">Guardar e aplicar</button>
+      </div>
+    </div>
     <div id="hint">Arrastar para rodar · botão direito para mover · roda para zoom</div>
   </main>
   <aside>
     <section>
-      <h2><span>Periféricos ligados à placa</span><span id="nperif"></span></h2>
+      <h2><span>Periféricos ligados à placa</span><span><button class="mini" id="editar" hidden>Editar</button> <span id="nperif"></span></span></h2>
       <div class="cards" id="externos"></div>
     </section>
     <section>

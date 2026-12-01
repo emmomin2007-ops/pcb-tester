@@ -644,8 +644,19 @@ const ICONS = {
   bateria: '<svg width="20" height="18" viewBox="0 0 26 24" fill="none" stroke="#5fcf8a" stroke-width="2"><rect x="2" y="6" width="19" height="12" rx="2"/><path d="M23 10v4"/><rect x="5" y="9" width="9" height="6" fill="#5fcf8a" stroke="none"/></svg>',
   carga: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M3 12h5l6-5M14 12h7"/><circle cx="8" cy="12" r="1.5"/><circle cx="14" cy="12" r="1.5"/></svg>',
   sinal: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M2 17h5V7h6v10h4V7h5"/></svg>',
+  botao: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
+  interruptor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="15" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
+  entrada: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 12h12M10 8l4 4-4 4M17 5v14"/></svg>',
 };
-const TITULOS = { fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital" };
+const TITULOS = {
+  fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
+  botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital",
+};
+const ENTRADAS = new Set(["botao", "interruptor", "entrada"]);
+
+async function enviarEntrada(ref, valor) {
+  await fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) });
+}
 
 function renderExternal(card) {
   const box = $("externos");
@@ -658,6 +669,19 @@ function renderExternal(card) {
     el.innerHTML = '<div class="ico"></div><div><div class="t"></div><div class="s"></div><div class="v"></div></div>';
     el.addEventListener("mouseenter", () => highlight(el.dataset.conn, true));
     el.addEventListener("mouseleave", () => highlight(el.dataset.conn, false));
+    // Entradas: carregar no cartão como se fosse o botão / interruptor real.
+    el.addEventListener("pointerdown", () => {
+      const c = states.get(el.dataset.ref);
+      if (!c || !ENTRADAS.has(c.tipo)) return;
+      if (c.tipo === "botao") enviarEntrada(c.ref, true);
+      else enviarEntrada(c.ref, !c.aceso);
+    });
+    const solta = () => {
+      const c = states.get(el.dataset.ref);
+      if (c && c.tipo === "botao" && c.aceso) enviarEntrada(c.ref, false);
+    };
+    el.addEventListener("pointerup", solta);
+    el.addEventListener("pointerleave", solta);
     box.appendChild(el);
   }
   const conn = (card.conector || card.ref).split(".")[0];
@@ -667,7 +691,7 @@ function renderExternal(card) {
   let sub = d.nome || "";
   const gp = card.gpio >= 0 ? `GPIO${card.gpio}` : d.gpio_esquema >= 0 ? `GPIO${d.gpio_esquema} sem ligação` : "";
   if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
-  else if (card.tipo === "led" || card.tipo === "sinal") sub = `${d.nome || ""} · ${gp}`;
+  else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = `${d.nome || ""} · ${card.conector} · ${gp || "sem GPIO"}`;
   else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
   el.querySelector(".s").textContent = sub;
   const ico = el.querySelector(".ico");
@@ -688,6 +712,17 @@ function renderExternal(card) {
     const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
     v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
     v.className = "v";
+  } else if (ENTRADAS.has(card.tipo)) {
+    ico.innerHTML = ICONS[card.tipo];
+    el.classList.add("entrada");
+    el.title = card.tipo === "botao" ? "Carrega para premir" : "Clica para mudar";
+    v.innerHTML = "";
+    v.className = "v" + (card.aceso ? " on" : "");
+    v.textContent = card.texto;
+    const n = document.createElement("div");
+    n.className = "nota";
+    n.textContent = "o firmware ainda não lê entradas no simulador";
+    v.appendChild(n);
   } else if (card.tipo === "fonte" || card.tipo === "bateria") {
     ico.innerHTML = ICONS[card.tipo];
     const lim = d.corrente_max_a ? ` · limite ${String(d.corrente_max_a).replace(".", ",")} A` : "";
@@ -707,6 +742,312 @@ function eletricoTexto(e) {
   if (e.i_ma !== undefined) return `${n(e.i_ma)} mA`;
   return `GPIO a 0: ${um(e["0"])} · a 1: ${um(e["1"])}`;
 }
+
+
+// ---------------------------------------------------------------------------
+// Editor das entradas e saídas (guardado no ficheiro .pcb_sim)
+
+let edCfg = null; // resposta de /config
+let edLista = []; // rascunho dos [[externo]]
+const temApi = () => !!(window.pywebview && window.pywebview.api);
+
+function nomeFicheiro(f) { return f ? f.split(/[\\/]/).pop() : ""; }
+
+function mostrarFicheiro(cfg) {
+  const el = $("ficheiro");
+  el.textContent = cfg.existe ? nomeFicheiro(cfg.ficheiro) : "projeto sem .pcb_sim";
+  el.title = cfg.existe ? cfg.ficheiro : `Ao guardar fica em ${cfg.ficheiro}`;
+}
+
+async function carregarConfig() {
+  const r = await fetch("/config");
+  if (!r.ok) return null;
+  edCfg = await r.json();
+  mostrarFicheiro(edCfg);
+  $("editar").hidden = false;
+  return edCfg;
+}
+
+function pinoInfo(pino) {
+  for (const c of edCfg.conectores) for (const p of c.pinos) if (p.pino === pino) return p;
+  return null;
+}
+
+function novoId(tipo) {
+  const base = { botao: "BOTAO", interruptor: "INTERRUPTOR", entrada: "ENTRADA", led: "LED", sinal: "SINAL", fonte: "FONTE", bateria: "BATERIA", carga: "CARGA" }[tipo] || "EXT";
+  let n = 1;
+  while (edLista.some((e) => e.id === `${base}${n}`)) n++;
+  return `${base}${n}`;
+}
+
+async function abrirEditor() {
+  await carregarConfig();
+  edLista = structuredClone(edCfg.externos);
+  $("ed-ficheiro").textContent = edCfg.existe ? `Ficheiro: ${edCfg.ficheiro}` : `Ainda não há ficheiro: ao guardar fica em ${edCfg.ficheiro}`;
+  $("ed-como").hidden = !temApi();
+  $("ed-erro").textContent = "";
+  renderEditor();
+  $("editor").hidden = false;
+}
+
+function opt(value, label, sel) {
+  const o = document.createElement("option");
+  o.value = value;
+  o.textContent = label;
+  if (sel) o.selected = true;
+  return o;
+}
+
+function campo(label, el, cls = "") {
+  const l = document.createElement("label");
+  if (cls) l.className = cls;
+  l.append(label, el);
+  return l;
+}
+
+function renderEditor() {
+  const box = $("ed-lista");
+  box.innerHTML = "";
+  if (!edLista.length) box.innerHTML = '<div class="empty">Nenhuma entrada ou saída. Usa "+ Adicionar".</div>';
+  edLista.forEach((e, i) => box.appendChild(linhaEditor(e, i)));
+}
+
+function linhaEditor(e, i) {
+  const row = document.createElement("div");
+  row.className = "ext" + (e.ligado === false ? " fora" : "");
+  row.draggable = true;
+  row.dataset.i = i;
+  // Arrastar para mudar a ordem (é a ordem do painel e do ficheiro).
+  row.addEventListener("dragstart", (ev) => { row.classList.add("drag"); ev.dataTransfer.setData("text/plain", String(i)); });
+  row.addEventListener("dragend", () => row.classList.remove("drag"));
+  row.addEventListener("dragover", (ev) => { ev.preventDefault(); row.classList.add("sobre"); });
+  row.addEventListener("dragleave", () => row.classList.remove("sobre"));
+  row.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    row.classList.remove("sobre");
+    const de = Number(ev.dataTransfer.getData("text/plain"));
+    if (Number.isNaN(de) || de === i) return;
+    const [x] = edLista.splice(de, 1);
+    edLista.splice(i, 0, x);
+    renderEditor();
+  });
+
+  const pega = document.createElement("div");
+  pega.className = "pega";
+  pega.textContent = "⋮⋮";
+  pega.title = "Arrastar para mudar a ordem";
+
+  const campos = document.createElement("div");
+  campos.className = "campos";
+  const mudar = () => renderEditor();
+
+  // Tipo
+  const tipo = document.createElement("select");
+  for (const [k, v] of Object.entries(edCfg.tipos)) tipo.appendChild(opt(k, v, k === e.tipo));
+  tipo.onchange = () => {
+    e.tipo = tipo.value;
+    e.parametros = {};
+    delete e.gpio; e._gpio_auto = true;
+    delete e.ativo; e._ativo_auto = true;
+    if (e.tipo === "carga" && e.conector.includes(".")) e.conector = e.conector.split(".")[0];
+    mudar();
+  };
+  campos.appendChild(campo("Tipo", tipo, "c3"));
+
+  // Nome
+  const nome = document.createElement("input");
+  nome.value = e.nome || "";
+  nome.placeholder = e.id;
+  nome.oninput = () => { e.nome = nome.value; };
+  campos.appendChild(campo("Nome", nome, "c3"));
+
+  // Onde liga: pino do conector (ou o conector inteiro, para a carga de um relé)
+  const onde = document.createElement("select");
+  let achou = false;
+  for (const c of edCfg.conectores) {
+    if (e.tipo === "carga") {
+      const s = c.ref === e.conector;
+      achou ||= s;
+      onde.appendChild(opt(c.ref, `${c.ref}${c.valor ? " · " + c.valor : ""}`, s));
+      continue;
+    }
+    const g = document.createElement("optgroup");
+    g.label = `${c.ref}${c.valor ? " · " + c.valor : ""}`;
+    for (const p of c.pinos) {
+      const s = p.pino === e.conector;
+      achou ||= s;
+      const net = (p.net || "sem ligação").replace(/^\//, "");
+      g.appendChild(opt(p.pino, `${p.pino}${p.nome && p.nome !== p.pino.split(".")[1] ? " (" + p.nome + ")" : ""} · ${net}${p.gpio != null ? " · GPIO" + p.gpio : ""}`, s));
+    }
+    onde.appendChild(g);
+  }
+  if (!achou) onde.insertBefore(opt(e.conector, `${e.conector} (não existe na placa)`, true), onde.firstChild);
+  onde.onchange = () => { e.conector = onde.value; mudar(); };
+  campos.appendChild(campo(e.tipo === "carga" ? "Conector" : "Pino do conector", onde, "c3"));
+
+  if (e.tipo === "fonte" || e.tipo === "bateria") {
+    const p = (e.parametros ||= {});
+    const v = document.createElement("input");
+    v.type = "number"; v.step = "0.1"; v.min = "0"; v.value = p.tensao_v ?? (e.tipo === "bateria" ? 3.7 : 5);
+    v.oninput = () => { p.tensao_v = v.value === "" ? undefined : Number(v.value); };
+    campos.appendChild(campo("Tensão (V)", v, ""));
+    const a = document.createElement("input");
+    a.type = "number"; a.step = "0.1"; a.min = "0"; a.value = p.corrente_max_a ?? "";
+    a.placeholder = "—";
+    a.oninput = () => { p.corrente_max_a = a.value === "" ? undefined : Number(a.value); };
+    campos.appendChild(campo("Limite (A)", a, "c2"));
+  } else {
+    // GPIO: automático (pelas pistas da placa) ou escolhido à mão
+    const gp = document.createElement("select");
+    const pin = e.conector.includes(".") ? pinoInfo(e.conector) : null;
+    const auto = e.tipo === "carga" ? "pelo relé" : pin && pin.gpio != null ? `GPIO${pin.gpio}` : "nenhum";
+    gp.appendChild(opt("auto", `Pela placa (${auto})`, e._gpio_auto !== false));
+    for (const g of edCfg.gpios) gp.appendChild(opt(String(g), `GPIO${g}`, e._gpio_auto === false && e.gpio === g));
+    gp.onchange = () => {
+      if (gp.value === "auto") { e._gpio_auto = true; delete e.gpio; } else { e._gpio_auto = false; e.gpio = Number(gp.value); }
+    };
+    campos.appendChild(campo("GPIO", gp, "c2"));
+
+    const at = document.createElement("select");
+    const padrao = ENTRADAS.has(e.tipo) ? (e.tipo === "entrada" ? "alto" : "baixo") : "alto";
+    at.appendChild(opt("auto", `Automático`, e._ativo_auto !== false));
+    at.appendChild(opt("alto", ENTRADAS.has(e.tipo) ? "Ativo a 1 (liga a 3V3)" : "Ativo a 1", e._ativo_auto === false && e.ativo === "alto"));
+    at.appendChild(opt("baixo", ENTRADAS.has(e.tipo) ? "Ativo a 0 (liga a GND)" : "Ativo a 0", e._ativo_auto === false && e.ativo === "baixo"));
+    at.title = `Automático: ${e.ativo || padrao}`;
+    at.onchange = () => {
+      if (at.value === "auto") { e._ativo_auto = true; delete e.ativo; } else { e._ativo_auto = false; e.ativo = at.value; }
+    };
+    campos.appendChild(campo("Nível ativo", at, "c2"));
+
+    if (e.tipo === "led") {
+      const p = (e.parametros ||= {});
+      const cor = document.createElement("select");
+      for (const c of edCfg.cores) cor.appendChild(opt(c, c, (p.cor || "verde") === c));
+      cor.onchange = () => { p.cor = cor.value; };
+      campos.appendChild(campo("Cor", cor, "c2"));
+    } else if (e.tipo === "carga") {
+      const p = (e.parametros ||= {});
+      const c = document.createElement("input");
+      c.value = p.carga || ""; c.placeholder = "ex.: lâmpada 230 V";
+      c.oninput = () => { p.carga = c.value || undefined; };
+      campos.appendChild(campo("O que está ligado", c, "c2"));
+    } else if (e.tipo === "botao" || e.tipo === "interruptor") {
+      const p = (e.parametros ||= {});
+      const st = document.createElement("select");
+      st.appendChild(opt("0", e.tipo === "botao" ? "Solto" : "Desligado", !p.premido));
+      st.appendChild(opt("1", e.tipo === "botao" ? "Premido" : "Ligado", !!p.premido));
+      st.onchange = () => { p.premido = st.value === "1"; };
+      campos.appendChild(campo("Ao arrancar", st, "c2"));
+    } else if (e.tipo === "entrada") {
+      const p = (e.parametros ||= {});
+      const st = document.createElement("select");
+      st.appendChild(opt("0", "Nível 0", !p.nivel));
+      st.appendChild(opt("1", "Nível 1", !!p.nivel));
+      st.onchange = () => { p.nivel = Number(st.value); };
+      campos.appendChild(campo("Ao arrancar", st, "c2"));
+    }
+  }
+
+  const info = document.createElement("div");
+  info.className = "tag c6";
+  info.style.gridColumn = "span 6";
+  const partes = [`id ${e.id}`, e.origem === "manual" ? "acrescentado à mão" : "encontrado na placa"];
+  if (e._novo) partes.push("novo desde a última vez");
+  if (e.ligado === false) partes.push("retirado da simulação");
+  info.textContent = partes.join(" · ");
+  if (e._avaria) { info.classList.add("err"); info.textContent += ` · não funciona: ${e._avaria}`; }
+  else if (e._novo) info.classList.add("novo");
+  campos.appendChild(info);
+
+  const acoes = document.createElement("div");
+  acoes.className = "acoes";
+  const sobe = document.createElement("button");
+  sobe.className = "mini"; sobe.textContent = "↑"; sobe.title = "Subir"; sobe.disabled = i === 0;
+  sobe.onclick = () => { edLista.splice(i - 1, 0, edLista.splice(i, 1)[0]); mudar(); };
+  const desce = document.createElement("button");
+  desce.className = "mini"; desce.textContent = "↓"; desce.title = "Descer"; desce.disabled = i === edLista.length - 1;
+  desce.onclick = () => { edLista.splice(i + 1, 0, edLista.splice(i, 1)[0]); mudar(); };
+  const tira = document.createElement("button");
+  tira.className = "mini";
+  if (e.origem === "manual") {
+    tira.textContent = "✕"; tira.title = "Apagar";
+    tira.onclick = () => { edLista.splice(i, 1); mudar(); };
+  } else if (e.ligado === false) {
+    tira.textContent = "↺"; tira.title = "Voltar a pôr na simulação";
+    tira.onclick = () => { e.ligado = true; mudar(); };
+  } else {
+    tira.textContent = "✕"; tira.title = "Retirar da simulação (fica no ficheiro como desligado)";
+    tira.onclick = () => { e.ligado = false; mudar(); };
+  }
+  acoes.append(sobe, desce, tira);
+
+  row.append(pega, campos, acoes);
+  return row;
+}
+
+function adicionarExterno() {
+  // Por omissão, um botão no primeiro pino de conector que chega a um GPIO.
+  let pino = null;
+  for (const c of edCfg.conectores) for (const p of c.pinos) if (!pino && p.gpio != null && !edLista.some((e) => e.conector === p.pino)) pino = p.pino;
+  pino ||= edCfg.conectores[0]?.pinos[0]?.pino || "J1.1";
+  edLista.push({ id: novoId("botao"), tipo: "botao", conector: pino, ligado: true, origem: "manual", parametros: {}, _gpio_auto: true, _ativo_auto: true });
+  renderEditor();
+  $("ed-lista").scrollTop = 1e9;
+}
+
+function paraEnviar() {
+  return edLista.map((e) => {
+    const o = { ...e };
+    if (e._gpio_auto !== false) delete o.gpio;
+    if (e._ativo_auto !== false) delete o.ativo;
+    if (o.parametros) for (const k of Object.keys(o.parametros)) if (o.parametros[k] === undefined || o.parametros[k] === "") delete o.parametros[k];
+    return o;
+  });
+}
+
+async function guardarEditor(caminho) {
+  const b = $("ed-guardar");
+  b.disabled = true;
+  $("ed-erro").textContent = "";
+  try {
+    const r = await fetch("/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ externos: paraEnviar(), caminho: caminho || null, guardar: true }),
+    });
+    const j = await r.json();
+    if (!r.ok) { $("ed-erro").textContent = j.erro || "Não foi possível guardar."; return; }
+    edCfg = j;
+    mostrarFicheiro(j);
+    $("editor").hidden = true;
+  } catch (err) {
+    $("ed-erro").textContent = String(err);
+  } finally {
+    b.disabled = false;
+  }
+}
+
+async function recarregarEstado() {
+  const s = await fetch("/estado").then((r) => r.json());
+  for (const [ref, c] of [...states]) if (c.local === "externo") states.delete(ref);
+  $("externos").innerHTML = "";
+  if (!s.perifericos.some((p) => p.local === "externo")) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  s.perifericos.forEach(applyCard);
+  renderAvisos(s);
+  markers.clear();
+  buildMarkers(s.avisos);
+}
+
+$("editar").addEventListener("click", abrirEditor);
+$("ed-cancelar").addEventListener("click", () => ($("editor").hidden = true));
+$("ed-add").addEventListener("click", adicionarExterno);
+$("ed-guardar").addEventListener("click", () => guardarEditor(null));
+$("ed-como").addEventListener("click", async () => {
+  const f = await window.pywebview.api.guardar_como();
+  if (f) guardarEditor(f);
+});
+$("abrir").addEventListener("click", () => window.pywebview.api.abrir());
+window.addEventListener("pywebviewready", () => { $("abrir").hidden = false; });
 
 // ---------------------------------------------------------------------------
 // Câmara
@@ -913,6 +1254,8 @@ async function init() {
   if (pcb && pcb.componentes) loadModels(pcb);
   if (s.alimentacao) setUnpowered(s.alimentacao);
   s.serie.forEach(addSerial);
+  carregarConfig().catch(() => {});
+  if (temApi()) $("abrir").hidden = false;
 
   const es = new EventSource("/eventos");
   es.onmessage = (m) => {
@@ -920,6 +1263,7 @@ async function init() {
     $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
     if (ev.tipo === "periferico") applyCard(ev.dados);
     else if (ev.tipo === "serie") addSerial(ev.dados.linha);
+    else if (ev.tipo === "config") recarregarEstado();
     else if (ev.tipo === "sistema") {
       if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
       else setRunning(ev.dados.estado === "a correr");
