@@ -744,7 +744,7 @@ def _mcu_power(fis: Netlist, ref: str, erros: list[Erro]) -> str:
     return ""
 
 
-def environment(nl: Netlist, pcb: str | Path):
+def environment(nl: Netlist, pcb: str | Path, bib=None):
     """Ambiente de simulação da placa como fabricada.
 
     Analisa o esquemático (o que devia acontecer) e o cobre (o que acontece). Os
@@ -753,9 +753,9 @@ def environment(nl: Netlist, pcb: str | Path):
     """
     from .board import Aviso, analyse
 
-    esperado = analyse(nl)
+    esperado = analyse(nl, bib)
     ver = verify(nl, load_copper(pcb))
-    real = analyse(ver.netlist)
+    real = analyse(ver.netlist, bib)
     real.origem = "cobre da PCB"
     if real.mcu is None:
         real.mcu = esperado.mcu

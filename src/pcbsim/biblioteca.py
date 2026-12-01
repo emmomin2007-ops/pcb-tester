@@ -1,0 +1,193 @@
+"""Biblioteca de peças: reconhece componentes e dá os papéis dos pinos e os valores elétricos.
+
+As fichas são ficheiros TOML (ver `biblioteca/LEIA-ME.md`). Procura-se primeiro na
+biblioteca do projeto, depois na do utilizador e por fim na que vem com o pcbsim.
+O que não for reconhecido fica numa lista: é isso que a IA terá de descrever.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+
+from .netlist import Component, Netlist, Pin
+
+USER_DIR = Path.home() / ".pcbsim" / "biblioteca"
+PROJECT_DIR = "pcbsim-biblioteca"
+
+
+@dataclass
+class Peca:
+    id: str
+    tipo: str
+    descricao: str = ""
+    prioridade: int = 50
+    reconhecer: dict[str, list[str]] = field(default_factory=dict)
+    pinos: dict[str, list[str]] = field(default_factory=dict)
+    unidades: list[dict[str, list[str]]] = field(default_factory=list)
+    eletrico: dict = field(default_factory=dict)
+    origem: str = ""
+
+    def __post_init__(self):
+        self._re = {k: [re.compile(p, re.I) for p in (v if isinstance(v, list) else [v])] for k, v in self.reconhecer.items()}
+
+    def pontua(self, comp: Component) -> int:
+        """0 se não for esta peça; senão, a prioridade (mais alto ganha)."""
+        r = self._re
+        if "ref" in r and not any(p.search(comp.ref) for p in r["ref"]):
+            return 0
+        textos = {
+            "valor": [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))],
+            "lib": [comp.lib_id],
+            "footprint": [comp.footprint],
+        }
+        hit = any(p.search(t) for k in ("valor", "lib", "footprint") for p in r.get(k, []) for t in textos[k] if t)
+        if not hit and any(k in r for k in ("valor", "lib", "footprint")):
+            return 0
+        if not hit and "ref" not in r:
+            return 0
+        return self.prioridade + (1 if hit else 0)
+
+
+@dataclass
+class Reconhecido:
+    comp: Component
+    peca: Peca
+
+    @property
+    def tipo(self) -> str:
+        return self.peca.tipo
+
+    def pino(self, papel: str, unidade: int = 0) -> Pin | None:
+        mapa = self.peca.unidades[unidade] if self.peca.unidades else self.peca.pinos
+        return resolve_pin(self.comp, mapa.get(papel, []))
+
+    def unidades(self) -> list[dict[str, Pin | None]]:
+        mapas = self.peca.unidades or [self.peca.pinos]
+        return [{papel: resolve_pin(self.comp, nomes) for papel, nomes in m.items()} for m in mapas]
+
+
+def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:
+    """Primeiro pelo nome do pino, depois pelo número."""
+    for n in nomes:
+        p = comp.pin_by_name(n) or next((q for q in comp.pins.values() if q.name.upper() == n.upper()), None)
+        if p is not None:
+            return p
+    for n in nomes:
+        if n in comp.pins:
+            return comp.pins[n]
+    return None
+
+
+class Biblioteca:
+    def __init__(self, pecas: list[Peca]):
+        self.pecas = pecas
+        self._cache: dict[tuple, Reconhecido | None] = {}
+
+    @classmethod
+    def carregar(cls, projeto: str | Path | None = None) -> "Biblioteca":
+        pecas: list[Peca] = []
+        dirs: list[Path] = []
+        if projeto is not None:
+            dirs.append(Path(projeto) / PROJECT_DIR)
+        dirs.append(USER_DIR)
+        for i, d in enumerate(dirs):
+            if d.is_dir():
+                for f in sorted(d.glob("*.toml")):
+                    # Fichas do projeto e do utilizador ganham às do pcbsim com a mesma força.
+                    pecas += _load_file(f.read_bytes(), str(f), bonus=20 - 10 * i)
+        pkg = resources.files("pcbsim").joinpath("biblioteca")
+        for f in sorted(pkg.iterdir(), key=lambda p: p.name):
+            if f.name.endswith(".toml"):
+                pecas += _load_file(f.read_bytes(), f"pcbsim/biblioteca/{f.name}")
+        return cls(pecas)
+
+    def identificar(self, comp: Component) -> Reconhecido | None:
+        key = (comp.ref, comp.value, comp.lib_id, comp.footprint)
+        if key not in self._cache:
+            best, score = None, 0
+            for p in self.pecas:
+                s = p.pontua(comp)
+                if s > score:
+                    best, score = p, s
+            self._cache[key] = Reconhecido(comp, best) if best else None
+        hit = self._cache[key]
+        return Reconhecido(comp, hit.peca) if hit else None
+
+    def tipo(self, comp: Component) -> str | None:
+        r = self.identificar(comp)
+        return r.tipo if r else None
+
+    def relatorio(self, nl: Netlist) -> tuple[dict[str, str], list[str]]:
+        """(ref -> id da peça) e a lista de referências não reconhecidas."""
+        ok, falta = {}, []
+        for c in nl.components.values():
+            if not c.pins and not c.value:
+                continue
+            r = self.identificar(c)
+            if r:
+                ok[c.ref] = r.peca.id
+            else:
+                falta.append(c.ref)
+        return ok, sorted(falta, key=_natural)
+
+
+def _load_file(data: bytes, origem: str, bonus: int = 0) -> list[Peca]:
+    doc = tomllib.loads(data.decode("utf-8"))
+    out = []
+    for d in doc.get("peca", []):
+        out.append(
+            Peca(
+                id=d["id"],
+                tipo=d["tipo"],
+                descricao=d.get("descricao", ""),
+                prioridade=int(d.get("prioridade", 50)) + bonus,
+                reconhecer=d.get("reconhecer", {}),
+                pinos=d.get("pinos", {}),
+                unidades=d.get("unidades", []),
+                eletrico=d.get("eletrico", {}),
+                origem=origem,
+            )
+        )
+    return out
+
+
+def _natural(ref: str):
+    m = re.match(r"([A-Za-z_#]*)(\d*)", ref)
+    return (m.group(1), int(m.group(2) or 0), ref) if m else (ref, 0, ref)
+
+
+# --- valores --------------------------------------------------------------------
+
+_SI = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9, "R": 1.0, "r": 1.0}
+
+
+def valor_si(texto: str) -> float | None:
+    """'10k/R0603' -> 10000, '2K2' -> 2200, '4.7k' -> 4700, '330R' -> 330, '0R' -> 0, '22uF' -> 2.2e-5."""
+    if not texto:
+        return None
+    t = texto.strip().split("/")[0].split("(")[0].strip().replace(",", ".").replace("Ω", "").replace("ohm", "")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([pnuµmkKMGRr]?)(\d*)\s*[FHAVfha]?", t)
+    if not m:
+        return None
+    num, mult, frac = m.groups()
+    v = float(num + ("." + frac if frac and "." not in num else ""))
+    return v * _SI.get(mult, 1.0)
+
+
+def nao_montado(comp: Component) -> bool:
+    """DNP ou valor 'NA(...)' (convenção da Olimex)."""
+    return comp.fields.get("dnp") == "yes" or bool(re.match(r"^(NA|DNP|NC)(\(|$)", comp.value or "", re.I))
+
+
+_DEFAULT: Biblioteca | None = None
+
+
+def default() -> Biblioteca:
+    global _DEFAULT
+    if _DEFAULT is None:
+        _DEFAULT = Biblioteca.carregar()
+    return _DEFAULT

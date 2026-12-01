@@ -10,3 +10,4 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 - O QEMU oficial não guarda as saídas GPIO do ESP32 clássico; lemos o rasto `memory_region_ops_write` (ver `src/pcbsim/qemu.py`).
 - Interface: janela nativa (pywebview) com a PCB em 3D (three.js vendorizado em `src/pcbsim/ui/vendor`); periféricos externos só no painel lateral. Nada de browser.
 - A simulação usa as ligações do cobre da PCB (`src/pcbsim/cobre.py`), não as do esquemático: é para testar a placa como vai ser fabricada (decisão do dono).
+- Peças: fichas TOML em `src/pcbsim/biblioteca/` (formato no LEIA-ME.md); o modelo elétrico DC está em `src/pcbsim/eletrico.py`. A IA só escreve fichas de peças que não estão na biblioteca.

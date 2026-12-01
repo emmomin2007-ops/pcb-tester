@@ -1,0 +1,10 @@
+[[peca]]
+id = "PC817"
+tipo = "opto"
+descricao = "Optoacoplador com fototransístor (PC817, EL817, LTV-817)"
+prioridade = 100
+reconhecer.valor = ["PC817", "EL817", "LTV-?817", "TLP785", "K817P"]
+# Pinos do DIP-4: 1 ânodo, 2 cátodo, 3 emissor, 4 coletor.
+pinos = { anodo = ["A", "1"], catodo = ["K", "2"], emissor = ["E", "3"], coletor = ["C", "4"] }
+# CTR = corrente de saída / corrente no LED, a 5 mA. Mínimo 50 % (datasheet Sharp).
+eletrico = { vf_v = 1.2, if_a = 0.02, if_max_a = 0.05, ctr_min = 0.5, ctr = 1.0, ic_max_a = 0.05, n = 1.8 }

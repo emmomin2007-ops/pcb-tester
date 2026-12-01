@@ -64,6 +64,29 @@ Pontes de cobre dentro de um componente (jumper de solda fechado, resistência d
 0 Ω desenhada em cobre) contam como ligação intencional. Zonas guardadas sem
 preenchimento são aproximadas pelo contorno; preenche-as no KiCad (tecla B).
 
+## Biblioteca de peças e modelo elétrico
+
+`src/pcbsim/biblioteca/*.toml` tem uma ficha por peça: como a reconhecer (valor,
+símbolo, footprint, referência), o papel de cada pino e os valores elétricos da
+datasheet (Vf dos LEDs, hFE, CTR do opto, bobina do relé, regulador, drive do
+ESP32). Há fichas genéricas (resistência, LED, NPN, ...) e concretas (BC547,
+PC817, SRD-05VDC-SL-C, AMS1117-3.3, ...). Fichas próprias vão para
+`<projeto>/pcbsim-biblioteca/` ou `~/.pcbsim/biblioteca/` e ganham às do pcbsim.
+O formato está em `src/pcbsim/biblioteca/LEIA-ME.md`.
+
+Com as fichas, `src/pcbsim/eletrico.py`:
+
+- monta a árvore de alimentação (fonte no conector, regulador, fusível) e diz
+  que tensão tem cada rail; se o ESP32 não tiver tensão, não arranca;
+- resolve o circuito de cada GPIO com o pino a 0 e a 1 (Newton-Raphson, modelos
+  de díodo, Ebers-Moll para transístores, opto com CTR, bobina como resistência).
+  O relé só fecha se a bobina chegar à tensão de operar;
+- verifica corrente nos LEDs e nos GPIO, corrente máxima dos transístores, e o
+  pior caso (hFE e CTR mínimos da datasheet).
+
+Peças sem ficha aparecem na verificação; na fase 1 é a IA que lhes escreve a
+ficha, uma vez, e fica guardada.
+
 ## Usar
 
 ```sh

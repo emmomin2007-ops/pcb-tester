@@ -28,8 +28,15 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         print(f"  SEM ALIMENTAÇÃO: {amb.alimentacao}")
     if amb.mcu:
         print(f"  MCU: {amb.mcu.ref} ({amb.mcu.modelo}), {len(amb.mcu.gpio_por_pino)} pinos GPIO")
+    if amb.pecas or amb.nao_reconhecidas:
+        print(f"  Biblioteca: {len(amb.pecas)} peças reconhecidas, {len(amb.nao_reconhecidas)} por descrever")
+    if amb.rails:
+        print("  Alimentação: " + ", ".join(f"{n.lstrip('/')} {v:g} V" for n, v in sorted(amb.rails.items()) if v))
+    from .eletrico import resumo_texto
+
     for p in amb.perifericos:
         extra = ""
+        num = resumo_texto(p)
         if "resistencia" in p.detalhes:
             r = p.detalhes["resistencia"]
             extra = f" via {r['ref']} ({r['valor']})"
@@ -40,8 +47,10 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
         elif p.tipo in ("fonte", "bateria"):
             print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
+        elif p.ativo in ("nunca", "sempre"):
+            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, {'NUNCA LIGA' if p.ativo == 'nunca' else 'SEMPRE LIGADO'} ({onde})")
         else:
-            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo} ({onde})")
+            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo}{' · ' + num if num else ''} ({onde})")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
@@ -93,13 +102,40 @@ def cmd_instalar_qemu(args) -> int:
 
 
 def build_environment(nl, sch: Path, usar_cobre: bool = True):
-    """Ambiente a partir do cobre da PCB quando há .kicad_pcb; senão, do esquemático."""
+    """Ambiente a partir do cobre da PCB (quando há .kicad_pcb) e da biblioteca de peças.
+
+    1. ligações: cobre da PCB, ou o esquemático se não houver PCB;
+    2. peças: reconhecidas pela biblioteca (projeto, utilizador, pcbsim);
+    3. elétrico: árvore de alimentação e circuito de cada GPIO resolvido com os
+       valores da biblioteca, que decide o estado real de cada periférico.
+    """
+    from . import biblioteca, eletrico
+
+    bib = biblioteca.Biblioteca.carregar(Path(sch).parent)
     pcb = find_pcb(Path(sch)) if usar_cobre else None
     if pcb is None:
-        return board.analyse(nl), None, None
-    from . import cobre
+        amb, ver, usada = board.analyse(nl, bib), None, nl
+    else:
+        from . import cobre
 
-    amb, ver = cobre.environment(nl, pcb)
+        amb, ver = cobre.environment(nl, pcb, bib)
+        usada = ver.netlist
+    amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
+    if amb.nao_reconhecidas:
+        lista = ", ".join(f"{r} ({usada.components[r].value})" if usada.components[r].value else r for r in amb.nao_reconhecidas)
+        amb.avisos.append(
+            board.Aviso("info", f"Peças sem ficha na biblioteca (não entram na simulação elétrica): {lista}.", amb.nao_reconhecidas, "biblioteca")
+        )
+    res = eletrico.analyse(usada, bib, amb)
+    eletrico.apply(amb, usada, bib, res)
+    amb.rails = {k: round(v, 3) for k, v in res.rails.items()}
+    vistos = {a.mensagem for a in amb.avisos}
+    novos = [a for a in res.avisos if a.mensagem not in vistos]
+    amb.avisos = [a for a in amb.avisos if a.gravidade == "erro"] + [a for a in novos if a.gravidade == "erro"] + [
+        a for a in amb.avisos + novos if a.gravidade != "erro" and (a in novos or a in amb.avisos)
+    ]
+    if amb.alimentacao and not any(a.mensagem == amb.alimentacao for a in amb.avisos):
+        amb.avisos.insert(0, board.Aviso("erro", amb.alimentacao, [amb.mcu.ref] if amb.mcu else [], "alimentacao"))
     return amb, ver, pcb
 
 

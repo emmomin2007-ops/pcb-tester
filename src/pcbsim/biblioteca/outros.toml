@@ -1,0 +1,38 @@
+[[peca]]
+id = "botao"
+tipo = "botao"
+descricao = "Botão de pressão (aberto; fechado quando premido)"
+prioridade = 20
+reconhecer.lib = ["SW_Push", "SW_SPST", "Button", "SW_SKQG", "TACT"]
+reconhecer.valor = ["SKQG", "T1107", "TACT", "SW_Push", "B3F", "TS-"]
+
+[[peca]]
+id = "CH340"
+tipo = "ci"
+descricao = "Conversor USB-série CH340 (não simulado; os pinos ficam em alta impedância)"
+prioridade = 90
+reconhecer.valor = ["CH340", "CH341", "CP210[24]", "FT232"]
+
+[[peca]]
+id = "cristal"
+tipo = "cristal"
+descricao = "Cristal ou oscilador"
+prioridade = 20
+reconhecer.lib = ["Crystal", "Oscillator", "Resonator"]
+reconhecer.valor = ["MHz", "kHz"]
+
+[[peca]]
+id = "mecanico"
+tipo = "mecanico"
+descricao = "Furo de fixação, fiducial, ponto de teste, logótipo"
+prioridade = 30
+reconhecer.lib = ["MountingHole", "Fiducial", "TestPoint", "TESTPAD", "Logo", "Mounting_hole"]
+reconhecer.valor = ["MountingHole", "Fiducial", "TESTPAD", "Mounting_hole"]
+
+[[peca]]
+id = "jumper"
+tipo = "jumper"
+descricao = "Jumper de solda (o estado vem do cobre)"
+prioridade = 30
+reconhecer.lib = ["SolderJumper", "Jumper", ":SJ"]
+reconhecer.valor = ["^(Closed|Opened|Open|Soldered)"]

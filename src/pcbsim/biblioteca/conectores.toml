@@ -1,0 +1,44 @@
+[[peca]]
+id = "usb-c"
+tipo = "conector"
+descricao = "Conector USB-C (VBUS dá 5 V)"
+prioridade = 60
+reconhecer.valor = ["TYPE-?C", "USB.?C", "USB4105", "HRO-TYPE-C"]
+reconhecer.lib = ["USB_C"]
+eletrico = { fonte = "usb", tensao_v = 5.0, i_max_a = 0.5 }
+
+[[peca]]
+id = "micro-usb"
+tipo = "conector"
+descricao = "Conector micro/mini USB (VBUS dá 5 V)"
+prioridade = 60
+reconhecer.valor = ["MICRO.?USB", "MINI.?USB", "USB_B_Micro"]
+reconhecer.lib = ["USB_B_Micro", "USB_Mini", "USB_B"]
+eletrico = { fonte = "usb", tensao_v = 5.0, i_max_a = 0.5 }
+
+[[peca]]
+id = "bateria"
+tipo = "conector"
+descricao = "Conector de bateria Li-ion/LiPo (3,7 V)"
+prioridade = 60
+reconhecer.valor = ["BAT", "LIPO", "DW02", "JST.*PH"]
+reconhecer.lib = ["BAT_CON", "Battery"]
+reconhecer.ref = ["^(BAT|BT|J|CN|P|X)\\d"]
+eletrico = { fonte = "bateria", tensao_v = 3.7 }
+
+[[peca]]
+id = "jack"
+tipo = "conector"
+descricao = "Jack de alimentação (tensão pela net)"
+prioridade = 60
+reconhecer.valor = ["PWR.?J", "BarrelJack", "DC.?JACK", "PJ-"]
+reconhecer.lib = ["Barrel_Jack", "PWR.?JACK"]
+eletrico = { fonte = "jack" }
+
+[[peca]]
+id = "conector"
+tipo = "conector"
+descricao = "Conector genérico (barra de pinos, terminal de parafuso, ...)"
+prioridade = 10
+reconhecer.ref = ["^(J|P|CN|X|CON|USB)\\d"]
+reconhecer.lib = ["Conn", "Connector", "Screw_Terminal", "CON\\d", "Header"]

@@ -33,7 +33,9 @@ class OutputModel:
     def update(self, gpio: GpioState) -> bool:
         level = gpio.level(self.p.gpio)
         driven = gpio.is_output(self.p.gpio)
-        if self.p.tipo == "sinal":
+        if self.p.ativo in ("sempre", "nunca"):  # decidido pelo modelo elétrico
+            on = self.p.ativo == "sempre"
+        elif self.p.tipo == "sinal":
             on = driven and level == 1
         else:
             on = driven and (level == 1 if self.p.ativo == "alto" else level == 0)
@@ -58,6 +60,8 @@ class OutputModel:
             "transicoes": self.transicoes,
             "texto": "não funciona" if avaria else (on_txt if self.ativo else off_txt),
             "avaria": avaria,
+            "modo": self.p.ativo,
+            "eletrico": self.p.detalhes.get("eletrico"),
         }
 
 
@@ -91,8 +95,8 @@ def make_model(p: Periferico):
     if p.tipo in ("fonte", "bateria"):
         return SupplyModel(p)
     if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
-        return OutputModel(p, ativo=True)
-    return OutputModel(p)
+        return OutputModel(p, ativo=p.ativo != "nunca")
+    return OutputModel(p, ativo=p.ativo == "sempre")
 
 
 @dataclass

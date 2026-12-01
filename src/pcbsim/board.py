@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 
+from . import biblioteca as _biblioteca
 from .netlist import Component, Netlist
 
 GROUND_NETS = re.compile(r"^(GND|GNDD|GNDA|DGND|AGND|VSS|0)$", re.I)
@@ -62,12 +63,18 @@ class Ambiente:
     avisos: list[Aviso]
     alimentacao: str = ""  # vazio = o MCU tem alimentação; senão, porque é que não arranca
     origem: str = "esquemático"  # "esquemático" ou "cobre da PCB"
+    pecas: dict[str, str] = field(default_factory=dict)  # ref -> ficha da biblioteca
+    nao_reconhecidas: list[str] = field(default_factory=list)  # o que a IA terá de descrever
+    rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
 
     def to_dict(self) -> dict:
         return {
             "versao": 1,
             "origem": self.origem,
             "alimentacao": self.alimentacao,
+            "pecas": self.pecas,
+            "nao_reconhecidas": self.nao_reconhecidas,
+            "rails": self.rails,
             "mcu": asdict(self.mcu) if self.mcu else None,
             "perifericos": [asdict(p) for p in self.perifericos],
             "avisos": [asdict(a) for a in self.avisos],
@@ -99,18 +106,47 @@ def find_mcu(nl: Netlist) -> Mcu | None:
     return None
 
 
+# Biblioteca usada na análise em curso (a do projeto, se houver).
+_BIB: _biblioteca.Biblioteca | None = None
+
+
+def _bib() -> _biblioteca.Biblioteca:
+    return _BIB or _biblioteca.default()
+
+
+def _tipo(c: Component) -> str | None:
+    """Tipo da peça segundo a biblioteca; None se não for reconhecida."""
+    return _bib().tipo(c)
+
+
+def _papel(c: Component, papel: str, unidade: int = 0):
+    r = _bib().identificar(c)
+    return r.pino(papel, unidade) if r else None
+
+
 def _is_led(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "led"
     return bool(re.search(r"LED", f"{c.lib_id} {c.value}", re.I)) and c.ref.upper().startswith(("D", "LED"))
 
 
 def _is_resistor(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "resistencia" and len(c.pins) == 2
     return c.ref.upper().startswith("R") and len(c.pins) == 2 and not c.ref.upper().startswith("RL")
 
 
 def _led_pins(c: Component):
-    a = c.pin_by_name("A") or c.pins.get("2")
-    k = c.pin_by_name("K") or c.pins.get("1")
+    a = _papel(c, "anodo") or c.pin_by_name("A") or c.pins.get("2")
+    k = _papel(c, "catodo") or c.pin_by_name("K") or c.pins.get("1")
     return a, k
+
+
+def _opto_pins(c: Component) -> dict:
+    """ânodo/cátodo do LED e coletor/emissor da saída de um optoacoplador."""
+    return {k: _papel(c, k) or c.pins.get(n) for k, n in (("anodo", "1"), ("catodo", "2"), ("emissor", "3"), ("coletor", "4"))}
 
 
 def _gpio_on_net(nl: Netlist, mcu: Mcu, net: str) -> int | None:
@@ -137,14 +173,23 @@ def _trace_to_gpio(nl: Netlist, mcu: Mcu, net: str, exclude: str):
 
 
 def _is_opto(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "opto"
     return bool(re.search(r"PC817|EL817|LTV|TLP\d|opto|Isolator", f"{c.lib_id} {c.value}", re.I))
 
 
 def _is_diode(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "diodo"
     return c.ref.upper().startswith("D") and len(c.pins) == 2
 
 
 def _is_relay(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "rele"
     return bool(re.search(r"relay|rel[eé]|SRD-|RAS-|G5LE|HK19", f"{c.lib_id} {c.value} {c.footprint}", re.I)) and c.ref.upper().startswith(
         ("K", "REL", "RL", "RY")
     )
@@ -154,6 +199,8 @@ _CONTACT = re.compile(r"^(COM|NO|NC)\d*$", re.I)
 
 
 def _is_rail(net: str | None) -> bool:
+    if (net or "").startswith(("Ilha-", "Sem-pad-", "unconnected-")):
+        return False
     n = (net or "").lstrip("/")
     return bool(GROUND_NETS.match(n) or SUPPLY_NETS.match(n) or _supply_voltage(n) is not None or n.upper().startswith(("+", "VCC", "VDD")))
 
@@ -162,8 +209,11 @@ def _pass_through(comp: Component, pin) -> list:
     """Pinos pelos quais um sinal passa em série: resistências, díodos e a entrada de um optoacoplador."""
     if _is_resistor(comp) or _is_diode(comp) or _is_led(comp):
         return [p for p in comp.pins.values() if p.number != pin.number]
-    if _is_opto(comp) and pin.number in ("1", "2"):
-        return [comp.pins[n] for n in ("1", "2") if n != pin.number and n in comp.pins]
+    if _is_opto(comp):
+        op = _opto_pins(comp)
+        entrada = [op["anodo"], op["catodo"]]
+        if any(p is not None and p.number == pin.number for p in entrada):
+            return [p for p in entrada if p is not None and p.number != pin.number]
     return []
 
 
@@ -218,9 +268,9 @@ def _control(nl: Netlist, mcu: Mcu, net: str, exclude: set[str], depth: int = 5)
             g, lvl = _control(nl, mcu, other.net, exclude | {comp.ref}, depth - 1)
             if g is not None:
                 return g, lvl
-        elif _is_opto(comp) and pin.number in ("3", "4"):
-            # Saída do opto: conduz quando o LED de entrada (pinos 1-2) acende.
-            anode, cathode = comp.pins.get("1"), comp.pins.get("2")
+        elif _is_opto(comp) and any(p is not None and p.number == pin.number for p in (_opto_pins(comp)["emissor"], _opto_pins(comp)["coletor"])):
+            # Saída do opto: conduz quando o LED de entrada acende.
+            anode, cathode = _opto_pins(comp)["anodo"], _opto_pins(comp)["catodo"]
             if cathode is not None:
                 g = _gpio_chain(nl, mcu, cathode.net, exclude | {comp.ref})
                 if g is not None:
@@ -258,6 +308,13 @@ def _reaches(nl: Netlist, net: str, avoid: str, exclude: str, side: str, depth: 
 def _switch_driving(nl: Netlist, net: str):
     """Transístor (NPN/MOSFET N) cujo coletor/dreno está em `net`; devolve a net da base/gate."""
     for comp, pin in nl.members(net):
+        r = _bib().identificar(comp)
+        if r is not None and r.tipo in ("npn", "nmos"):
+            for u in r.unidades():
+                col, base = (u.get("c"), u.get("b")) if r.tipo == "npn" else (u.get("d"), u.get("g"))
+                if col is not None and col.number == pin.number and base is not None and base.net:
+                    return comp, base.net
+            continue
         if not comp.ref.upper().startswith(("Q", "T", "FET")):
             continue
         if pin.name.upper() in ("C", "D", "C1", "D1"):
@@ -272,8 +329,11 @@ def _relays(nl: Netlist, mcu: Mcu, avisos: list[Aviso]) -> list[Periferico]:
     for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
         if not _is_relay(comp):
             continue
-        coil = [p for p in comp.pins.values() if not (_CONTACT.match(p.name) or _CONTACT.match(p.number))]
-        contacts = {(p.name or p.number).upper(): p.net for p in comp.pins.values() if _CONTACT.match(p.name) or _CONTACT.match(p.number)}
+        coil = [p for p in (_papel(comp, "bobina_a"), _papel(comp, "bobina_b")) if p is not None]
+        contacts = {k.upper(): p.net for k in ("com", "no", "nc") if (p := _papel(comp, k)) is not None}
+        if not coil:
+            coil = [p for p in comp.pins.values() if not (_CONTACT.match(p.name) or _CONTACT.match(p.number))]
+            contacts = {(p.name or p.number).upper(): p.net for p in comp.pins.values() if _CONTACT.match(p.name) or _CONTACT.match(p.number)}
         g, ativo, driver = None, "", None
         for cp in coil:
             if cp.net and not _is_rail(cp.net):
@@ -309,7 +369,16 @@ def _natural_ref(ref: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", ref)]
 
 
-def analyse(nl: Netlist) -> Ambiente:
+def analyse(nl: Netlist, bib: _biblioteca.Biblioteca | None = None) -> Ambiente:
+    global _BIB
+    _BIB = bib
+    try:
+        return _analyse(nl)
+    finally:
+        _BIB = None
+
+
+def _analyse(nl: Netlist) -> Ambiente:
     avisos: list[Aviso] = []
     mcu = find_mcu(nl)
     perifericos: list[Periferico] = []
@@ -318,7 +387,7 @@ def analyse(nl: Netlist) -> Ambiente:
         return Ambiente(None, [], avisos)
 
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
-        if not _is_led(comp) or comp.fields.get("dnp") == "yes":
+        if not _is_led(comp) or _biblioteca.nao_montado(comp):
             continue
         a, k = _led_pins(comp)
         if not a or not k or not a.net or not k.net:
@@ -391,6 +460,9 @@ def analyse(nl: Netlist) -> Ambiente:
 
 
 def _is_connector(c: Component) -> bool:
+    t = _tipo(c)
+    if t is not None:
+        return t == "conector"
     return c.ref.upper().startswith(("J", "P", "CN", "X", "USB", "BAT", "CON")) and bool(
         re.search(r"conn|header|pinheader|terminal|jst|molex|usb|type-c|jack|bat_con", f"{c.lib_id} {c.footprint}", re.I)
     ) or bool(re.search(r"USB|TYPE-C|BAT_CON|PWR.?J", f"{c.lib_id} {c.value}", re.I))
@@ -435,7 +507,7 @@ def _supply_voltage(net: str) -> float | None:
     """'+3V3' -> 3.3, '+5V' -> 5.0, 'VBAT' -> 3.7, '12V' -> 12.0."""
     if net in _VBUS_OVERRIDE:
         return _VBUS_OVERRIDE[net]
-    if net.startswith(("unconnected-", "Net-(")):
+    if net.startswith(("unconnected-", "Net-(", "Ilha-", "Sem-pad-")):
         return None
     n = net.lstrip("/+").upper()
     m = re.match(r"(\d+)V(\d*)(?:_|$)", n) or re.match(r"(\d+)\.(\d+)V(?:_|$)", n)

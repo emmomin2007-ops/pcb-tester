@@ -473,7 +473,7 @@ function highlight(ref, on) {
 const states = new Map(); // ref -> card
 function applyCard(card) {
   states.set(card.ref, card);
-  if (card.avaria) markBroken(card.ref);
+  if (card.avaria || card.modo === "nunca") markBroken(card.ref);
   if (card.local === "placa") {
     const e = byRef.get(card.ref);
     if (e) {
@@ -523,9 +523,9 @@ function renderExternal(card) {
   const v = el.querySelector(".v");
   el.classList.toggle("avaria", !!card.avaria);
   el.title = card.avaria ? "Não funciona: " + card.avaria : "";
-  if (card.avaria) {
+  if (card.avaria || card.modo === "nunca") {
     ico.innerHTML = ICONS[card.tipo] || ICONS.sinal;
-    v.textContent = "não funciona · ver verificação";
+    v.textContent = card.avaria ? "não funciona · ver verificação" : "nunca comuta · ver verificação";
     v.className = "v err";
   } else if (card.tipo === "led") {
     ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}"></div>`;
@@ -548,6 +548,13 @@ function renderExternal(card) {
     v.className = "v" + (card.aceso ? " on" : "");
   }
   $("nperif").textContent = box.querySelectorAll(".card").length;
+}
+
+function eletricoTexto(e) {
+  const n = (x, d = 1) => Number(x).toFixed(d).replace(".", ",");
+  const um = (d) => (d.v_bobina !== undefined ? `bobina ${n(d.v_bobina, 2)} V, ${n(d.i_bobina_ma, 0)} mA` : `${n(d.i_ma)} mA`);
+  if (e.i_ma !== undefined) return `${n(e.i_ma)} mA`;
+  return `GPIO a 0: ${um(e["0"])} · a 1: ${um(e["1"])}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +597,7 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
   tip.innerHTML = `<b>${ref}</b> ${e ? e.fp.valor : ""}` +
     (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · GPIO" + st.gpio : ""}</div>` : "") +
     (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
+    (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
     extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;

@@ -1,0 +1,78 @@
+# LEDs e díodos. Vf_v é a queda de tensão a If_a (ponto da datasheet).
+
+[[peca]]
+id = "led"
+tipo = "led"
+descricao = "LED (Vf pela cor)"
+prioridade = 10
+reconhecer.ref = ["^(D|LED)\\d", "LED\\d*$"]
+reconhecer.lib = ["LED"]
+reconhecer.valor = ["LED", "^(RED|GREEN|YELLOW|BLUE|WHITE|ORANGE)", "^(LED_)?(Red|Green|Yellow|Blue|White)"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+[peca.eletrico]
+if_a = 0.02
+if_max_a = 0.025
+i_visivel_a = 0.0005
+n = 2.0
+vf_por_cor = { vermelho = 1.9, laranja = 2.0, amarelo = 2.0, verde = 2.2, azul = 3.0, branco = 3.0, infravermelho = 1.3 }
+
+[[peca]]
+id = "led-simbolo"
+tipo = "led"
+descricao = "LED (pelo símbolo, qualquer referência)"
+prioridade = 9
+reconhecer.lib = [":LED(_|$)", "^LED(_|$)"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+
+[peca.eletrico]
+if_a = 0.02
+if_max_a = 0.025
+i_visivel_a = 0.0005
+n = 2.0
+vf_por_cor = { vermelho = 1.9, laranja = 2.0, amarelo = 2.0, verde = 2.2, azul = 3.0, branco = 3.0, infravermelho = 1.3 }
+
+[[peca]]
+id = "1N4007"
+tipo = "diodo"
+descricao = "Díodo retificador 1 A / 1000 V"
+prioridade = 100
+reconhecer.valor = ["1N400[1-7]", "M[1-7]\\b"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 0.75, if_a = 0.01, if_max_a = 1.0, n = 1.9 }
+
+[[peca]]
+id = "1N4148"
+tipo = "diodo"
+descricao = "Díodo de sinal"
+prioridade = 100
+reconhecer.valor = ["1N4148", "LL4148", "1N914"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 0.72, if_a = 0.01, if_max_a = 0.3, n = 1.9 }
+
+[[peca]]
+id = "schottky"
+tipo = "diodo"
+descricao = "Díodo Schottky (1N5817-9, SS1x, SS3x, 1N582x, BAT54)"
+prioridade = 90
+reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d", "B5819", "BAT54", "SB\\d"]
+reconhecer.lib = ["Schottky"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 0.3, if_a = 0.1, if_max_a = 1.0, n = 1.5 }
+
+[[peca]]
+id = "diodo"
+tipo = "diodo"
+descricao = "Díodo genérico"
+prioridade = 5
+reconhecer.ref = ["^D\\d"]
+reconhecer.lib = ["(^|:)D(_|$)", "D_Small", "Diode"]
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 0.7, if_a = 0.01, if_max_a = 1.0, n = 1.9 }
+
+[[peca]]
+id = "tvs-esd"
+tipo = "protecao"
+descricao = "Proteção ESD/TVS (não conduz em funcionamento normal)"
+prioridade = 95
+reconhecer.valor = ["PRTR5V0", "USBLC6", "SMBJ", "SMAJ", "P6KE", "ESDS", "TPD\\d", "ESD\\d", "PESD"]
+reconhecer.lib = ["TVS", "ESD"]
