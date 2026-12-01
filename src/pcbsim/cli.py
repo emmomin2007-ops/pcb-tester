@@ -207,11 +207,17 @@ def cmd_simular(args) -> int:
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print(f"Resumo: {resumo}")
     # Periféricos que deviam mudar: os comandados por GPIO e os que o cobre deixou sem ligação.
-    mudam = [getattr(m, "transicoes", 0) for m in sim.models if m.p.gpio >= 0 or m.p.detalhes.get("avaria")]
+    mudam = [m for m in sim.models if m.p.gpio >= 0 or m.p.detalhes.get("avaria")]
     if amb.alimentacao:
         print(f"A placa não arranca: {amb.alimentacao}")
-    if args.esperar_transicoes and any(n < args.esperar_transicoes for n in mudam):
-        return 2
+    if args.esperar_transicoes:
+        poucas = [m for m in mudam if m.transicoes < args.esperar_transicoes]
+        if poucas:
+            print(f"Falhou: esperava pelo menos {args.esperar_transicoes} mudanças em cada periférico.")
+            for m in poucas:
+                porque = f" (não funciona: {m.p.detalhes['avaria']})" if m.p.detalhes.get("avaria") else ""
+                print(f"  {m.p.ref}: {m.transicoes} mudança(s){porque}")
+            return 2
     return 0
 
 

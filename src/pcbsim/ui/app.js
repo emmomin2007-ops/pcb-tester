@@ -275,9 +275,14 @@ function buildComponent(fp) {
   const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
   const g = new THREE.Group();
   const H = fp.altura;
+  // Texto no topo legível com a placa na posição normal: componentes rodados
+  // mais de 90° ficam com o texto virado 180° (como na serigrafia do KiCad).
+  const eRot = ((fp.rot % 360) + 360) % 360;
+  const flipText = fp.lado !== "B" && eRot > 90.5 && eRot <= 270.5 ? Math.PI : 0;
   const label = (txt, mat, hh, opts) => {
     const top = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.92, d * 0.92), new THREE.MeshStandardMaterial({ map: labelTexture(txt, opts), roughness: 0.5, metalness: mat === M.metal ? 0.6 : 0 }));
     top.rotation.x = -Math.PI / 2;
+    top.rotation.z = flipText;
     top.position.y = hh + 0.01;
     return top;
   };
@@ -296,6 +301,7 @@ function buildComponent(fp) {
       const lab = new THREE.Mesh(new THREE.PlaneGeometry(w - 2, sd - 1.5),
         new THREE.MeshStandardMaterial({ map: labelTexture(fp.valor.replace(/_/g, "-").replace(/-N\d+$/, ""), { bg: "#c9ccd1", fg: "#3a3d42", size: 52 }), roughness: 0.3, metalness: 0.6 }));
       lab.rotation.x = -Math.PI / 2;
+      lab.rotation.z = flipText;
       lab.position.set(0, H + 0.01, sz);
       g.add(lab);
       // antena impressa (zigue-zague dourado)
