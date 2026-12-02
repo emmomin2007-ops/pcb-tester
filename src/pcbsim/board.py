@@ -206,6 +206,30 @@ def _trace_to_gpio(nl: Netlist, mcu: Mcu, net: str, exclude: str):
     return None, None, None
 
 
+def divisor(nl: Netlist, mcu: Mcu, net: str, exclude: str) -> tuple[float, str]:
+    """Fração da tensão de `net` que chega ao GPIO: 1 se for a mesma net; R_baixo/(R_cima+R_baixo)
+    num divisor (resistência em série até ao GPIO e resistências do GPIO à massa). Devolve
+    (fração, texto)."""
+    g, gnet, res = _trace_to_gpio(nl, mcu, net, exclude)
+    if g is None or res is None:
+        return 1.0, ""
+    r_cima = _biblioteca.valor_si(res.value) or 0.0
+    g_baixo = 0.0
+    nomes = []
+    for comp, pin in nl.members(gnet):
+        if comp.ref in (res.ref, mcu.ref) or not _is_resistor(comp):
+            continue
+        outro = next((p for p in comp.pins.values() if p.number != pin.number), None)
+        r = _biblioteca.valor_si(comp.value) or 0.0
+        if outro is not None and GROUND_NETS.match((outro.net or "").lstrip("/")) and r > 0:
+            g_baixo += 1 / r
+            nomes.append(f"{comp.ref} ({comp.value})")
+    if r_cima <= 0 or g_baixo == 0:
+        return 1.0, ""
+    r_baixo = 1 / g_baixo
+    return r_baixo / (r_cima + r_baixo), f"{res.ref} ({res.value}) / {', '.join(nomes)}"
+
+
 def _is_opto(c: Component) -> bool:
     t = _tipo(c)
     if t is not None:

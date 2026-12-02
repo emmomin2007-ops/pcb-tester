@@ -119,3 +119,18 @@ def test_conector_usb_c_com_mpn_usb4105_nao_e_schottky():
     assert biblioteca.default().tipo(j) != "diodo"
     d = Component("D2", "SB560", "Device:D_Schottky")
     assert biblioteca.default().tipo(d) == "diodo"
+
+
+def test_divisor_ate_ao_gpio():
+    u = Component("U1", "ESP32-S3-WROOM-1", "RF_Module:ESP32-S3-WROOM-1")
+    u.pins["12"] = Pin("12", "IO8", "SENSE")
+    rt = Component("R18", "33k", "Device:R")
+    rt.pins.update({"1": Pin("1", "", "SDC"), "2": Pin("2", "", "SENSE")})
+    rb = Component("R19", "10k", "Device:R")
+    rb.pins.update({"1": Pin("1", "", "SENSE"), "2": Pin("2", "", "/GND")})
+    j = Component("J1", "Conn", "Connector:Conn_01x02")
+    j.pins["1"] = Pin("1", "", "SDC")
+    nl = Netlist(components={c.ref: c for c in (u, rt, rb, j)})
+    mcu = board.find_mcu(nl)
+    frac, texto = board.divisor(nl, mcu, "SDC", "J1")
+    assert abs(frac - 10 / 43) < 1e-9 and "R18" in texto and "R19" in texto

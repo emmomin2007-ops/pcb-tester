@@ -38,6 +38,13 @@ QEMU_PCBSIM_HOME = QEMU_HOME.parent / "qemu-pcbsim"  # QEMU com o patch das entr
 # Pinos com ADC no ESP32 clássico (ADC1 e ADC2)
 ADC1_GPIO = (36, 37, 38, 39, 32, 33, 34, 35)
 ADC2_GPIO = (4, 0, 2, 15, 13, 12, 14, 27, 25, 26)
+# No ESP32-S3: ADC1 no GPIO1-10 e ADC2 no GPIO11-20
+ADC_GPIO = {"esp32": (ADC1_GPIO, ADC2_GPIO), "esp32s3": (tuple(range(1, 11)), tuple(range(11, 21)))}
+
+
+def adc_gpio(familia: str = "esp32") -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """(GPIO do ADC1, GPIO do ADC2) da família."""
+    return ADC_GPIO.get(familia, ADC_GPIO["esp32"])
 
 # Registos GPIO do ESP32 (offset dentro do bloco esp32.gpio, base 0x3FF44000)
 GPIO_OUT, GPIO_OUT_W1TS, GPIO_OUT_W1TC = 0x04, 0x08, 0x0C
@@ -169,6 +176,34 @@ def check_qemu(exe: str) -> str:
             hint = "\nNo macOS instala as dependências com: brew install libgcrypt glib pixman sdl2 libslirp"
         raise QemuError(f"o QEMU não arranca: {(r.stderr or r.stdout).strip()}{hint}")
     return r.stdout.splitlines()[0] if r.stdout else "?"
+
+
+# ---------------------------------------------------------------------------
+# eFuse do ESP32-S3 com a calibração do ADC
+
+
+def efuse_s3(caminho: str | os.PathLike) -> Path:
+    """Escreve o ficheiro de eFuse do ESP32-S3 para o QEMU (84 palavras, a partir do
+    RD_WR_DIS) com a calibração "V1" do ADC: sem ela, o analogReadMilliVolts do
+    ESP-IDF 5 recusa-se a calibrar e dá 0. Os valores dão o código de 850 mV que o
+    modelo do ADC usa (ver hw/gpio/esp32_gpio.c no patch)."""
+    palavras = [0] * 84
+
+    def pôr(bloco: int, bit: int, n: int, valor: int) -> None:
+        base = {0: 0, 1: 6}.get(bloco, 12 + (bloco - 2) * 8)
+        for i in range(n):
+            if valor >> i & 1:
+                b = bit + i
+                palavras[base + b // 32] |= 1 << (b % 32)
+
+    pôr(2, 128, 2, 1)  # BLK_VERSION_MAJOR = 1: "ADC calib V1"
+    # ADC1_CAL_VOL_ATTEN0..3 e ADC2_CAL_VOL_ATTEN0..3 (diferenças da esp_efuse_rtc_calib.c)
+    for bit, n, v in ((201, 8, 79), (209, 8, 96), (217, 8, 66), (225, 8, 223), (233, 8, 40), (241, 7, 10), (248, 7, 20)):
+        pôr(2, bit, n, v)
+    pôr(1, 186, 6, 15)  # ADC2_CAL_VOL_ATTEN3 está no BLOCK1
+    p = Path(caminho)
+    p.write_bytes(b"".join(w.to_bytes(4, "little") for w in palavras))
+    return p
 
 
 # ---------------------------------------------------------------------------
@@ -359,12 +394,19 @@ class QemuRunner:
             "-serial", f"unix:{self.serial_socket},server=on,wait=on",
             "-nic", "none",
             "-drive", f"file={self.flash_image},if=mtd,format=raw",
+            *self._efuse_args(),
             "-global", f"driver={MAQUINAS[self.familia][2]},property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
             # Começa parado: liga-se o QMP, põem-se os níveis das entradas e só então arranca.
             "-S",
             "-qmp", f"unix:{self.qmp_socket},server=on,wait=off",
         ]
+
+    def _efuse_args(self) -> list[str]:
+        if self.familia != "esp32s3":
+            return []
+        f = efuse_s3(os.path.join(self._tmp, "efuse.bin"))
+        return ["-drive", f"file={f},if=none,format=raw,id=efuse", "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse"]
 
     def start(self) -> None:
         self.proc = subprocess.Popen(
@@ -384,8 +426,10 @@ class QemuRunner:
             self.entradas = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-in")
             if self.entradas and self.familia == "esp32s3":
                 self.entradas = self._s3_le_entradas()
-            # O ADC (bloco SENS) e o I2C do pcbsim só existem, por agora, no ESP32 clássico.
-            self.adc = self.familia == "esp32" and bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-adc")
+            # O ADC (bloco SENS): no S3 só com o QEMU que já tem a região "sens-s3".
+            self.adc = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-adc")
+            if self.adc and self.familia == "esp32s3":
+                self.adc = self._qmp.has_property(self._gpio_path, "esp32.gpio.sens-s3[0]")
             if self.entradas and self.niveis_iniciais:
                 self.set_inputs(self.niveis_iniciais)
             if self.adc and self.adc_inicial:
@@ -458,7 +502,7 @@ class QemuRunner:
         """Tensão (V) em cada pino com ADC; o firmware lê-a com analogRead."""
         if not self.adc or self._qmp is None:
             return False
-        txt = ",".join(f"{g}={max(0, round(v * 1000))}" for g, v in sorted(tensoes.items()) if 0 <= g < 40)
+        txt = ",".join(f"{g}={max(0, round(v * 1000))}" for g, v in sorted(tensoes.items()) if 0 <= g < 40)  # ESP_GPIO_MAX_PINS
         self._qmp.cmd("qom-set", path=self._gpio_path, property="pcbsim-adc", value=txt)
         return True
 

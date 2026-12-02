@@ -505,14 +505,24 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
     elif tipo == "entrada":
         det["nivel"] = int(par.get("nivel", 0))
     elif tipo == "analogico":
+        comp_pin = _pino(nl, conector) if "." in conector else (None, None)
+        if amb.mcu is not None and comp_pin[1] is not None and comp_pin[1].net:
+            frac, quem = board.divisor(nl, amb.mcu, comp_pin[1].net, comp_pin[0].ref)
+            if frac < 0.999:
+                det["divisor"] = round(frac, 5)
+                det["divisor_texto"] = quem
+                det.setdefault("tensao_max_v", round(3.3 / frac, 1))
         det["tensao_max_v"] = float(par.get("tensao_max_v", det.get("tensao_max_v", 3.3)))
         det["tensao_v"] = min(float(par.get("tensao_v", det.get("tensao_v", 0.0))), det["tensao_max_v"])
-        from .qemu import ADC1_GPIO, ADC2_GPIO
+        from .qemu import adc_gpio
 
-        if gpio >= 0 and gpio not in ADC1_GPIO + ADC2_GPIO:
-            amb.avisos.append(Aviso("erro", f"{eid}: o GPIO{gpio} não tem ADC no ESP32; o analogRead não vai ler esta tensão.", [conector.split(".")[0]], "config"))
-        elif gpio in ADC2_GPIO:
-            amb.avisos.append(Aviso("info", f"{eid}: o GPIO{gpio} é do ADC2, que não funciona com o Wi-Fi ligado. Se o firmware usar Wi-Fi, passa para um pino do ADC1 (GPIO32-39).", [conector.split(".")[0]], "config"))
+        familia = amb.mcu.familia if amb.mcu else "esp32"
+        adc1, adc2 = adc_gpio(familia)
+        nome_fam, pinos_adc1 = ("ESP32-S3", "GPIO1-10") if familia == "esp32s3" else ("ESP32", "GPIO32-39")
+        if gpio >= 0 and gpio not in adc1 + adc2:
+            amb.avisos.append(Aviso("erro", f"{eid}: o GPIO{gpio} não tem ADC no {nome_fam}; o analogRead não vai ler esta tensão.", [conector.split(".")[0]], "config"))
+        elif gpio in adc2:
+            amb.avisos.append(Aviso("info", f"{eid}: o GPIO{gpio} é do ADC2, que não funciona com o Wi-Fi ligado. Se o firmware usar Wi-Fi, passa para um pino do ADC1 ({pinos_adc1}).", [conector.split(".")[0]], "config"))
     return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
 
 

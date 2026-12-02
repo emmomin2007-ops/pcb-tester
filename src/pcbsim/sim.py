@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from .board import Ambiente, Periferico
-from .qemu import ADC1_GPIO, ADC2_GPIO, GpioState, QemuRunner
+from .qemu import GpioState, QemuRunner, adc_gpio
 
 TEXTOS = {
     "led": ("aceso", "apagado"),
@@ -357,7 +357,13 @@ class Simulacao:
         return {m.p.gpio: m.nivel() for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and not m.analogico}
 
     def _tensoes(self) -> dict[int, float]:
-        return {m.p.gpio: m.tensao for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and m.analogico}
+        """Tensão no pino do MCU: a do conector vezes o divisor da placa, se houver
+        (com o pino limitado a 3,6 V, como pelos díodos de proteção)."""
+        out = {}
+        for m in self.models:
+            if isinstance(m, InputModel) and m.p.gpio >= 0 and m.analogico:
+                out[m.p.gpio] = min(m.tensao * float(m.p.detalhes.get("divisor", 1.0)), 3.6)
+        return out
 
     def _i2c(self) -> dict[str, dict]:
         """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
@@ -446,7 +452,7 @@ class Simulacao:
                 m.firmware = bool(getattr(self.runner, "i2c", False)) and m.ativo
             if isinstance(m, InputModel):
                 if m.analogico:
-                    m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in ADC1_GPIO + ADC2_GPIO
+                    m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in sum(adc_gpio(getattr(self.runner, "familia", "esp32")), ())
                 else:
                     m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
 

@@ -230,3 +230,24 @@ def test_esp32s3_le_o_nivel_no_gpio_in(tmp_path):
         assert palavras[1] == "0x00000080" and palavras[2] == "0x00008000"  # GPIO7 e GPIO47 (bit 15 do IN1)
     finally:
         r.stop()
+
+
+def test_efuse_do_s3_tem_a_calibracao_do_adc(tmp_path):
+    """Os códigos a 850 mV que o ESP-IDF calcula a partir do eFuse (esp_efuse_rtc_calib.c)."""
+    dados = qemu.efuse_s3(tmp_path / "efuse.bin").read_bytes()
+    assert len(dados) == 84 * 4
+    palavras = [int.from_bytes(dados[i:i + 4], "little") for i in range(0, len(dados), 4)]
+
+    def campo(bloco, bit, n):
+        base = {0: 0, 1: 6}.get(bloco, 12 + (bloco - 2) * 8)
+        return sum(((palavras[base + (bit + i) // 32] >> ((bit + i) % 32)) & 1) << i for i in range(n))
+
+    assert campo(2, 128, 2) == 1
+    d = [campo(2, 201, 8), campo(2, 209, 8), campo(2, 217, 8), campo(2, 225, 8)]
+    a1 = [0] * 4
+    a1[3] = d[3] + 900
+    a1[2] = d[2] + a1[3] + 800
+    a1[1] = d[1] + a1[2] + 700
+    a1[0] = d[0] + a1[1] + 800
+    assert a1 == [3664, 2785, 1989, 1123]
+    assert a1[3] - campo(1, 186, 6) + 15 == 1123 and a1[0] - campo(2, 233, 8) + 40 == 3664
