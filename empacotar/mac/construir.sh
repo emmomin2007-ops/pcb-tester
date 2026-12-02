@@ -1,0 +1,101 @@
+#!/bin/sh
+# Constrói o PCBSim.app e o PCBSim.dmg (macOS, Apple Silicon), para uso interno.
+#
+#   empacotar/mac/construir.sh [pasta de saída]        (por omissão, dist/)
+#
+# Dentro do .app: Python 3.14 (python-build-standalone, via uv), o pcbsim com o
+# pywebview e o PlatformIO, o QEMU da Espressif com o patch do pcbsim (com as
+# bibliotecas do Homebrew lá dentro) e o arduino-cli.
+# Fora do .app (descarregados na primeira compilação, como hoje): a toolchain do
+# PlatformIO (~/.platformio), o core esp32 do arduino-cli (~/Library/Arduino15),
+# os modelos 3D (~/.pcbsim/modelos3d) e o KiCad (opcional, para o kicad-cli).
+#
+# Precisa de: uv, o QEMU com o patch já compilado (`pcbsim instalar-qemu --compilar`,
+# ou PCBSIM_QEMU=<qemu-system-xtensa>), arduino-cli e as Xcode Command Line Tools.
+# Assinatura só ad hoc (sem conta de programador da Apple).
+set -eu
+
+AQUI="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$AQUI/../.." && pwd)"
+SAIDA="$(mkdir -p "${1:-$REPO/dist}" && cd "${1:-$REPO/dist}" && pwd)"
+PY_VERSAO="${PY_VERSAO:-3.14}"
+QEMU="${PCBSIM_QEMU:-$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa}"
+QEMU_DIR="$(cd "$(dirname "$QEMU")/.." && pwd)"
+ARDUINO_CLI="${PCBSIM_ARDUINO_CLI:-$(command -v arduino-cli || true)}"
+VERSAO="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/pyproject.toml")"
+OBRA="$SAIDA/.obra"
+APP="$SAIDA/PCBSim.app"
+
+[ -x "$QEMU" ] || { echo "Falta o QEMU com o patch: corre 'pcbsim instalar-qemu --compilar'"; exit 1; }
+[ -n "$ARDUINO_CLI" ] || { echo "Falta o arduino-cli: brew install arduino-cli"; exit 1; }
+command -v uv >/dev/null || { echo "Falta o uv: brew install uv"; exit 1; }
+
+echo "== Python $PY_VERSAO"
+mkdir -p "$OBRA"
+UV_PYTHON_INSTALL_DIR="$OBRA/uv" uv python install --no-bin "$PY_VERSAO" >/dev/null
+PY_ORIG="$(UV_PYTHON_INSTALL_DIR="$OBRA/uv" uv python find --managed-python "$PY_VERSAO")"
+PY_ORIG="$(cd "$(dirname "$PY_ORIG")/.." && pwd -P)"
+
+rm -rf "$APP"
+C="$APP/Contents"
+R="$C/Resources"
+mkdir -p "$C/MacOS" "$R/ferramentas/bin"
+ditto "$PY_ORIG" "$R/python"
+PY="$R/python/bin/python3"
+rm -f "$R"/python/lib/python3*/EXTERNALLY-MANAGED
+# o tkinter não se usa
+rm -rf "$R"/python/lib/tcl* "$R"/python/lib/tk* "$R"/python/lib/itcl* "$R"/python/lib/thread* "$R"/python/lib/libtcl* \
+       "$R"/python/lib/python3*/tkinter "$R"/python/lib/python3*/idlelib "$R"/python/lib/python3*/test \
+       "$R"/python/lib/python3*/lib-dynload/_tkinter*
+
+echo "== pcbsim e dependências"
+"$PY" -m pip install -q --no-warn-script-location --upgrade pip
+"$PY" -m pip install -q --no-warn-script-location "$REPO[firmware]"
+"$PY" -m compileall -q -j 0 "$R/python/lib" >/dev/null || true
+
+echo "== executável"
+LIBPY="$(ls "$R"/python/lib/libpython3*.dylib | head -1)"
+install_name_tool -id "@rpath/$(basename "$LIBPY")" "$LIBPY"
+codesign --force -s - "$LIBPY"
+clang -O2 -o "$C/MacOS/PCBSim" "$AQUI/lancador.c" \
+  -I"$(echo "$R"/python/include/python3*)" -L"$R/python/lib" -l"$(basename "$LIBPY" .dylib | sed 's/^lib//')" \
+  -Wl,-rpath,@executable_path/../Resources/python/lib -mmacosx-version-min=12.0
+
+echo "== QEMU com o patch"
+mkdir -p "$R/ferramentas/qemu/bin" "$R/ferramentas/qemu/share"
+cp "$QEMU" "$R/ferramentas/qemu/bin/"
+ditto "$QEMU_DIR/share/qemu" "$R/ferramentas/qemu/share/qemu"
+"$PY" "$AQUI/relocar_dylibs.py" "$R/ferramentas/qemu/bin/qemu-system-xtensa" "$R/ferramentas/qemu/lib"
+
+echo "== arduino-cli e pio"
+cp "$(cd "$(dirname "$ARDUINO_CLI")" && pwd -P)/$(basename "$ARDUINO_CLI")" "$R/ferramentas/bin/arduino-cli" 2>/dev/null || cp -L "$ARDUINO_CLI" "$R/ferramentas/bin/arduino-cli"
+cat > "$R/ferramentas/bin/pio" <<'PIO'
+#!/bin/sh
+# PlatformIO com o Python do PCBSim.app
+exec "$(cd "$(dirname "$0")/../.." && pwd)/python/bin/python3" -m platformio "$@"
+PIO
+chmod 755 "$R/ferramentas/bin/pio"
+ln -s pio "$R/ferramentas/bin/platformio"
+
+echo "== ícone e Info.plist"
+"$PY" "$AQUI/icone.py" "$R/PCBSim.icns"
+sed "s/@VERSAO@/$VERSAO/g" "$AQUI/Info.plist" > "$C/Info.plist"
+printf 'APPL????' > "$C/PkgInfo"
+
+echo "== assinatura ad hoc"
+codesign --force --deep -s - "$APP"
+codesign --verify --deep "$APP"
+# o Finder fica a saber que o .app abre os .pcb_sim
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
+
+echo "== dmg"
+DMG="$SAIDA/PCBSim-$VERSAO.dmg"
+rm -rf "$OBRA/dmg" "$DMG"
+mkdir -p "$OBRA/dmg"
+ditto "$APP" "$OBRA/dmg/PCBSim.app"
+ln -s /Applications "$OBRA/dmg/Aplicações"
+hdiutil create -quiet -volname "PCBSim $VERSAO" -srcfolder "$OBRA/dmg" -fs APFS -format ULFO "$DMG"
+rm -rf "$OBRA/dmg"
+
+du -sh "$APP" "$DMG"
+echo "Pronto: $APP e $DMG"
