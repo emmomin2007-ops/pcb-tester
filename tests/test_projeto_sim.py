@@ -85,6 +85,13 @@ def test_editar_retirar_e_acrescentar(reles):
     _, amb3, _ = _amb(f)
     assert list(_ext(amb3)) == list(ext)
     assert _ext(amb3)["USB1"].detalhes["tensao_v"] == 12.0
+    # Guardar outra vez na janela não apaga o retirado (nem o faz voltar como novo).
+    cfg3, amb3b, (nl3, sch3, pcb3, usar3, usada3) = _amb(f)
+    ed3 = Editor(cfg3, nl3, sch3, pcb3, usar3, usada3, amb3b)
+    lista3 = ed3.estado()["externos"]
+    assert any(e["id"] == "J4" and e["ligado"] is False for e in lista3)
+    amb4 = ed3.aplicar(lista3)
+    assert "J4" not in _ext(amb4) and 'id = "J4"' in f.read_text(encoding="utf-8")
     # A fonte a 12 V em vez de 5 V muda o modelo elétrico (os 5 V passam a 12 V).
     assert amb3.rails.get("VCC") == 12.0 or 12.0 in amb3.rails.values()
 

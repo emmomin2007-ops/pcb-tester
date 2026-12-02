@@ -206,12 +206,22 @@ class Editor:
         return {
             "ficheiro": str(self.cfg.caminho) if self.cfg.caminho else "",
             "existe": bool(self.cfg.caminho and self.cfg.caminho.exists()),
-            "externos": projeto_sim.externos_atuais(self.amb, completo=True),
+            "externos": self._externos(),
             "conectores": projeto_sim.conectores(self.usada, self.amb.mcu),
             "tipos": projeto_sim.TIPOS,
             "cores": projeto_sim.CORES_LED,
             "gpios": sorted(set(self.amb.mcu.gpio_por_pino.values())) if self.amb.mcu else [],
         }
+
+    def _externos(self) -> list[dict]:
+        """Os da simulação e, no sítio onde estavam no ficheiro, os retirados (ligado = false):
+        sem eles, guardar na janela apagava-os e voltavam a entrar como novos."""
+        from . import projeto_sim
+
+        atuais = projeto_sim.externos_atuais(self.amb, completo=True)
+        retirados = [dict(e) for e in (self.cfg.externos or []) if e.get("ligado") is False]
+        ids = {e["id"] for e in atuais}
+        return atuais + [e for e in retirados if e.get("id") not in ids]
 
     def aplicar(self, externos: list[dict], caminho: str | None = None, guardar: bool = True):
         """Valida, refaz o ambiente e guarda o ficheiro. Devolve o novo ambiente."""
