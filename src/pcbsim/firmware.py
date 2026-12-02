@@ -1,4 +1,5 @@
-"""Compilação do firmware do MCU com o PlatformIO e preparação da imagem de flash."""
+"""Compilação do firmware do MCU (PlatformIO ou sketch do Arduino com o arduino-cli) e
+preparação da imagem de flash."""
 
 from __future__ import annotations
 
@@ -127,3 +128,65 @@ def merge_flash(images: list[tuple[int, Path]], out: str | os.PathLike, size: in
     out = Path(out)
     out.write_bytes(bytes(flash))
     return out
+
+
+# --- sketches do Arduino (arduino-cli) -------------------------------------------------
+
+# Placa por omissão de cada família. No ESP32-S3 o Serial vai para a UART0 (o pcbsim
+# lê a UART0; o USB-Serial-JTAG não está simulado): USB CDC on boot desligado.
+FQBN_POR_FAMILIA = {
+    "esp32": "esp32:esp32:esp32",
+    "esp32s3": "esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=8M,PSRAM=disabled",
+}
+
+
+def e_sketch(pasta: str | os.PathLike) -> bool:
+    """Pasta de um sketch do Arduino: tem um .ino com o nome da pasta."""
+    p = Path(pasta)
+    return p.is_dir() and (p / f"{p.name}.ino").exists()
+
+
+def find_arduino_cli() -> str:
+    env = os.environ.get("PCBSIM_ARDUINO_CLI")
+    if env and Path(env).exists():
+        return env
+    for c in (shutil.which("arduino-cli"), "/opt/homebrew/bin/arduino-cli", "/usr/local/bin/arduino-cli"):
+        if c and Path(c).exists():
+            return c
+    raise FirmwareError("arduino-cli não encontrado. Instala com `brew install arduino-cli` e o core esp32 "
+                        "(`arduino-cli core install esp32:esp32`), ou define PCBSIM_ARDUINO_CLI.")
+
+
+def fqbn_para_simular(fqbn: str | None, familia: str) -> tuple[str, list[str]]:
+    """FQBN a usar (o do .pcb_sim ou o da família) e notas sobre o que se mudou."""
+    notas = []
+    fqbn = fqbn or FQBN_POR_FAMILIA.get(familia, FQBN_POR_FAMILIA["esp32"])
+    if familia == "esp32s3" and "CDCOnBoot=cdc" in fqbn:
+        fqbn = fqbn.replace("CDCOnBoot=cdc", "CDCOnBoot=default")
+        notas.append("USB CDC on boot desligado para a simulação: o Serial sai pela UART0, que é a que o pcbsim lê.")
+    return fqbn, notas
+
+
+def build_arduino(sketch: str | os.PathLike, fqbn: str, out_dir: str | os.PathLike, log=print) -> Path:
+    """Compila o sketch com o arduino-cli para `out_dir` (nada se escreve na pasta do sketch) e
+    devolve a imagem de flash completa (.merged.bin)."""
+    sketch, out = Path(sketch).resolve(), Path(out_dir).resolve()
+    cli = find_arduino_cli()
+    log(f"A compilar {sketch.name} ({fqbn}) com o arduino-cli...")
+    r = subprocess.run([cli, "compile", "-b", fqbn, "--build-path", str(out), str(sketch)], capture_output=True, text=True)
+    if r.returncode != 0:
+        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
+        raise FirmwareError(f"a compilação falhou:\n{tail}")
+    merged = out / f"{sketch.name}.ino.merged.bin"
+    if merged.exists():
+        return merged
+    # Cores antigos sem .merged.bin: junta-se aqui (bootloader no 0x0 no S3, 0x1000 no ESP32).
+    boot = out / f"{sketch.name}.ino.bootloader.bin"
+    off_boot = 0x0 if "esp32s3" in fqbn else 0x1000
+    imgs = [(off_boot, boot), (0x8000, out / f"{sketch.name}.ino.partitions.bin"), (0x10000, out / f"{sketch.name}.ino.bin")]
+    if (out / "boot_app0.bin").exists():
+        imgs.append((0xE000, out / "boot_app0.bin"))
+    for _, p in imgs:
+        if not p.exists():
+            raise FirmwareError(f"falta o ficheiro {p} depois da compilação")
+    return merge_flash(imgs, out / "flash.bin")

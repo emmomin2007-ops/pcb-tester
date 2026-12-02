@@ -33,6 +33,9 @@ ligacoes = "cobre"                         # "cobre" (como vai ser fabricada) ou
 pasta = "firmware"                         # pasta com o platformio.ini
 env = "esp32dev"                           # opcional: ambiente do PlatformIO
 flash = ""                                 # opcional: imagem de flash já pronta
+# Também pode ser a pasta de um sketch do Arduino (X/X.ino): o pcbsim compila-o com o
+# arduino-cli para .pcbsim/arduino, e o "env" passa a ser o FQBN (por omissão, o da
+# família do MCU; no ESP32-S3 com o USB CDC on boot desligado, para o Serial ir para a UART0).
 
 [[externo]]
 id = "USB1"

@@ -102,8 +102,10 @@ def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path |
     fw = next((d for d in [path / "firmware", path] if (d / "platformio.ini").exists()), None)
     if fw is None:
         fw = next((p.parent for p in path.rglob("platformio.ini")), None)
+    if fw is None:  # sketch do Arduino (pasta X com X.ino)
+        fw = next((p.parent for p in sorted(path.rglob("*.ino")) if p.stem == p.parent.name and ".pcbsim" not in p.parts), None)
     if fw is None and exigir_firmware:
-        raise SystemExit(f"Não encontrei o firmware (platformio.ini) em {path}")
+        raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {path}")
     return sch[0], fw
 
 
@@ -237,7 +239,14 @@ def cmd_importar(args) -> int:
     return 0
 
 
-def _build_flash(fw_dir: Path, env: str | None, out_dir: Path) -> Path:
+def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "esp32") -> Path:
+    if firmware.e_sketch(fw_dir) and not (fw_dir / "platformio.ini").exists():
+        fqbn, notas = firmware.fqbn_para_simular(env, familia)
+        for n in notas:
+            print(f"Nota: {n}")
+        flash = firmware.build_arduino(fw_dir, fqbn, out_dir / "arduino")
+        print(f"Imagem de flash: {flash}")
+        return flash
     b = firmware.build(fw_dir, env)
     out_dir.mkdir(parents=True, exist_ok=True)
     flash = firmware.merge_flash(b.images, out_dir / "flash.bin")
@@ -406,9 +415,9 @@ def cmd_simular(args) -> int:
     if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
         args.flash = str(cfg.flash_path)
     args.env = args.env or cfg.env or None
-    if not args.flash and (fw is None or not (fw / "platformio.ini").exists()):
-        raise SystemExit(f"Não encontrei o firmware (platformio.ini) em {fw or proj}")
-    flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work)
+    if not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))):
+        raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or proj}")
+    flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name)
 
     ultimo_texto: dict[str, str] = {}
