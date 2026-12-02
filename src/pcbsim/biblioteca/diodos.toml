@@ -37,6 +37,7 @@ tipo = "diodo"
 descricao = "Díodo retificador 1 A / 1000 V"
 prioridade = 100
 reconhecer.valor = ["1N400[1-7]", "M[1-7]\\b"]
+reconhecer.ref = ["^(D|CR|VD)\\d"]  # o valor "M3" também é o de um furo de fixação
 pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
 eletrico = { vf_v = 0.75, if_a = 0.01, if_max_a = 1.0, n = 1.9 }
 

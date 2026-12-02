@@ -142,3 +142,11 @@ def test_entrada_na_simulacao(reles):
     assert eventos[-1].dados["texto"].startswith("ligado")
     sim.reconfigurar(amb)
     assert eventos[-1].tipo == "config" and not any(m.p.ref == "S1" for m in sim.models)
+
+
+def test_criar_sem_firmware(reles, capsys):
+    shutil.rmtree(reles / "firmware")
+    assert main(["criar", str(reles), "--sem-kicad-cli"]) == 0
+    texto = (reles / "reles.pcb_sim").read_text(encoding="utf-8")
+    assert "não encontrei o firmware" in capsys.readouterr().out
+    assert 'esquematico = "reles-4-canais.kicad_sch"' in texto

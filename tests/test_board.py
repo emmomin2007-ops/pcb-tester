@@ -78,3 +78,27 @@ def test_tensao_pelo_nome():
     assert board._supply_voltage("12V") == 12.0
     assert board._supply_voltage("VBAT") == 3.7
     assert board._supply_voltage("/LED_EXT") is None
+
+
+def test_linhas_de_dados_usb_nao_sao_alimentacao():
+    assert board._supply_voltage("/USB_DP") is None
+    assert board._supply_voltage("/USB_DN") is None
+    assert board._supply_voltage("USB_D+") is None
+    assert board._supply_voltage("/VBUS") == 5.0
+
+
+def test_esp32_de_outra_familia_e_dito_pelo_nome():
+    u = Component("U2", "ESP32-S3-WROOM-1-N8", "RF_Module:ESP32-S3-WROOM-1")
+    amb = board.analyse(Netlist(components={"U2": u}))
+    assert amb.mcu is None
+    assert any("U2 é um ESP32-S3" in a.mensagem for a in amb.avisos)
+
+
+def test_furo_de_fixacao_m3_nao_e_diodo():
+    from pcbsim import biblioteca
+
+    furo = Component("H1", "M3", "Mechanical:MountingHole", "MountingHole:MountingHole_3.2mm_M3")
+    diodo = Component("D1", "M7", "Device:D", "Diode_SMD:D_SMA")
+    bib = biblioteca.default()
+    assert bib.tipo(furo) == "mecanico"
+    assert bib.identificar(diodo).peca.id == "1N4007"

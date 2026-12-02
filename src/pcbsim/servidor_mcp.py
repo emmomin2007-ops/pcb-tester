@@ -149,7 +149,7 @@ def t_criar_pcb_sim(a: dict) -> str:
     if pasta.is_file():
         pasta = pasta.parent
     try:
-        sch, fw = find_project(pasta)
+        sch, fw = find_project(pasta, exigir_firmware=False)
     except SystemExit as e:
         raise ErroFerramenta(str(e.code))
     pcb = find_pcb(sch)

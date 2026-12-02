@@ -107,6 +107,15 @@ def find_mcu(nl: Netlist) -> Mcu | None:
     return None
 
 
+def _outro_mcu(nl: Netlist) -> tuple[str, str] | None:
+    """Um ESP32 de outra família (S2, S3, C3...), que o pcbsim ainda não simula."""
+    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
+        m = re.search(r"ESP32-?(S2|S3|C2|C3|C5|C6|H2|P4)", f"{comp.lib_id} {comp.value}".upper())
+        if m:
+            return comp.ref, f"ESP32-{m.group(1)}"
+    return None
+
+
 # Biblioteca usada na análise em curso (a do projeto, se houver).
 _BIB: _biblioteca.Biblioteca | None = None
 
@@ -452,7 +461,19 @@ def _analyse(nl: Netlist) -> Ambiente:
     mcu = find_mcu(nl)
     perifericos: list[Periferico] = []
     if mcu is None:
-        avisos.append(Aviso("erro", "Não encontrei nenhum ESP32 no esquemático."))
+        outro = _outro_mcu(nl)
+        if outro:
+            ref, modelo = outro
+            avisos.append(
+                Aviso(
+                    "erro",
+                    f"{ref} é um {modelo}: o pcbsim só corre firmware do ESP32 clássico. "
+                    "O cobre e o circuito são verificados, mas o firmware não corre.",
+                    [ref],
+                )
+            )
+        else:
+            avisos.append(Aviso("erro", "Não encontrei nenhum ESP32 no esquemático."))
         return Ambiente(None, [], avisos)
 
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
@@ -583,6 +604,8 @@ def _supply_voltage(net: str) -> float | None:
     m = re.match(r"(\d+)V(\d*)(?:_|$)", n) or re.match(r"(\d+)\.(\d+)V(?:_|$)", n)
     if m:
         return float(f"{m.group(1)}.{m.group(2) or 0}")
+    if re.search(r"USB_?D[PNM+-]?$|USB_?D[PN]_|USB_?DATA|^D[PNM]$|^D[+-]$", n):
+        return None  # linhas de dados do USB, não alimentação
     if "BAT" in n:
         return 3.7
     if n in ("VBUS", "USB", "5V") or "VBUS" in n or "USB" in n:

@@ -75,8 +75,12 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
 
-def find_project(path: Path) -> tuple[Path, Path]:
-    """Numa pasta de projeto, encontra o esquemático e a pasta do firmware."""
+def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path | None]:
+    """Numa pasta de projeto, encontra o esquemático e a pasta do firmware.
+
+    Sem `exigir_firmware`, uma placa sem firmware dá `None` (serve para verificar
+    o cobre e o circuito; só o `simular` precisa do firmware).
+    """
     sch = sorted(path.glob("*.kicad_sch"))
     if not sch:
         raise SystemExit(f"Não encontrei nenhum .kicad_sch em {path}")
@@ -88,7 +92,7 @@ def find_project(path: Path) -> tuple[Path, Path]:
     fw = next((d for d in [path / "firmware", path] if (d / "platformio.ini").exists()), None)
     if fw is None:
         fw = next((p.parent for p in path.rglob("platformio.ini")), None)
-    if fw is None:
+    if fw is None and exigir_firmware:
         raise SystemExit(f"Não encontrei o firmware (platformio.ini) em {path}")
     return sch[0], fw
 
@@ -306,7 +310,7 @@ def carregar_projeto(alvo: str | Path, so_esquema: bool = False):
             raise SystemExit(f"{f.name}: a PCB {cfg.pcb!r} não existe")
         fw = cfg.firmware_path
         return cfg, sch, pcb, fw, cfg.ligacoes == "cobre" and pcb is not None and not so_esquema
-    sch, fw = find_project(alvo)
+    sch, fw = find_project(alvo, exigir_firmware=False)
     pcb = find_pcb(sch)
     cfg = projeto_sim.novo(alvo, sch, pcb, fw)
     return cfg, sch, pcb, fw, pcb is not None and not so_esquema
@@ -317,7 +321,9 @@ def cmd_criar(args) -> int:
     from . import projeto_sim
 
     pasta = Path(args.projeto).resolve()
-    sch, fw = find_project(pasta)
+    sch, fw = find_project(pasta, exigir_firmware=False)
+    if fw is None:
+        print(f"Aviso: não encontrei o firmware (platformio.ini) em {pasta}; o .pcb_sim fica sem firmware.")
     pcb = find_pcb(sch)
     if args.saida:
         out = Path(args.saida).resolve().with_suffix(projeto_sim.EXTENSAO)
