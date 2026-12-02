@@ -1,0 +1,358 @@
+"""Servidor MCP do pcbsim: as ferramentas com que a IA prepara a simulação.
+
+A IA (na app do Claude do utilizador) usa estas ferramentas para ver a placa e
+escrever o `.pcb_sim`; a simulação em si nunca chama a IA. O protocolo é o MCP por
+stdio (JSON-RPC 2.0, uma mensagem por linha), sem dependências externas.
+
+    pcbsim mcp                 corre o servidor (é a app do Claude que o arranca)
+    pcbsim mcp --instalar      acrescenta-o à configuração do Claude Desktop
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tomllib
+import traceback
+from pathlib import Path
+
+from . import __version__, kicad, projeto_sim
+
+VERSOES = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+INSTRUCOES = """\
+pcbsim simula uma PCB desenhada no KiCad com o firmware real do ESP32 (QEMU). O teu
+papel é só preparar o projeto de simulação (.pcb_sim); quem simula é o utilizador,
+na janela do pcbsim, sem IA.
+
+Passos habituais:
+1. `inspecionar_placa` na pasta do projeto: MCU, GPIOs, conectores, periféricos que
+   o pcbsim encontrou sozinho e peças que a biblioteca não reconhece.
+2. `formato` (uma vez) para ver o formato do .pcb_sim e das fichas de peças.
+3. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
+   foi encontrado e depois ajustar). Escreve só fichas [[peca]] para as peças que o
+   pcbsim diz não reconhecer, e [[externo]] para o que está ligado aos conectores.
+4. Lê o resultado da validação; corrige os erros até não haver nenhum.
+
+As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
+"""
+
+
+class ErroFerramenta(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Ferramentas
+
+
+def _caminho(texto: str) -> Path:
+    if not texto:
+        raise ErroFerramenta("falta o caminho")
+    p = Path(os.path.expanduser(texto)).resolve()
+    if not p.exists():
+        raise ErroFerramenta(f"{p} não existe")
+    return p
+
+
+def _projeto(alvo: Path):
+    from .cli import carregar_projeto
+
+    try:
+        return carregar_projeto(alvo)
+    except SystemExit as e:  # carregar_projeto fala com o terminal
+        raise ErroFerramenta(str(e.code))
+
+
+def _ambiente(cfg, sch, pcb, usar_cobre):
+    from .cli import _build
+
+    nl = kicad.load(sch)
+    amb, ver, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
+    return nl, amb, ver, usada
+
+
+def _texto_ambiente(nl, amb, ver) -> str:
+    from .cli import _print_ambiente
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _print_ambiente(nl, amb, ver)
+    return buf.getvalue()
+
+
+def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
+    nl, amb, ver, _ = _ambiente(cfg, sch, pcb, usar_cobre)
+    erros = sum(a.gravidade == "erro" for a in amb.avisos) + (amb.mcu is None)
+    linhas = [
+        f"Ficheiro: {cfg.caminho}" if cfg.caminho else "",
+        f"Firmware: {fw or '(não indicado)'}{' · env ' + cfg.env if cfg.env else ''}",
+    ]
+    if cfg.pecas:
+        linhas.append(f"Fichas de peças no ficheiro: {', '.join(p.get('id', '?') for p in cfg.pecas)}")
+    texto = "\n".join(x for x in linhas if x) + "\n" + _texto_ambiente(nl, amb, ver)
+    texto += f"\nResultado: {'sem erros' if not erros else f'{erros} erro(s)'}" + ("" if amb.mcu else " (não encontrei o MCU)")
+    return texto, erros
+
+
+def t_formato(_: dict) -> str:
+    """O formato do .pcb_sim e das fichas de peças."""
+    raiz = Path(__file__).resolve().parents[2]
+    partes = []
+    doc = raiz / "docs" / "formato-pcb_sim.md"
+    partes.append(doc.read_text(encoding="utf-8") if doc.exists() else "(docs/formato-pcb_sim.md não está instalado)")
+    from importlib import resources
+
+    bib = resources.files("pcbsim").joinpath("biblioteca")
+    partes.append(bib.joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
+    ex = bib.joinpath("reles.toml").read_text(encoding="utf-8")
+    partes.append("Exemplo de ficha da biblioteca (reles.toml):\n\n```toml\n" + ex.strip() + "\n```")
+    return "\n\n---\n\n".join(partes)
+
+
+def t_inspecionar_placa(a: dict) -> str:
+    """Tudo o que a IA precisa de saber sobre a placa para escrever o .pcb_sim."""
+    alvo = _caminho(a.get("projeto", ""))
+    cfg, sch, pcb, fw, usar = _projeto(alvo)
+    nl, amb, ver, usada = _ambiente(cfg, sch, pcb, usar)
+    faltam = []
+    for ref in amb.nao_reconhecidas:
+        c = usada.components[ref]
+        faltam.append({
+            "ref": ref, "valor": c.value, "lib": c.lib_id, "footprint": c.footprint,
+            "pinos": {n: {"nome": p.name, "net": p.net} for n, p in c.pins.items()},
+        })
+    dados = {
+        "esquematico": str(sch),
+        "pcb": str(pcb) if pcb else None,
+        "firmware": str(fw) if fw else None,
+        "pcb_sim": str(cfg.caminho) if cfg.caminho and cfg.caminho.exists() else None,
+        "ligacoes": "cobre" if usar else "esquema",
+        "mcu": {"ref": amb.mcu.ref, "modelo": amb.mcu.modelo, "gpio_por_pino": amb.mcu.gpio_por_pino} if amb.mcu else None,
+        "alimentacao": amb.rails,
+        "conectores": projeto_sim.conectores(usada, amb.mcu),
+        "externos_encontrados": projeto_sim.externos_atuais(amb),
+        "pecas_por_descrever": faltam,
+        "tipos_de_externo": projeto_sim.TIPOS,
+    }
+    return _texto_ambiente(nl, amb, ver) + "\nDados (JSON):\n" + json.dumps(dados, ensure_ascii=False, indent=1, default=str)
+
+
+def t_criar_pcb_sim(a: dict) -> str:
+    """Escreve o .pcb_sim com o que o pcbsim encontra sozinho na placa."""
+    from .cli import build_environment, find_pcb, find_project
+
+    pasta = _caminho(a.get("projeto", ""))
+    if pasta.is_file():
+        pasta = pasta.parent
+    try:
+        sch, fw = find_project(pasta)
+    except SystemExit as e:
+        raise ErroFerramenta(str(e.code))
+    pcb = find_pcb(sch)
+    cfg = projeto_sim.novo(pasta, sch, pcb, fw, a.get("nome") or None)
+    if cfg.caminho.exists() and not a.get("substituir"):
+        raise ErroFerramenta(f"{cfg.caminho} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
+    amb, _, _ = build_environment(kicad.load(sch), sch, pcb is not None, cfg, pcb)
+    cfg.externos = projeto_sim.externos_atuais(amb)
+    f = projeto_sim.guardar(cfg)
+    return f"Criado {f}.\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+
+
+def t_ler_pcb_sim(a: dict) -> str:
+    """Conteúdo de um .pcb_sim e o ambiente que dá."""
+    f = _caminho(a.get("caminho", ""))
+    if f.is_dir():
+        f = projeto_sim.encontrar(f) or f
+    if f.suffix != projeto_sim.EXTENSAO:
+        raise ErroFerramenta(f"não encontrei um {projeto_sim.EXTENSAO} em {f}")
+    cfg, sch, pcb, fw, usar = _projeto(f)
+    texto, _ = _resumo(cfg, sch, pcb, fw, usar)
+    return f"```toml\n{f.read_text(encoding='utf-8')}```\n\nValidação:\n{texto}"
+
+
+def t_validar_pcb_sim(a: dict) -> str:
+    """Valida um .pcb_sim sem o mudar."""
+    f = _caminho(a.get("caminho", ""))
+    cfg, sch, pcb, fw, usar = _projeto(f)
+    return _resumo(cfg, sch, pcb, fw, usar)[0]
+
+
+def t_escrever_pcb_sim(a: dict) -> str:
+    """Valida e escreve um .pcb_sim completo (texto TOML)."""
+    destino = Path(os.path.expanduser(a.get("caminho", ""))).resolve()
+    if destino.suffix != projeto_sim.EXTENSAO:
+        raise ErroFerramenta(f"o caminho tem de acabar em {projeto_sim.EXTENSAO}")
+    if not destino.parent.is_dir():
+        raise ErroFerramenta(f"a pasta {destino.parent} não existe")
+    conteudo = a.get("conteudo", "")
+    try:
+        doc = tomllib.loads(conteudo)
+    except tomllib.TOMLDecodeError as e:
+        raise ErroFerramenta(f"TOML inválido: {e}")
+    try:
+        cfg = projeto_sim.de_dict(doc, destino)
+    except projeto_sim.ErroPcbSim as e:
+        raise ErroFerramenta(f"{destino.name}: {e}")
+    sch = cfg.esquematico_path
+    if sch is None or not sch.exists():
+        raise ErroFerramenta(f"o esquemático {cfg.esquematico!r} não existe (os caminhos são relativos ao .pcb_sim)")
+    pcb = cfg.pcb_path if cfg.pcb else None
+    if pcb is not None and not pcb.exists():
+        raise ErroFerramenta(f"a PCB {cfg.pcb!r} não existe")
+    usar = cfg.ligacoes == "cobre" and pcb is not None
+    texto, erros = _resumo(cfg, sch, pcb, cfg.firmware_path, usar)
+    if a.get("apenas_validar"):
+        return "Não escrevi nada (apenas_validar).\n\n" + texto
+    if destino.exists() and not a.get("substituir", True):
+        raise ErroFerramenta(f"{destino} já existe e substituir=false")
+    tmp = destino.with_name(destino.name + ".tmp")
+    tmp.write_text(conteudo if conteudo.endswith("\n") else conteudo + "\n", encoding="utf-8")
+    os.replace(tmp, destino)
+    aviso = "" if not erros else "\nAtenção: ficou escrito, mas tem erros; corrige-os e volta a escrever."
+    return f"Escrito {destino}.{aviso}\n\n{texto}"
+
+
+_P = lambda d: {"type": "string", "description": d}  # noqa: E731
+
+FERRAMENTAS = {
+    "formato": (t_formato, "Formato do ficheiro .pcb_sim e das fichas de peças [[peca]], com um exemplo. Lê uma vez antes de escrever.", {}, []),
+    "inspecionar_placa": (
+        t_inspecionar_placa,
+        "Mostra a placa de uma pasta de projeto KiCad (ou de um .pcb_sim): MCU e GPIOs, alimentação, conectores com o GPIO de cada pino, "
+        "periféricos externos que o pcbsim encontrou, peças que a biblioteca não reconhece (com pinos e nets) e avisos.",
+        {"projeto": _P("Pasta do projeto (com o .kicad_sch, .kicad_pcb e o firmware) ou ficheiro .pcb_sim")},
+        ["projeto"],
+    ),
+    "criar_pcb_sim": (
+        t_criar_pcb_sim,
+        "Escreve <pasta>/<pasta>.pcb_sim com o que o pcbsim encontra sozinho (ponto de partida para ajustar).",
+        {"projeto": _P("Pasta do projeto"), "nome": _P("Nome do projeto de simulação (opcional)"),
+         "substituir": {"type": "boolean", "description": "Reescreve se já existir (por omissão, não)"}},
+        ["projeto"],
+    ),
+    "ler_pcb_sim": (
+        t_ler_pcb_sim,
+        "Lê um .pcb_sim (ou o da pasta) e mostra o texto e o ambiente que dá, com erros e avisos.",
+        {"caminho": _P("Ficheiro .pcb_sim ou pasta do projeto")},
+        ["caminho"],
+    ),
+    "validar_pcb_sim": (
+        t_validar_pcb_sim,
+        "Valida um .pcb_sim já escrito, sem o mudar.",
+        {"caminho": _P("Ficheiro .pcb_sim ou pasta do projeto")},
+        ["caminho"],
+    ),
+    "escrever_pcb_sim": (
+        t_escrever_pcb_sim,
+        "Valida e escreve um .pcb_sim completo. Os caminhos dentro do ficheiro são relativos à pasta dele. "
+        "Devolve o ambiente que dá; se tiver erros, corrige e volta a escrever.",
+        {"caminho": _P("Onde escrever (tem de acabar em .pcb_sim)"), "conteudo": _P("O ficheiro completo, em TOML"),
+         "apenas_validar": {"type": "boolean", "description": "Só valida, não escreve"},
+         "substituir": {"type": "boolean", "description": "Reescreve se já existir (por omissão, sim)"}},
+        ["caminho", "conteudo"],
+    ),
+}
+
+
+# ---------------------------------------------------------------------------
+# Protocolo
+
+
+def _lista() -> list[dict]:
+    out = []
+    for nome, (_, desc, props, req) in FERRAMENTAS.items():
+        out.append({
+            "name": nome, "description": desc,
+            "inputSchema": {"type": "object", "properties": props, "required": req, "additionalProperties": False},
+        })
+    return out
+
+
+def tratar(msg: dict) -> dict | None:
+    """Uma mensagem JSON-RPC -> resposta (None para notificações)."""
+    metodo, mid = msg.get("method"), msg.get("id")
+    if mid is None:
+        return None
+    ok = lambda r: {"jsonrpc": "2.0", "id": mid, "result": r}  # noqa: E731
+    if metodo == "initialize":
+        pedida = (msg.get("params") or {}).get("protocolVersion")
+        return ok({
+            "protocolVersion": pedida if pedida in VERSOES else VERSOES[1],
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "pcbsim", "version": __version__},
+            "instructions": INSTRUCOES,
+        })
+    if metodo == "ping":
+        return ok({})
+    if metodo == "tools/list":
+        return ok({"tools": _lista()})
+    if metodo == "tools/call":
+        p = msg.get("params") or {}
+        f = FERRAMENTAS.get(p.get("name"))
+        if f is None:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"ferramenta desconhecida: {p.get('name')}"}}
+        try:
+            texto, erro = f[0](p.get("arguments") or {}), False
+        except (ErroFerramenta, projeto_sim.ErroPcbSim, kicad.KicadError) as e:
+            texto, erro = f"Erro: {e}", True
+        except Exception:  # a IA tem de ver o que falhou para o poder contornar
+            texto, erro = "Erro inesperado no pcbsim:\n" + traceback.format_exc(limit=6), True
+        return ok({"content": [{"type": "text", "text": texto}], "isError": erro})
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"método desconhecido: {metodo}"}}
+
+
+def servir(entrada=None, saida=None) -> int:
+    """Lê pedidos do stdin e responde no stdout. O resto (kicad-cli, prints) vai para o stderr."""
+    if saida is None:
+        fd = os.dup(1)
+        os.dup2(2, 1)  # nada de texto solto no canal do protocolo
+        sys.stdout = sys.stderr
+        saida = os.fdopen(fd, "w", encoding="utf-8", buffering=1)
+    entrada = entrada or sys.stdin
+    for linha in entrada:
+        linha = linha.strip()
+        if not linha:
+            continue
+        try:
+            msg = json.loads(linha)
+        except json.JSONDecodeError:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON inválido"}}
+        else:
+            if isinstance(msg, list):  # lotes (versões antigas do protocolo)
+                resp = [r for r in (tratar(m) for m in msg) if r is not None] or None
+            else:
+                resp = tratar(msg)
+        if resp is not None:
+            saida.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            saida.flush()
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Instalação no Claude Desktop
+
+
+def config_claude_desktop() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
+    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+
+
+def instalar(caminho: Path | None = None) -> Path:
+    """Acrescenta (ou atualiza) o pcbsim em mcpServers, sem mexer no resto."""
+    caminho = caminho or config_claude_desktop()
+    doc = {}
+    if caminho.exists():
+        texto = caminho.read_text(encoding="utf-8")
+        doc = json.loads(texto) if texto.strip() else {}
+        caminho.with_name(caminho.name + ".antes-do-pcbsim").write_text(texto, encoding="utf-8")
+    doc.setdefault("mcpServers", {})["pcbsim"] = {"command": sys.executable, "args": ["-m", "pcbsim", "mcp"]}
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return caminho

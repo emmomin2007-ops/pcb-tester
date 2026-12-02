@@ -138,6 +138,21 @@ graphify god-nodes           # módulos mais ligados
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
 
+## A IA a preparar a simulação (MCP)
+
+O `pcbsim mcp` é um servidor MCP: a app do Claude usa-o para ver a placa e escrever
+o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspecionar_placa`
+(MCU, conectores com o GPIO de cada pino, periféricos encontrados, peças por
+descrever), `formato`, `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e
+`escrever_pcb_sim` (valida antes de escrever e devolve os erros para a IA corrigir).
+
+```sh
+pcbsim mcp --instalar        # acrescenta-o ao Claude Desktop (guarda uma cópia da configuração)
+claude mcp add pcbsim -- "$(which python)" -m pcbsim mcp   # no Claude Code
+```
+
+Depois, na conversa: "prepara a simulação da placa em ~/projetos/minha-placa".
+
 ## Modelos 3D
 
 A janela mostra os mesmos modelos 3D que o KiCad (STEP ou WRL indicados em cada

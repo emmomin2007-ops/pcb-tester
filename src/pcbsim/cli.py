@@ -8,6 +8,7 @@
     pcbsim validar projeto.pcb_sim        mostra o ambiente que o .pcb_sim dá
     pcbsim simular projeto.pcb_sim        tudo junto, com a PCB em 3D numa janela própria
                                           (também aceita a pasta do projeto)
+    pcbsim mcp [--instalar]               servidor MCP para a IA escrever o .pcb_sim
 """
 
 from __future__ import annotations
@@ -331,6 +332,17 @@ def cmd_validar(args) -> int:
     return 1 if amb.mcu is None else 0
 
 
+def cmd_mcp(args) -> int:
+    from . import servidor_mcp
+
+    if args.instalar:
+        f = servidor_mcp.instalar()
+        print(f"pcbsim acrescentado a {f}. Fecha e volta a abrir o Claude Desktop para ver as ferramentas.")
+        print(f"No Claude Code: claude mcp add pcbsim -- {sys.executable} -m pcbsim mcp")
+        return 0
+    return servidor_mcp.servir()
+
+
 def cmd_simular(args) -> int:
     from .sim import Simulacao
 
@@ -509,6 +521,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
     s.add_argument("--entrada", action="append", metavar="REF=0|1@s", help="muda uma entrada a meio (ex.: SW2=1@3); pode repetir-se")
     s.set_defaults(fn=cmd_simular)
+
+    s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
+    s.add_argument("--instalar", action="store_true", help="acrescenta o pcbsim à configuração do Claude Desktop")
+    s.set_defaults(fn=cmd_mcp)
 
     args = ap.parse_args(argv)
     try:
