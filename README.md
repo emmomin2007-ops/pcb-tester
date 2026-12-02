@@ -136,7 +136,7 @@ graphify god-nodes           # módulos mais ligados
   QEMU compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`). O ADC
   é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S e a calibração por
   eFuse não estão simulados, e o resultado é ideal (sem ruído nem não-linearidade).
-- ESP32 clássico e ESP32-S3, sem Wi-Fi nem Bluetooth. No ESP32-S3 há saídas e entradas digitais, ADC (com a calibração do eFuse), um AMC131M03 no SPI2 e CAN (TWAI) com um nó do pcbsim; ainda não há interrupções de GPIO nem I2C no S3, e o Serial tem de ir para a UART0 (USB CDC on boot desligado). Tudo isto precisa do QEMU recompilado (`pcbsim instalar-qemu --compilar`).
+- ESP32 clássico e ESP32-S3, sem Wi-Fi nem Bluetooth. No ESP32-S3 há saídas e entradas digitais, ADC (com a calibração do eFuse), um AMC131M03 no SPI2 e CAN (TWAI) com um nó do pcbsim; o Serial com USB CDC on boot sai pelo USB-Serial-JTAG simulado; ainda não há interrupções de GPIO nem I2C no S3. Tudo isto precisa do QEMU recompilado (`pcbsim instalar-qemu --compilar`).
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.

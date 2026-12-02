@@ -167,6 +167,22 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     return str(exe)
 
 
+_USBJTAG: dict[str, bool] = {}
+
+
+def tem_usbjtag(exe: str | None) -> bool:
+    """Este QEMU tem a porta série do USB-Serial-JTAG do S3 (patch do pcbsim)?"""
+    if not exe:
+        return False
+    if exe not in _USBJTAG:
+        try:
+            r = subprocess.run([exe, "-machine", "esp32s3", "-device", "pcbsim-usbjtag,help"], capture_output=True, text=True, timeout=10)
+            _USBJTAG[exe] = r.returncode == 0 and "chardev" in r.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _USBJTAG[exe] = False
+    return _USBJTAG[exe]
+
+
 def check_qemu(exe: str) -> str:
     """Devolve a versão, ou levanta erro com uma dica (bibliotecas em falta no macOS)."""
     r = subprocess.run([exe, "--version"], capture_output=True, text=True)
@@ -372,6 +388,10 @@ class QemuRunner:
         self.stderr_tail: list[str] = []
         self._tmp = tempfile.mkdtemp(prefix="pcbsim-", dir="/tmp" if os.path.isdir("/tmp") else None)
         self.serial_socket = os.path.join(self._tmp, "uart0.sock")
+        # ESP32-S3: o Serial com "USB CDC On Boot" sai pelo USB-Serial-JTAG (patch do pcbsim)
+        self.usb = familia == "esp32s3" and tem_usbjtag(self.qemu)
+        self.usb_socket = os.path.join(self._tmp, "usb.sock")
+        self._usb_sock: socket.socket | None = None
         self._sock: socket.socket | None = None
         self.qmp_socket = os.path.join(self._tmp, "qmp.sock")
         self._qmp: Qmp | None = None
@@ -397,6 +417,7 @@ class QemuRunner:
             # A UART0 vai para um socket: o QEMU espera pela ligação antes de
             # arrancar, por isso não se perde nada da saída inicial.
             "-serial", f"unix:{self.serial_socket},server=on,wait=on",
+            *(["-chardev", f"socket,id=pcbsim-usb,path={self.usb_socket},server=on,wait=off"] if self.usb else []),
             "-nic", "none",
             "-drive", f"file={self.flash_image},if=mtd,format=raw",
             *self._efuse_args(),
@@ -425,6 +446,8 @@ class QemuRunner:
         )
         self._vigia_proc = self._vigia(self.proc.pid)
         self._sock = self._connect_serial()
+        if self.usb:
+            self._usb_sock = self._connect_serial(caminho=self.usb_socket)
         try:
             self._qmp = Qmp(self.qmp_socket)
             self._gpio_path = self._qmp.find_type(MAQUINAS[self.familia][1])
@@ -462,8 +485,10 @@ class QemuRunner:
         t1 = threading.Thread(target=self._read_serial, daemon=True)
         t2 = threading.Thread(target=self._read_trace, daemon=True)
         self._threads = [t1, t2]
-        t1.start()
-        t2.start()
+        if self._usb_sock is not None:
+            self._threads.append(threading.Thread(target=self._read_serial, args=(self._usb_sock,), daemon=True))
+        for t in self._threads:
+            t.start()
 
     def _s3_le_entradas(self) -> bool:
         """O bloco GPIO do S3 herda as propriedades do pcbsim, mas o GPIO_IN só as lê com
@@ -612,16 +637,17 @@ class QemuRunner:
         self.tracker.write(GPIO_ENABLE, 0)
         self.tracker.write(GPIO_ENABLE1, 0)
 
-    def _connect_serial(self, timeout: float = 10.0) -> socket.socket:
+    def _connect_serial(self, timeout: float = 10.0, caminho: str | None = None) -> socket.socket:
+        caminho = caminho or self.serial_socket
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.proc and self.proc.poll() is not None:
                 err = self.proc.stderr.read() if self.proc.stderr else ""
                 raise QemuError(f"o QEMU terminou ao arrancar: {err.strip()[-2000:]}")
-            if os.path.exists(self.serial_socket):
+            if os.path.exists(caminho):
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
-                    s.connect(self.serial_socket)
+                    s.connect(caminho)
                     return s
                 except OSError:
                     s.close()
@@ -629,12 +655,13 @@ class QemuRunner:
         self.stop()
         raise QemuError("o QEMU não abriu a porta série a tempo")
 
-    def _read_serial(self) -> None:
-        assert self._sock
+    def _read_serial(self, sock: socket.socket | None = None) -> None:
+        sock = sock or self._sock
+        assert sock
         buf = b""
         while True:
             try:
-                chunk = self._sock.recv(4096)
+                chunk = sock.recv(4096)
             except OSError:
                 break
             if not chunk:
@@ -676,6 +703,11 @@ class QemuRunner:
         if vigia is not None and vigia.poll() is None:
             vigia.kill()
             vigia.wait()
+        if self._usb_sock:
+            try:
+                self._usb_sock.close()
+            except OSError:
+                pass
         if self._sock:
             try:
                 self._sock.close()

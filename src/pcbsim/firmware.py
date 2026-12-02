@@ -132,11 +132,11 @@ def merge_flash(images: list[tuple[int, Path]], out: str | os.PathLike, size: in
 
 # --- sketches do Arduino (arduino-cli) -------------------------------------------------
 
-# Placa por omissão de cada família. No ESP32-S3 o Serial vai para a UART0 (o pcbsim
-# lê a UART0; o USB-Serial-JTAG não está simulado): USB CDC on boot desligado.
+# Placa por omissão de cada família. No ESP32-S3, com o USB CDC on boot como num
+# ESP32-S3 com USB nativo (o QEMU do pcbsim tem o USB-Serial-JTAG).
 FQBN_POR_FAMILIA = {
     "esp32": "esp32:esp32:esp32",
-    "esp32s3": "esp32:esp32:esp32s3:CDCOnBoot=default,FlashSize=8M,PSRAM=disabled",
+    "esp32s3": "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M,PSRAM=disabled",
 }
 
 
@@ -157,13 +157,15 @@ def find_arduino_cli() -> str:
                         "(`arduino-cli core install esp32:esp32`), ou define PCBSIM_ARDUINO_CLI.")
 
 
-def fqbn_para_simular(fqbn: str | None, familia: str) -> tuple[str, list[str]]:
-    """FQBN a usar (o do .pcb_sim ou o da família) e notas sobre o que se mudou."""
+def fqbn_para_simular(fqbn: str | None, familia: str, usb: bool = False) -> tuple[str, list[str]]:
+    """FQBN a usar (o do .pcb_sim ou o da família) e notas sobre o que se mudou. Sem o
+    USB-Serial-JTAG no QEMU (`usb`), o Serial do S3 passa para a UART0."""
     notas = []
     fqbn = fqbn or FQBN_POR_FAMILIA.get(familia, FQBN_POR_FAMILIA["esp32"])
-    if familia == "esp32s3" and "CDCOnBoot=cdc" in fqbn:
+    if familia == "esp32s3" and "CDCOnBoot=cdc" in fqbn and not usb:
         fqbn = fqbn.replace("CDCOnBoot=cdc", "CDCOnBoot=default")
-        notas.append("USB CDC on boot desligado para a simulação: o Serial sai pela UART0, que é a que o pcbsim lê.")
+        notas.append("USB CDC on boot desligado para a simulação: este QEMU não tem o USB-Serial-JTAG "
+                     "(pcbsim instalar-qemu --compilar), e o Serial passa para a UART0.")
     return fqbn, notas
 
 

@@ -251,7 +251,9 @@ def cmd_importar(args) -> int:
 
 def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "esp32") -> Path:
     if firmware.e_sketch(fw_dir) and not (fw_dir / "platformio.ini").exists():
-        fqbn, notas = firmware.fqbn_para_simular(env, familia)
+        from . import qemu
+
+        fqbn, notas = firmware.fqbn_para_simular(env, familia, usb=familia == "esp32s3" and qemu.tem_usbjtag(qemu.find_qemu()))
         for n in notas:
             print(f"Nota: {n}")
         flash = firmware.build_arduino(fw_dir, fqbn, out_dir / "arduino")

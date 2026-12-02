@@ -524,10 +524,19 @@ index c3cf32e..2b66c52 100644
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
 diff --git a/hw/xtensa/esp32s3.c b/hw/xtensa/esp32s3.c
-index 5a60acf..ac47ceb 100644
+index 5a60acf..dce3134 100644
 --- a/hw/xtensa/esp32s3.c
 +++ b/hw/xtensa/esp32s3.c
-@@ -387,6 +387,11 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
+@@ -68,6 +68,8 @@
+ #include "cpu_esp32s3.h"
+ 
+ #include "hw/misc/esp32c3_jtag.h"
++#include "chardev/char.h"
++#include "hw/qdev-properties-system.h"
+ #include "hw/display/esp_rgb.h"
+ 
+ #define TYPE_ESP32S3_SOC "xtensa.esp32s3"
+@@ -387,6 +389,11 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
                                  qdev_get_gpio_in_named(flash_dev, SSI_GPIO_CS, 0));
  }
  
@@ -539,7 +548,7 @@ index 5a60acf..ac47ceb 100644
  static void esp32s3_machine_init_psram(Esp32s3SocState *ms, uint32_t size_mbytes)
  {
      /* PSRAM attached to SPI1, CS1 */
-@@ -553,6 +558,19 @@ static void esp32s3_soc_realize(DeviceState *dev, Error **errp)
+@@ -553,6 +560,19 @@ static void esp32s3_soc_realize(DeviceState *dev, Error **errp)
  
      qemu_register_reset((QEMUResetHandler*) esp32s3_soc_reset, dev);
  
@@ -559,7 +568,7 @@ index 5a60acf..ac47ceb 100644
      /* TWAI realization */
      {
          /* Initialize and realize the TWAI device */
-@@ -756,6 +774,16 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -756,6 +776,16 @@ static void esp32s3_machine_init(MachineState *machine)
      object_initialize_child(OBJECT(ss), "efuse", &ss->efuse, TYPE_ESP32S3_EFUSE);
      object_initialize_child(OBJECT(ss), "jtag", &ss->jtag, TYPE_ESP32C3_JTAG);
      object_initialize_child(OBJECT(ss), "gpio", &ss->gpio, TYPE_ESP32S3_GPIO);
@@ -576,7 +585,28 @@ index 5a60acf..ac47ceb 100644
      object_initialize_child(OBJECT(ss), "rng", &ss->rng, TYPE_ESP32S3_RNG);
  
      object_initialize_child(OBJECT(ss), "clock", &ss->clock, TYPE_ESP32S3_CLOCK);
-@@ -889,6 +917,17 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -789,6 +819,20 @@ static void esp32s3_machine_init(MachineState *machine)
+         sysbus_realize(SYS_BUS_DEVICE(&ss->jtag), &error_fatal);
+         MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->jtag), 0);
+         memory_region_add_subregion_overlap(sys_mem, DR_REG_USB_SERIAL_JTAG_BASE, mr, 0);
++
++        /* pcbsim: com "-chardev ...,id=pcbsim-usb", a porta série do USB-Serial-JTAG
++         * (pcbsim_usbjtag.c) fica por cima do modelo vazio e liga-se a esse chardev */
++        Chardev *usb = qemu_chr_find("pcbsim-usb");
++        if (usb) {
++            DeviceState *uj = qdev_new("pcbsim-usbjtag");
++            object_property_add_child(OBJECT(ss), "pcbsim-usbjtag", OBJECT(uj));
++            qdev_prop_set_chr(uj, "chardev", usb);
++            sysbus_realize_and_unref(SYS_BUS_DEVICE(uj), &error_fatal);
++            memory_region_add_subregion_overlap(sys_mem, DR_REG_USB_SERIAL_JTAG_BASE,
++                                                sysbus_mmio_get_region(SYS_BUS_DEVICE(uj), 0), 1);
++            sysbus_connect_irq(SYS_BUS_DEVICE(uj), 0,
++                               qdev_get_gpio_in(intmatrix_dev, ETS_USB_SERIAL_JTAG_INTR_SOURCE));
++        }
+     }
+ 
+     /* SPI1 controller (SPI Flash) */
+@@ -889,6 +933,17 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
@@ -595,10 +625,10 @@ index 5a60acf..ac47ceb 100644
  
      {
 diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
-index c1deccb..d06428e 100644
+index c1deccb..c37c529 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -7,11 +7,13 @@ xtensa_ss.add(files(
+@@ -7,11 +7,14 @@ xtensa_ss.add(files(
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_XTFPGA', if_true: files('xtfpga.c'))
@@ -610,6 +640,7 @@ index c1deccb..d06428e 100644
    'esp32s3.c',
 +  'pcbsim_spi2.c',
 +  'pcbsim_can.c',
++  'pcbsim_usbjtag.c',
  ))
  
  hw_arch += {'xtensa': xtensa_ss}
@@ -1713,6 +1744,256 @@ index 0000000..9e7c3a4
 +}
 +
 +type_init(pcbsim_spi2_register_types)
+diff --git a/hw/xtensa/pcbsim_usbjtag.c b/hw/xtensa/pcbsim_usbjtag.c
+new file mode 100644
+index 0000000..2ed4e33
+--- /dev/null
++++ b/hw/xtensa/pcbsim_usbjtag.c
+@@ -0,0 +1,244 @@
++/*
++ * pcbsim: USB-Serial-JTAG do ESP32-S3 (a parte de "porta série", CDC-ACM), ligado a
++ * um chardev do QEMU. Com o "USB CDC On Boot" do Arduino o Serial vai para aqui.
++ *
++ * Registos (TRM, cap. USB Serial/JTAG): EP1 (0x00) escreve/lê um byte das FIFOs de
++ * 64 bytes; EP1_CONF (0x04) com WR_DONE (bit 0, escrever 1 manda a FIFO ao host),
++ * SERIAL_IN_EP_DATA_FREE (bit 1) e SERIAL_OUT_EP_DATA_AVAIL (bit 2); INT_RAW,
++ * INT_ST, INT_ENA e INT_CLR (0x08..0x14) com SOF (1), SERIAL_OUT_RECV_PKT (2) e
++ * SERIAL_IN_EMPTY (3); FRAM_NUM (0x24).
++ *
++ * O "host" USB está sempre ligado enquanto "pcbsim-ligado" for verdadeiro: há um
++ * SOF por milissegundo (o ESP-IDF usa-o para saber se o cabo está ligado), o que se
++ * escreve sai logo para o chardev e o SERIAL_IN_EMPTY sobe a seguir a cada WR_DONE.
++ * O que chega do chardev entra na FIFO OUT em pacotes de até 64 bytes.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qemu/module.h"
++#include "qapi/error.h"
++#include "hw/sysbus.h"
++#include "hw/irq.h"
++#include "hw/qdev-properties.h"
++#include "hw/qdev-properties-system.h"
++#include "chardev/char-fe.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_USBJTAG "pcbsim-usbjtag"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimUsbJtag, PCBSIM_USBJTAG)
++
++#define R_EP1        0x00
++#define R_EP1_CONF   0x04
++#define R_INT_RAW    0x08
++#define R_INT_ST     0x0c
++#define R_INT_ENA    0x10
++#define R_INT_CLR    0x14
++#define R_FRAM_NUM   0x24
++
++#define I_SOF        (1u << 1)
++#define I_OUT_RECV   (1u << 2)
++#define I_IN_EMPTY   (1u << 3)
++
++#define FIFO 64
++
++struct PcbsimUsbJtag {
++    SysBusDevice parent_obj;
++    MemoryRegion iomem;
++    qemu_irq irq;
++    CharBackend chr;
++    QEMUTimer *sof;
++    bool ligado;
++
++    uint8_t tx[FIFO];
++    int ntx;
++    uint8_t rx[FIFO];
++    int nrx, irx;
++    uint32_t raw, ena;
++    uint32_t frame;
++    uint32_t regs[0x100 / 4];   /* o resto: guarda-se o que se escreve */
++};
++
++static void uj_irq(PcbsimUsbJtag *s)
++{
++    qemu_set_irq(s->irq, (s->raw & s->ena) != 0);
++}
++
++static void uj_envia(PcbsimUsbJtag *s)
++{
++    if (s->ntx && s->ligado && qemu_chr_fe_backend_connected(&s->chr)) {
++        qemu_chr_fe_write_all(&s->chr, s->tx, s->ntx);
++    }
++    s->ntx = 0;
++    if (s->ligado) {
++        s->raw |= I_IN_EMPTY;   /* o host leu tudo: FIFO IN vazia */
++    }
++    uj_irq(s);
++}
++
++static void uj_sof(void *opaque)
++{
++    PcbsimUsbJtag *s = opaque;
++    if (s->ligado) {
++        s->frame = (s->frame + 1) & 0x7ff;
++        s->raw |= I_SOF;
++        uj_irq(s);
++    }
++    timer_mod(s->sof, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
++}
++
++static uint64_t uj_read(void *opaque, hwaddr addr, unsigned size)
++{
++    PcbsimUsbJtag *s = opaque;
++    switch (addr) {
++    case R_EP1: {
++        uint8_t b = 0;
++        if (s->irx < s->nrx) {
++            b = s->rx[s->irx++];
++            if (s->irx >= s->nrx) {
++                s->irx = s->nrx = 0;
++                qemu_chr_fe_accept_input(&s->chr);
++            }
++        }
++        return b;
++    }
++    case R_EP1_CONF:
++        return (s->ntx < FIFO ? 1u << 1 : 0) | (s->irx < s->nrx ? 1u << 2 : 0);
++    case R_INT_RAW:
++        return s->raw;
++    case R_INT_ST:
++        return s->raw & s->ena;
++    case R_INT_ENA:
++        return s->ena;
++    case R_FRAM_NUM:
++        return s->frame;
++    default:
++        return addr < sizeof(s->regs) ? s->regs[addr / 4] : 0;
++    }
++}
++
++static void uj_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
++{
++    PcbsimUsbJtag *s = opaque;
++    switch (addr) {
++    case R_EP1:
++        if (s->ntx < FIFO) {
++            s->tx[s->ntx++] = value & 0xff;
++        }
++        if (s->ntx == FIFO) {
++            uj_envia(s);   /* FIFO cheia: o hardware manda-a sozinho */
++        }
++        break;
++    case R_EP1_CONF:
++        if (value & 1) {
++            uj_envia(s);
++        }
++        break;
++    case R_INT_ENA:
++        s->ena = value;
++        uj_irq(s);
++        break;
++    case R_INT_CLR:
++        s->raw &= ~(uint32_t)value;
++        uj_irq(s);
++        break;
++    case R_INT_RAW:
++    case R_INT_ST:
++        break;
++    default:
++        if (addr < sizeof(s->regs)) {
++            s->regs[addr / 4] = value;
++        }
++        break;
++    }
++}
++
++static const MemoryRegionOps uj_ops = {
++    .read = uj_read,
++    .write = uj_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++static int uj_can_receive(void *opaque)
++{
++    PcbsimUsbJtag *s = opaque;
++    return s->ligado && s->nrx == 0 ? FIFO : 0;
++}
++
++static void uj_receive(void *opaque, const uint8_t *buf, int size)
++{
++    PcbsimUsbJtag *s = opaque;
++    int n = MIN(size, FIFO);
++    memcpy(s->rx, buf, n);
++    s->nrx = n;
++    s->irx = 0;
++    s->raw |= I_OUT_RECV;
++    uj_irq(s);
++}
++
++static bool get_ligado(Object *obj, Error **errp)
++{
++    return PCBSIM_USBJTAG(obj)->ligado;
++}
++
++static void set_ligado(Object *obj, bool v, Error **errp)
++{
++    PCBSIM_USBJTAG(obj)->ligado = v;
++}
++
++static void uj_reset(DeviceState *dev)
++{
++    PcbsimUsbJtag *s = PCBSIM_USBJTAG(dev);
++    s->ntx = s->nrx = s->irx = 0;
++    s->raw = s->ena = 0;
++    memset(s->regs, 0, sizeof(s->regs));
++    uj_irq(s);
++}
++
++static void uj_realize(DeviceState *dev, Error **errp)
++{
++    PcbsimUsbJtag *s = PCBSIM_USBJTAG(dev);
++    qemu_chr_fe_set_handlers(&s->chr, uj_can_receive, uj_receive, NULL, NULL, s, NULL, true);
++    timer_mod(s->sof, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 1000000);
++}
++
++static void uj_init(Object *obj)
++{
++    PcbsimUsbJtag *s = PCBSIM_USBJTAG(obj);
++    memory_region_init_io(&s->iomem, obj, &uj_ops, s, TYPE_PCBSIM_USBJTAG, 0x1000);
++    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
++    sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
++    s->sof = timer_new_ns(QEMU_CLOCK_VIRTUAL, uj_sof, s);
++    s->ligado = true;
++    object_property_add_bool(obj, "pcbsim-ligado", get_ligado, set_ligado);
++}
++
++static Property uj_props[] = {
++    DEFINE_PROP_CHR("chardev", PcbsimUsbJtag, chr),
++    DEFINE_PROP_END_OF_LIST(),
++};
++
++static void uj_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    dc->realize = uj_realize;
++    device_class_set_legacy_reset(dc, uj_reset);
++    device_class_set_props(dc, uj_props);
++}
++
++static const TypeInfo uj_info = {
++    .name = TYPE_PCBSIM_USBJTAG,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(PcbsimUsbJtag),
++    .instance_init = uj_init,
++    .class_init = uj_class_init,
++};
++
++static void uj_register_types(void)
++{
++    type_register_static(&uj_info);
++}
++
++type_init(uj_register_types)
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
 index 39d8733..7832df3 100644
 --- a/include/hw/gpio/esp32_gpio.h

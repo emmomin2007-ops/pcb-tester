@@ -107,7 +107,7 @@ def test_sketch_do_arduino_e_placa_para_simular(tmp_path):
     assert not firmware.e_sketch(s)
     (s / "Placa_FW.ino").write_text("void setup(){}\nvoid loop(){}\n")
     assert firmware.e_sketch(s)
-    fqbn, notas = firmware.fqbn_para_simular(None, "esp32s3")
-    assert "CDCOnBoot=default" in fqbn and not notas
-    fqbn, notas = firmware.fqbn_para_simular("esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M", "esp32s3")
+    fqbn, notas = firmware.fqbn_para_simular(None, "esp32s3", usb=True)
+    assert "CDCOnBoot=cdc" in fqbn and not notas
+    fqbn, notas = firmware.fqbn_para_simular("esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M", "esp32s3", usb=False)
     assert "CDCOnBoot=default" in fqbn and notas
