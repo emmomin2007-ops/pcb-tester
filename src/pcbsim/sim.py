@@ -275,6 +275,7 @@ class AdcIsoladoModel:
     firmware: bool = False
     tensoes: dict = field(default_factory=dict)  # canal -> V na entrada do divisor (lado do conector)
     transicoes: int = 0
+    _mostradas: dict = field(default_factory=dict)
 
     def update(self, gpio: GpioState) -> bool:
         return False
@@ -567,6 +568,9 @@ class Simulacao:
                 adc.tensoes[c["canal"]] = v
             if aplicar and adc.tensoes != antes and self.runner.running():
                 self.runner.set_amc(ain_uv=adc.ain_uv())
+            if aplicar and any(abs(v - adc._mostradas.get(k, -1e9)) >= 5.0 for k, v in adc.tensoes.items()):
+                adc._mostradas = dict(adc.tensoes)  # o painel só muda de 5 em 5 V
+                self._emit("periferico", adc.card())
 
     def _ver_tracao(self) -> None:
         antes = time.monotonic()
@@ -761,7 +765,10 @@ class Simulacao:
                     self._emit("periferico", m.card())
                 return True
             if isinstance(m, TracaoModel) and m.p.ref == ref:
-                m.set(valor)
+                try:
+                    m.set(valor)
+                except (ValueError, TypeError, AttributeError):
+                    return False
                 self._emit("periferico", m.card())
                 return True
             if isinstance(m, I2cModel) and m.p.ref == ref:

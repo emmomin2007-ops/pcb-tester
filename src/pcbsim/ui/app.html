@@ -89,6 +89,9 @@
   .card.entrada { cursor: pointer; }
   .card.entrada:active { border-color: var(--ok); }
   .card .nota { color: var(--muted); font-size: 11px; }
+  .card .can-tx { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .card .can-tx input { font: 11px var(--mono); width: 110px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
+  .card .can-tx button, .card .falhas span { cursor: pointer; }
   .card .analog { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
   .card .analog input { flex: 1; min-width: 0; accent-color: #c9a7ff; }
   .card .analog span { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }

@@ -143,6 +143,10 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 v = body.get("valor")
                 if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
                     v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade", "carga_pct", "acelerar") and isinstance(x, (int, float))}
+                elif isinstance(v, str) and len(v) <= 200:
+                    pass  # nó CAN ("100#01") e sistema de tração ("f2_aberto=1")
+                elif isinstance(v, list) and len(v) <= 16 and all(isinstance(x, str) and len(x) <= 40 for x in v):
+                    pass  # nó CAN: a lista das mensagens periódicas
                 elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
                     v = bool(v)
                 ok = sim.entrada(str(body.get("ref", "")), v)

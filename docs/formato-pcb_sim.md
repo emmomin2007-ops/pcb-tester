@@ -94,6 +94,8 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `analogico` | `tensao_v` (tensão ao arrancar), `tensao_max_v` (máximo do cursor, 3,3 por omissão). |
 | `ecra` | `endereco` (0x3C por omissão); `sda`/`scl` (pinos, se o nome do pino ou da net não disser SDA/SCL). |
 | `sensor` | `endereco` (0x44), `temperatura_c`, `humidade` (%), `sda`/`scl`. |
+| `can` | `periodicos`: mensagens que o nó envia, `["100#01@50"]` (ID e dados em hexadecimal, período em ms). Só no ESP32-S3. |
+| `pre_carga` | Sistema de tração (ver abaixo). Só no ESP32-S3. |
 
 As entradas chegam ao firmware (GPIO_IN, interrupções e ADC) com o QEMU do pcbsim
 (`pcbsim instalar-qemu --compilar`). Um `analogico` tem de estar num GPIO com ADC
@@ -127,6 +129,59 @@ nome = "Potenciómetro (cursor)"
 tensao_v = 1.65
 tensao_max_v = 3.3
 ```
+
+## Pré-carga: ADC isolado, CAN e sistema de tração (ESP32-S3)
+
+Para placas de pré-carga de carros elétricos, o QEMU do pcbsim tem, no ESP32-S3:
+
+* um **AMC131M03** no GP-SPI2 (FSPI). O pcbsim encontra-o na placa sozinho
+  (periférico `adc_isolado`, na placa): o pino /DRDY e, em cada canal, a net medida
+  (até a um conector) e o ganho do divisor, calculado com as resistências do cobre
+  e a entrada de 250 kΩ do ADC;
+* um **nó CAN** no barramento do TWAI (`tipo = "can"`), que faz de resto do carro.
+
+O `tipo = "pre_carga"` junta o acumulador, os relés fora da placa e o condensador do
+inversor. As bobinas são comandadas pelas saídas low-side da placa e só fecham com o
+SDC acima de `sdc_min_v`; os contactos auxiliares vão para as entradas da placa; o
+condensador carrega pela resistência de pré-carga que está no cobre entre
+`entrada_pre` e `veiculo` (ou `r_pre_ohm`). O ADC isolado mede `acumulador` e
+`veiculo` (contra o TS− do acumulador: com o AIR− aberto lê-se 0 V).
+
+```toml
+[[externo]]
+id = "CAN"
+tipo = "can"
+conector = "J1.8"
+
+[externo.parametros]
+periodicos = ["100#00@50"]
+
+[[externo]]
+id = "TS"
+tipo = "pre_carga"
+conector = "J7.1"
+
+[externo.parametros]
+acumulador_v = 600.0
+c_uf = 200.0              # condensador do inversor
+acumulador = "J5.1"       # TS+ do acumulador (canal do ADC isolado)
+veiculo = "J8.1"          # lado do veículo do AIR+
+entrada_pre = "J7.1"      # saída do relé de pré-carga
+sdc = "J1.4"              # analógico com a tensão do SDC (alimenta as bobinas)
+saida_pre = "J1.6"        # saídas low-side que comandam as bobinas
+saida_air_mais = "J1.5"
+saida_air_menos = "J1.10"
+aux_pre = "J1.13"         # entradas dos contactos auxiliares (1 = fechado)
+aux_air_mais = "J1.12"
+aux_air_menos = "J1.7"
+# opcionais: t_fecho_ms (20), t_abertura_ms (8), descarga_s (2), sdc_min_v (8),
+# falhas: f2_aberto = true, colados = ["pre"], nao_fecham = ["air_mais"], aux_partidos = ["air_menos"]
+```
+
+Sem janela, as falhas e o CAN mudam-se com `--entrada`: `CAN=100#01@1` (o comando
+passa a RUN ao fim de 1 s), `CAN=desligado@3` (fio do CAN cortado), `TS=f2_aberto=1@2`,
+`TS=colados=pre@2`, `TS=acumulador_v=400@2`. Na janela, o cartão do nó CAN deixa
+editar as mensagens e o do sistema de tração liga e desliga as falhas.
 
 ## `[[peca]]`: fichas de peças que não estão na biblioteca
 

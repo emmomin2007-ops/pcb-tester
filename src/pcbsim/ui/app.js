@@ -633,7 +633,7 @@ const states = new Map(); // ref -> card
 function applyCard(card) {
   states.set(card.ref, card);
   if (card.avaria || card.modo === "nunca") markBroken(card.ref);
-  if (card.local === "placa") {
+  if (card.local === "placa" && card.tipo !== "adc_isolado") {
     const e = byRef.get(card.ref);
     if (e) {
       if (card.tipo === "led") setLed(e, card.aceso, card.cor);
@@ -659,11 +659,15 @@ const ICONS = {
   ecra: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><rect x="2" y="5" width="20" height="13" rx="1.5"/><path d="M6 9h6M6 13h9"/></svg>',
   sensor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><path d="M10 14V4a2 2 0 1 1 4 0v10a4 4 0 1 1-4 0z"/><circle cx="12" cy="17" r="1.5" fill="#7fd8ff" stroke="none"/></svg>',
   analogico: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 14c3-8 5-8 7 0s4 8 7 0 4-6 6-4"/></svg>',
+  can: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><path d="M2 8h20M2 16h20"/><path d="M7 8v8M17 8v8"/></svg>',
+  pre_carga: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#e6b04a" stroke-width="2"><rect x="2" y="7" width="7" height="10" rx="1"/><path d="M9 12h4l3-3M18 12h4M16 9v6"/></svg>',
+  adc_isolado: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16" stroke-dasharray="2 2"/><path d="M6 14l2-4 2 4"/></svg>',
 };
 const TITULOS = {
   fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
   botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
   analogico: "Sinal analógico", ecra: "Ecrã OLED", sensor: "Sensor",
+  can: "Nó CAN", pre_carga: "Sistema de tração", adc_isolado: "ADC isolado",
 };
 const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
 const I2C = new Set(["ecra", "sensor"]);
@@ -877,6 +881,71 @@ function renderExternal(card) {
         sel.addEventListener("change", () => enviarEntrada(el.dataset.ref, { acelerar: Number(sel.value) }));
       }
     }
+  } else if (card.tipo === "can") {
+    ico.innerHTML = ICONS.can;
+    el.title = "";
+    v.className = "v on";
+    // Mensagens que se enviam (editáveis: ID#dados@ms) e as que o firmware enviou
+    if (!v.querySelector(".can-tx")) {
+      v.innerHTML = '<div class="can-tx"></div><div class="can-rx nota"></div>';
+    }
+    const tx = v.querySelector(".can-tx");
+    const per = card.detalhes.periodicos || [];
+    if (!tx.contains(document.activeElement)) {
+      tx.innerHTML = "";
+      per.forEach((f, i) => {
+        const inp = document.createElement("input");
+        inp.value = f;
+        inp.title = "ID#dados@período em ms (hexadecimal). Enter para enviar.";
+        inp.className = "can-in";
+        inp.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        inp.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Enter") return;
+          const lista = [...tx.querySelectorAll("input")].map((x) => x.value.trim()).filter(Boolean);
+          enviarEntrada(el.dataset.ref, lista);
+          inp.blur();
+        });
+        tx.appendChild(inp);
+      });
+      const corte = document.createElement("button");
+      corte.textContent = card.detalhes.desligado ? "ligar o CAN" : "cortar o CAN";
+      corte.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      corte.addEventListener("click", () => enviarEntrada(el.dataset.ref, card.detalhes.desligado ? "ligado" : "desligado"));
+      tx.appendChild(corte);
+    }
+    const rx = card.recebidas || {};
+    v.querySelector(".can-rx").textContent = Object.keys(rx).length
+      ? "recebe " + Object.entries(rx).map(([id, r]) => `${id}#${r.dados}`).join(" · ")
+      : (card.firmware ? "ainda não recebeu nada" : "o firmware não vê o CAN: falta o QEMU do pcbsim");
+  } else if (card.tipo === "pre_carga") {
+    ico.innerHTML = ICONS.pre_carga;
+    el.title = "";
+    v.className = "v on";
+    const pct = card.v_acumulador > 0 ? Math.max(0, Math.min(100, 100 * card.v_veiculo / card.v_acumulador)) : 0;
+    const nomes = { pre: "pré-carga", air_mais: "AIR+", air_menos: "AIR−" };
+    const reles = Object.entries(card.reles || {}).map(([n, f]) => `<span class="${f ? "on" : ""}">${nomes[n] || n}</span>`).join("");
+    const falhas = [["f2_aberto", "F2 aberto"], ["colados=pre", "pré colado"], ["colados=air_mais", "AIR+ colado"], ["nao_fecham=air_mais", "AIR+ não fecha"], ["nao_fecham=air_menos", "AIR− não fecha"]];
+    const d = card.detalhes;
+    const ativa = (k) => k === "f2_aberto" ? !!d.f2_aberto : (d[k.split("=")[0]] || []).includes(k.split("=")[1]);
+    v.innerHTML = `<div class="sw">${reles}</div>` +
+      `<div class="bat"><div class="nivel" style="width:${pct}%"></div></div>` +
+      `<div class="nota">acumulador ${Math.round(card.v_acumulador)} V · veículo ${Math.round(card.v_veiculo)} V (${Math.round(pct)} %) · τ ${(d.r_pre_ohm * d.c_uf * 1e-6).toFixed(2).replace(".", ",")} s</div>` +
+      `<div class="sw falhas">${falhas.map(([k, t]) => `<span data-k="${k}" class="${ativa(k) ? "on" : ""}" title="Falha simulada">${t}</span>`).join("")}</div>`;
+    for (const s of v.querySelectorAll(".falhas span")) {
+      s.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      s.addEventListener("click", () => {
+        const k = s.dataset.k;
+        if (k === "f2_aberto") return enviarEntrada(el.dataset.ref, `f2_aberto=${d.f2_aberto ? 0 : 1}`);
+        const [campo, nome] = k.split("=");
+        const lista = new Set(d[campo] || []);
+        lista.has(nome) ? lista.delete(nome) : lista.add(nome);
+        enviarEntrada(el.dataset.ref, `${campo}=${[...lista].join(",")}`);
+      });
+    }
+  } else if (card.tipo === "adc_isolado") {
+    ico.innerHTML = ICONS.adc_isolado;
+    v.textContent = card.texto;
+    v.className = "v" + (card.firmware ? " on" : " err");
   } else {
     ico.innerHTML = ICONS.sinal;
     v.textContent = card.texto;
