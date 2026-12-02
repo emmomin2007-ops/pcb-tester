@@ -44,6 +44,8 @@ TIPOS = {
     "analogico": "Sinal analógico (potenciómetro, sensor)",
     "ecra": "Ecrã OLED I2C (SSD1306, 128x64)",
     "sensor": "Sensor de temperatura e humidade I2C (SHT3x)",
+    "can": "Nó CAN (o resto do carro: envia e recebe mensagens)",
+    "pre_carga": "Sistema de tração: acumulador, relés com aux e condensador do inversor",
 }
 I2C = {"ecra": 0x3C, "sensor": 0x44}  # tipo -> endereço por omissão
 ENTRADAS = {"botao", "interruptor", "entrada", "analogico"}
@@ -373,6 +375,28 @@ def parametros_de(p: Periferico) -> dict:
         return out
     if p.tipo in ENTRADAS:
         return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {"nivel": int(d.get("nivel", 0))}
+    if p.tipo == "can":
+        out = {"periodicos": list(d.get("periodicos", []))}
+        if d.get("descodificar"):
+            out["descodificar"] = d["descodificar"]
+        return out
+    if p.tipo == "pre_carga":
+        from .precarga import NOMES_RELES, PARAMS_NUM
+
+        out = {k: d[k] for k in PARAMS_NUM if d.get(k) is not None and not (k == "r_pre_ohm" and d.get("r_pre_refs"))}
+        for k in ("acumulador", "entrada_pre", "veiculo", "sdc"):
+            if d.get(k):
+                out[k] = d[k]
+        for nome in NOMES_RELES:
+            for papel in ("saida", "aux"):
+                if d.get(f"{papel}_{nome}"):
+                    out[f"{papel}_{nome}"] = d[f"{papel}_{nome}"]
+        for k in ("colados", "nao_fecham", "aux_partidos"):
+            if d.get(k):
+                out[k] = list(d[k])
+        if d.get("f2_aberto"):
+            out["f2_aberto"] = True
+        return out
     return {}
 
 
@@ -463,6 +487,14 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
 
     if tipo in I2C:
         return _periferico_i2c(eid, tipo, conector, par, det, nl, amb)
+    if tipo == "can":
+        from . import precarga
+
+        return precarga.periferico_can(eid, conector, par, det)
+    if tipo == "pre_carga":
+        from . import precarga
+
+        return precarga.periferico_pre_carga(eid, conector, par, det, nl, amb)
 
     # Saídas e entradas comandadas/lidas por um GPIO.
     gpio = e.get("gpio")

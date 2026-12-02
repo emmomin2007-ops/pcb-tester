@@ -171,6 +171,9 @@ def valor_si(texto: str) -> float | None:
         return None
     t = texto.strip().split("/")[0].split("(")[0].strip().replace(",", ".").replace("Ω", "").replace("ohm", "")
     m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([pnuµmkKMGRr]?)(\d*)\s*[FHAVfha]?", t)
+    if not m and " " in t:
+        # '330k 1%', '100nF 50V X7R', '2k 100W TO-247': o valor é a primeira palavra
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)([pnuµmkKMGRr]?)(\d*)[FHAVfha]?", t.split()[0])
     if not m:
         return None
     num, mult, frac = m.groups()

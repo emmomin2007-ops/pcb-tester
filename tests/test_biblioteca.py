@@ -113,3 +113,8 @@ def test_blink():
     eletrico.apply(amb, nl, bib, res)
     d1 = next(p for p in amb.perifericos if p.ref == "D1")
     assert d1.ativo == "alto" and 3 < d1.detalhes["eletrico"]["1"]["i_ma"] < 6
+
+
+@pytest.mark.parametrize("texto, valor", [("330k 1%", 330e3), ("3.32k 0.1%", 3320), ("2k 100W TO-247", 2000), ("100nF 50V X7R", 1e-7), ("60.4 1%", 60.4)])
+def test_valor_com_tolerancia_e_tensao(texto, valor):
+    assert B.valor_si(texto) == pytest.approx(valor)

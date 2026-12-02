@@ -267,6 +267,150 @@ def ecra_texto(imagem_hex: str, estado: dict | None = None) -> str:
     return "\n".join("".join(car[(a, b)] for a, b in zip(px[y], px[y + 1])).rstrip() for y in range(0, 64, 2))
 
 
+@dataclass
+class AdcIsoladoModel:
+    """ADC isolado na placa (AMC131M03 no GP-SPI2 do ESP32-S3): mede as tensões do sistema de tração."""
+
+    p: Periferico
+    firmware: bool = False
+    tensoes: dict = field(default_factory=dict)  # canal -> V na entrada do divisor (lado do conector)
+    transicoes: int = 0
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    def ain_uv(self) -> list[float]:
+        out = [0.0, 0.0, 0.0]
+        for c in self.p.detalhes.get("canais", []):
+            out[c["canal"]] = self.tensoes.get(c["canal"], 0.0) * c["ganho"] * 1e6
+        return out
+
+    def card(self) -> dict:
+        partes = [f"CH{c['canal']} {self.tensoes.get(c['canal'], 0.0):.1f} V".replace(".", ",") for c in self.p.detalhes.get("canais", [])]
+        return {
+            "tipo": self.p.tipo, "ref": self.p.ref, "gpio": self.p.detalhes.get("drdy", -1), "local": self.p.local,
+            "conector": "", "detalhes": self.p.detalhes, "aceso": self.firmware, "transicoes": self.transicoes,
+            "texto": " · ".join(partes) if self.firmware else "não responde (QEMU sem o ADC isolado)",
+            "firmware": self.firmware,
+        }
+
+
+@dataclass
+class CanModel:
+    """Nó CAN externo: mensagens periódicas para o firmware e as que o firmware envia."""
+
+    p: Periferico
+    firmware: bool = False
+    ultimas: dict = field(default_factory=dict)  # id -> (t_ms, dados em hex, quantas)
+    transicoes: int = 0
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    @property
+    def periodicos(self) -> list[str]:
+        return list(self.p.detalhes.get("periodicos", []))
+
+    def set(self, valor) -> bool:
+        """"100#01": muda os dados da mensagem periódica com esse ID (ou junta-a, a 100 ms);
+        "100#01@50": com período; lista: substitui todas."""
+        if isinstance(valor, list):
+            novos = [str(v) for v in valor]
+        else:
+            txt = str(valor).strip()
+            ident, _, resto = txt.partition("#")
+            dados, _, per = resto.partition("@")
+            novos, achou = [], False
+            for v in self.periodicos:
+                i2, _, r2 = v.partition("#")
+                d2, _, p2 = r2.partition("@")
+                if i2.lower() == ident.lower():
+                    novos.append(f"{ident}#{dados}@{per or p2}")
+                    achou = True
+                else:
+                    novos.append(v)
+            if not achou:
+                novos.append(f"{ident}#{dados}@{per or 100}")
+        if novos == self.periodicos:
+            return False
+        self.p.detalhes["periodicos"] = novos
+        self.transicoes += 1
+        return True
+
+    def recebidas(self, frames) -> bool:
+        mudou = False
+        for t, ident, dados in frames:
+            antes = self.ultimas.get(ident)
+            self.ultimas[ident] = (t, dados, (antes[2] if antes else 0) + 1)
+            mudou = mudou or antes is None or antes[1] != dados
+        return mudou
+
+    def card(self) -> dict:
+        rx = " · ".join(f"{i}#{d}" for i, (t, d, n) in sorted(self.ultimas.items()))
+        return {
+            "tipo": self.p.tipo, "ref": self.p.ref, "gpio": -1, "local": self.p.local, "conector": self.p.conector,
+            "detalhes": self.p.detalhes, "aceso": self.firmware, "transicoes": self.transicoes,
+            "texto": f"envia {', '.join(self.periodicos) or 'nada'}; recebe {rx or 'nada'}",
+            "recebidas": {i: {"t_ms": t, "dados": d, "n": n} for i, (t, d, n) in self.ultimas.items()},
+            "firmware": self.firmware,
+        }
+
+
+@dataclass
+class TracaoModel:
+    """Sistema de tração fora da placa (precarga.SistemaTracao)."""
+
+    p: Periferico
+    sistema: object = None
+    transicoes: int = 0
+    _ultimo: tuple = ()
+
+    def __post_init__(self):
+        from .precarga import sistema_de
+
+        self.sistema = sistema_de(self.p.detalhes)
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    def set(self, valor) -> bool:
+        """"acumulador_v=400", "f2_aberto=1", "colados=pre,air_mais", ou um dict."""
+        from .precarga import PARAMS_NUM, aplicar_falhas
+
+        if isinstance(valor, str):
+            k, _, v = valor.partition("=")
+            valor = {k.strip(): v.strip()}
+        d = self.p.detalhes
+        for k, v in valor.items():
+            if k in PARAMS_NUM:
+                d[k] = float(str(v).replace(",", "."))
+                setattr(self.sistema, k, d[k])
+            elif k in ("colados", "nao_fecham", "aux_partidos"):
+                d[k] = [x for x in (v.split(",") if isinstance(v, str) else v) if x]
+            elif k == "f2_aberto":
+                d[k] = str(v).lower() not in ("0", "false", "nao", "não", "")
+        aplicar_falhas(self.sistema, d)
+        self.transicoes += 1
+        return True
+
+    def estado(self) -> tuple:
+        s = self.sistema
+        pct = round(100 * s.v_veiculo() / s.acumulador_v) if s.acumulador_v > 0 else 0
+        return tuple(r.fechado for r in s.reles.values()) + (pct // 5,)
+
+    def card(self) -> dict:
+        s = self.sistema
+        reles = ", ".join(f"{n.replace('_mais', '+').replace('_menos', '−').replace('air', 'AIR')} {'fechado' if r.fechado else 'aberto'}" for n, r in s.reles.items())
+        pct = 100 * s.v_veiculo() / s.acumulador_v if s.acumulador_v > 0 else 0
+        texto = f"acumulador {s.acumulador_v:.0f} V · veículo {s.v_veiculo():.0f} V ({pct:.0f} %) · {reles}".replace(".", ",")
+        return {
+            "tipo": self.p.tipo, "ref": self.p.ref, "gpio": -1, "local": self.p.local, "conector": self.p.conector,
+            "detalhes": self.p.detalhes, "aceso": any(r.fechado for r in s.reles.values()), "transicoes": self.transicoes,
+            "texto": texto, "v_acumulador": s.acumulador_v, "v_veiculo": round(s.v_veiculo(), 2),
+            "reles": {n: r.fechado for n, r in s.reles.items()},
+        }
+
+
 ENTRADAS = ("botao", "interruptor", "entrada", "reset", "analogico")
 I2C = ("ecra", "sensor")
 
@@ -274,6 +418,12 @@ I2C = ("ecra", "sensor")
 def make_model(p: Periferico):
     if p.tipo in I2C:
         return I2cModel(p)
+    if p.tipo == "adc_isolado":
+        return AdcIsoladoModel(p)
+    if p.tipo == "can":
+        return CanModel(p)
+    if p.tipo == "pre_carga":
+        return TracaoModel(p)
     if p.tipo in ENTRADAS:
         return InputModel(p)
     if p.detalhes.get("avaria"):  # existe no esquemático, mas o cobre da PCB não o liga
@@ -345,8 +495,15 @@ class Simulacao:
         self.runner.niveis_iniciais = self._niveis()
         self.runner.adc_inicial = self._tensoes()
         self.runner.i2c_inicial = self._i2c()
+        self._passo_tracao(0.0, aplicar=False)
+        self.runner.amc_inicial = self._amc()
+        self.runner.can_inicial = self._can()
         self.runner.start()
         self._marcar_entradas()
+        if any(isinstance(m, (TracaoModel, AdcIsoladoModel)) for m in self.models):
+            threading.Thread(target=self._ver_tracao, daemon=True).start()
+        if any(isinstance(m, CanModel) for m in self.models) and self.runner.can:
+            threading.Thread(target=self._ver_can, daemon=True).start()
         if any(isinstance(m, I2cModel) and m.p.tipo == "ecra" for m in self.models) and self.runner.i2c:
             threading.Thread(target=self._ver_ecra, daemon=True).start()
         if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
@@ -364,6 +521,74 @@ class Simulacao:
             if isinstance(m, InputModel) and m.p.gpio >= 0 and m.analogico:
                 out[m.p.gpio] = min(m.tensao * float(m.p.detalhes.get("divisor", 1.0)), 3.6)
         return out
+
+    def _amc(self) -> dict:
+        m = next((m for m in self.models if isinstance(m, AdcIsoladoModel)), None)
+        if m is None:
+            return {"ativo": False}
+        return {"ativo": True, "drdy": int(m.p.detalhes.get("drdy", -1)), "ain_uv": m.ain_uv()}
+
+    def _can(self) -> dict:
+        m = next((m for m in self.models if isinstance(m, CanModel)), None)
+        return {"ativo": m is not None, "periodicos": m.periodicos if m else []}
+
+    def _passo_tracao(self, dt: float, aplicar: bool = True) -> None:
+        """Um passo do sistema de tração: bobinas pelas saídas low-side e pelo SDC, contactos
+        auxiliares para as entradas da placa e tensões para o ADC isolado."""
+        t = next((m for m in self.models if isinstance(m, TracaoModel)), None)
+        adc = next((m for m in self.models if isinstance(m, AdcIsoladoModel)), None)
+        if t is not None:
+            s = t.sistema
+            saidas = {m.p.conector: m.ativo for m in self.models if isinstance(m, OutputModel) and m.p.conector}
+            sdc_con = t.p.detalhes.get("sdc")
+            sdc = next((m for m in self.models if isinstance(m, InputModel) and m.p.conector == sdc_con), None)
+            sdc_v = sdc.tensao if sdc is not None and sdc.analogico else (12.0 if sdc is None or sdc.ativo else 0.0)
+            s.passo(dt, saidas, sdc_v)
+            if aplicar:
+                for nome, r in s.reles.items():
+                    aux = next((m for m in self.models if isinstance(m, InputModel) and m.p.conector == r.aux), None)
+                    if aux is not None and aux.ativo != s.aux(nome):
+                        self.entrada(aux.p.ref, s.aux(nome))
+            novo = t.estado()
+            if novo != t._ultimo:
+                t._ultimo = novo
+                if aplicar:
+                    self._emit("periferico", t.card())
+        if adc is not None:
+            antes = dict(adc.tensoes)
+            for c in adc.p.detalhes.get("canais", []):
+                v = 0.0
+                if t is not None:
+                    d = t.p.detalhes
+                    if d.get("acumulador") in c["conectores"]:
+                        v = t.sistema.acumulador_v
+                    elif d.get("veiculo") in c["conectores"]:
+                        v = t.sistema.v_veiculo()
+                adc.tensoes[c["canal"]] = v
+            if aplicar and adc.tensoes != antes and self.runner.running():
+                self.runner.set_amc(ain_uv=adc.ain_uv())
+
+    def _ver_tracao(self) -> None:
+        antes = time.monotonic()
+        while self.runner.running():
+            time.sleep(0.001)
+            agora = time.monotonic()
+            try:
+                self._passo_tracao(agora - antes)
+            except Exception:  # noqa: BLE001 — o QEMU a fechar
+                pass
+            antes = agora
+
+    def _ver_can(self) -> None:
+        while self.runner.running():
+            time.sleep(0.1)
+            m = next((m for m in self.models if isinstance(m, CanModel)), None)
+            try:
+                frames = self.runner.can_recebidas()
+            except Exception:  # noqa: BLE001
+                frames = []
+            if m is not None and frames and m.recebidas(frames):
+                self._emit("periferico", m.card())
 
     def _i2c(self) -> dict[str, dict]:
         """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
@@ -450,6 +675,10 @@ class Simulacao:
         for m in self.models:
             if isinstance(m, I2cModel):
                 m.firmware = bool(getattr(self.runner, "i2c", False)) and m.ativo
+            if isinstance(m, AdcIsoladoModel):
+                m.firmware = bool(getattr(self.runner, "amc", False))
+            if isinstance(m, CanModel):
+                m.firmware = bool(getattr(self.runner, "can", False))
             if isinstance(m, InputModel):
                 if m.analogico:
                     m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in sum(adc_gpio(getattr(self.runner, "familia", "esp32")), ())
@@ -517,6 +746,22 @@ class Simulacao:
                 if valor.get("acelerar") is not None:
                     en.acelerar = max(1.0, float(valor["acelerar"]))
                 self.passo_energia(0)
+                self._emit("periferico", m.card())
+                return True
+            if isinstance(m, CanModel) and m.p.ref == ref:
+                if str(valor).strip().lower() in ("desligado", "ligado"):  # fio do CAN cortado / reposto
+                    m.p.detalhes["desligado"] = str(valor).strip().lower() == "desligado"
+                    if self.runner.running():
+                        self.runner.set_can(ativo=not m.p.detalhes["desligado"])
+                    self._emit("periferico", m.card())
+                    return True
+                if m.set(valor):
+                    if self.runner.running():
+                        self.runner.set_can(periodicos=m.periodicos)
+                    self._emit("periferico", m.card())
+                return True
+            if isinstance(m, TracaoModel) and m.p.ref == ref:
+                m.set(valor)
                 self._emit("periferico", m.card())
                 return True
             if isinstance(m, I2cModel) and m.p.ref == ref:

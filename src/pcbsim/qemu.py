@@ -382,6 +382,11 @@ class QemuRunner:
         self.adc_inicial: dict[int, float] = {}  # GPIO -> tensão (V)
         self.i2c = False  # True se este QEMU tem o ecrã e o sensor I2C do pcbsim
         self.i2c_inicial: dict[str, dict] = {}  # "ecra"/"sensor" -> {ativo, endereco, temperatura_c, humidade}
+        # ESP32-S3: ADC isolado no GP-SPI2 e nó CAN do pcbsim (patch do QEMU)
+        self.amc = False
+        self.amc_inicial: dict = {}  # {"ativo", "drdy", "ain_uv": [ch0, ch1, ch2]}
+        self.can = False
+        self.can_inicial: dict = {}  # {"ativo", "periodicos": ["100#01@50", ...]}
 
     def command(self) -> list[str]:
         return [
@@ -442,6 +447,13 @@ class QemuRunner:
             self.i2c = len(self._i2c_paths) == 2
             for tipo, cfg in self.i2c_inicial.items():
                 self.set_i2c(tipo, **cfg)
+            if self.familia == "esp32s3":
+                self.amc = self._qmp.has_property("/machine/soc/pcbsim-amc", "pcbsim-ativo") if self._qom_existe("/machine/soc/pcbsim-amc") else False
+                self.can = self._qmp.has_property("/machine/soc/pcbsim-can", "pcbsim-ativo") if self._qom_existe("/machine/soc/pcbsim-can") else False
+                if self.amc and self.amc_inicial:
+                    self.set_amc(**self.amc_inicial)
+                if self.can and self.can_inicial:
+                    self.set_can(**self.can_inicial)
             self._qmp.cmd("cont")
         except (OSError, QemuError) as e:
             self.stop()
@@ -521,6 +533,57 @@ class QemuRunner:
         if humidade is not None:
             self._qmp.cmd("qom-set", path=caminho, property="pcbsim-humidade", value=round(humidade * 1000))
         return True
+
+    def _qom_existe(self, caminho: str) -> bool:
+        pai, nome = caminho.rsplit("/", 1)
+        try:
+            return any(i.get("name") == nome for i in self._qmp.cmd("qom-list", path=pai) or [])
+        except QemuError:
+            return False
+
+    def set_amc(self, ativo: bool | None = None, drdy: int | None = None, ain_uv: list | None = None) -> bool:
+        """ADC isolado (AMC131M03) no GP-SPI2 do S3: ligado, GPIO do /DRDY e tensão em cada entrada (µV)."""
+        if not self.amc or self._qmp is None:
+            return False
+        caminho = "/machine/soc/pcbsim-amc"
+        if drdy is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-drdy", value=int(drdy))
+        for ch, uv in enumerate(ain_uv or []):
+            if uv is not None:
+                self._qmp.cmd("qom-set", path=caminho, property=f"pcbsim-ain{ch}-uv", value=int(max(-2**31, min(2**31 - 1, round(uv)))))
+        if ativo is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-ativo", value=bool(ativo))
+        return True
+
+    def set_can(self, ativo: bool | None = None, periodicos: list[str] | None = None) -> bool:
+        """Nó CAN do pcbsim: ligado ao barramento e mensagens periódicas ("100#01@50")."""
+        if not self.can or self._qmp is None:
+            return False
+        caminho = "/machine/soc/pcbsim-can"
+        if periodicos is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-periodicos", value=";".join(periodicos))
+        if ativo is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-ativo", value=bool(ativo))
+        return True
+
+    def can_enviar(self, frame: str) -> bool:
+        if not self.can or self._qmp is None:
+            return False
+        self._qmp.cmd("qom-set", path="/machine/soc/pcbsim-can", property="pcbsim-enviar", value=frame)
+        return True
+
+    def can_recebidas(self) -> list[tuple[int, str, str]]:
+        """Mensagens que o firmware enviou desde a última leitura: (t_ms, id, dados em hex)."""
+        if not self.can or self._qmp is None:
+            return []
+        txt = self._qmp.cmd("qom-get", path="/machine/soc/pcbsim-can", property="pcbsim-recebidas") or ""
+        out = []
+        for item in txt.split(";"):
+            if ":" in item and "#" in item:
+                t, resto = item.split(":", 1)
+                ident, dados = resto.split("#", 1)
+                out.append((int(t), ident, dados))
+        return out
 
     def ler_ecra(self, versao_vista: int = -1) -> tuple[dict, bytes | None] | None:
         """Estado do ecrã e a imagem (1024 bytes), só se mudou desde `versao_vista`."""

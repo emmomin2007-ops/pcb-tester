@@ -1,5 +1,5 @@
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..fbc6be1 100644
+index 5e25782..948014e 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
 @@ -3,6 +3,9 @@
@@ -23,7 +23,7 @@ index 5e25782..fbc6be1 100644
  #include "hw/hw.h"
  #include "hw/sysbus.h"
  #include "hw/registerfields.h"
-@@ -19,7 +24,121 @@
+@@ -19,7 +24,141 @@
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32_gpio.h"
  
@@ -57,12 +57,32 @@ index 5e25782..fbc6be1 100644
 +    /* Output-enabled pins loop back; undriven pins reflect the external
 +     * level set by pcbsim, or the pull-up state when there is none */
 +    uint32_t ext = (s->ext_in & s->ext_mask) | (s->gpio_pullup & ~s->ext_mask);
++    uint32_t dm = (uint32_t)s->dev_mask;
++    ext = (ext & ~dm) | ((uint32_t)s->dev_in & dm);
 +    return (s->gpio_out & s->gpio_enable) | (ext & ~s->gpio_enable);
 +}
 +
 +static uint32_t esp32_gpio_in1(Esp32GpioState *s)
 +{
-+    return s->ext_in1 & s->ext_mask1;
++    uint32_t dm = (uint32_t)(s->dev_mask >> 32);
++    return (s->ext_in1 & s->ext_mask1 & ~dm) | ((uint32_t)(s->dev_in >> 32) & dm);
++}
++
++static void esp32_gpio_eval(Esp32GpioState *s);
++
++void esp32_gpio_set_dev_level(Esp32GpioState *s, int pin, int level)
++{
++    if (pin < 0 || pin >= 64) {
++        return;
++    }
++    uint64_t bit = 1ULL << pin;
++    if (level < 0) {
++        s->dev_mask &= ~bit;
++    } else {
++        s->dev_mask |= bit;
++        s->dev_in = level ? (s->dev_in | bit) : (s->dev_in & ~bit);
++    }
++    esp32_gpio_eval(s);
 +}
 +
 +static void esp32_gpio_update_irq(Esp32GpioState *s)
@@ -78,7 +98,7 @@ index 5e25782..fbc6be1 100644
 +    }
 +    qemu_set_irq(s->irq, on);
 +}
-+
+ 
 +static void esp32_gpio_set_status(Esp32GpioState *s, int pin)
 +{
 +    if (pin < 32) {
@@ -87,7 +107,7 @@ index 5e25782..fbc6be1 100644
 +        s->status1 |= 1u << (pin - 32);
 +    }
 +}
- 
++
 +/* Avalia os níveis: flancos e níveis que acendem o estado das interrupções. */
 +static void esp32_gpio_eval(Esp32GpioState *s)
 +{
@@ -145,7 +165,7 @@ index 5e25782..fbc6be1 100644
  
  static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
  {
-@@ -33,9 +152,21 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -33,9 +172,21 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
      } else if (s->enable_off && addr == s->enable_off) {
          r = s->gpio_enable;
      } else if (s->in_off && addr == s->in_off) {
@@ -170,7 +190,7 @@ index 5e25782..fbc6be1 100644
      }
  
      return r;
-@@ -58,7 +189,24 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
+@@ -58,7 +209,24 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
          s->gpio_enable |= (uint32_t)value;
      } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
          s->gpio_enable &= ~(uint32_t)value;
@@ -195,7 +215,7 @@ index 5e25782..fbc6be1 100644
  }
  
  static const MemoryRegionOps gpio_ops = {
-@@ -98,8 +246,231 @@ static const MemoryRegionOps iomux_ops = {
+@@ -98,8 +266,231 @@ static const MemoryRegionOps iomux_ops = {
      .endianness = DEVICE_LITTLE_ENDIAN,
  };
  
@@ -427,7 +447,7 @@ index 5e25782..fbc6be1 100644
  }
  
  static void esp32_gpio_realize(DeviceState *dev, Error **errp)
-@@ -123,7 +494,23 @@ static void esp32_gpio_init(Object *obj)
+@@ -123,7 +514,23 @@ static void esp32_gpio_init(Object *obj)
                            TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
  
@@ -504,10 +524,42 @@ index c3cf32e..2b66c52 100644
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
 diff --git a/hw/xtensa/esp32s3.c b/hw/xtensa/esp32s3.c
-index 5a60acf..8077084 100644
+index 5a60acf..ac47ceb 100644
 --- a/hw/xtensa/esp32s3.c
 +++ b/hw/xtensa/esp32s3.c
-@@ -756,6 +756,16 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -387,6 +387,11 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
+                                 qdev_get_gpio_in_named(flash_dev, SSI_GPIO_CS, 0));
+ }
+ 
++/* pcbsim: hw/xtensa/pcbsim_spi2.c */
++void pcbsim_spi2_liga_gpio(DeviceState *dev, Esp32GpioState *gpio);
++/* pcbsim: hw/xtensa/pcbsim_can.c */
++void pcbsim_can_liga(Object *no, CanBusState *bus);
++
+ static void esp32s3_machine_init_psram(Esp32s3SocState *ms, uint32_t size_mbytes)
+ {
+     /* PSRAM attached to SPI1, CS1 */
+@@ -553,6 +558,19 @@ static void esp32s3_soc_realize(DeviceState *dev, Error **errp)
+ 
+     qemu_register_reset((QEMUResetHandler*) esp32s3_soc_reset, dev);
+ 
++    /* pcbsim: barramento CAN com o TWAI e um nó comandado por QMP (pcbsim_can.c),
++     * a não ser que já venha um barramento da linha de comando */
++    if (object_property_get_link(OBJECT(&s->twai), "canbus", &error_abort) == NULL) {
++        Object *bus = object_new(TYPE_CAN_BUS);
++        object_property_add_child(OBJECT(s), "pcbsim-canbus", bus);
++        object_unref(bus);
++        object_property_set_link(OBJECT(&s->twai), "canbus", bus, &error_fatal);
++        Object *no = object_new("pcbsim-can-no");
++        object_property_add_child(OBJECT(s), "pcbsim-can", no);
++        object_unref(no);
++        pcbsim_can_liga(no, CAN_BUS(bus));
++    }
++
+     /* TWAI realization */
+     {
+         /* Initialize and realize the TWAI device */
+@@ -756,6 +774,16 @@ static void esp32s3_machine_init(MachineState *machine)
      object_initialize_child(OBJECT(ss), "efuse", &ss->efuse, TYPE_ESP32S3_EFUSE);
      object_initialize_child(OBJECT(ss), "jtag", &ss->jtag, TYPE_ESP32C3_JTAG);
      object_initialize_child(OBJECT(ss), "gpio", &ss->gpio, TYPE_ESP32S3_GPIO);
@@ -524,21 +576,29 @@ index 5a60acf..8077084 100644
      object_initialize_child(OBJECT(ss), "rng", &ss->rng, TYPE_ESP32S3_RNG);
  
      object_initialize_child(OBJECT(ss), "clock", &ss->clock, TYPE_ESP32S3_CLOCK);
-@@ -889,6 +899,9 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -889,6 +917,17 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
 +        /* pcbsim: ADC em modo RTC (bloco SENS), lido com as tensões postas em "pcbsim-adc" */
 +        MemoryRegion *sens = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 3);
 +        memory_region_add_subregion_overlap(sys_mem, DR_REG_SENS_BASE, sens, 1);
++
++        /* pcbsim: GP-SPI2 com um AMC131M03 (só responde com "pcbsim-ativo") */
++        DeviceState *amc = qdev_new("pcbsim-spi2-amc");
++        object_property_add_child(OBJECT(ss), "pcbsim-amc", OBJECT(amc));
++        sysbus_realize_and_unref(SYS_BUS_DEVICE(amc), &error_fatal);
++        pcbsim_spi2_liga_gpio(amc, &ss->gpio.parent);
++        memory_region_add_subregion_overlap(sys_mem, DR_REG_SPI2_BASE,
++                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(amc), 0), 1);
      }
  
      {
 diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
-index c1deccb..67b89d4 100644
+index c1deccb..d06428e 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -7,7 +7,7 @@ xtensa_ss.add(files(
+@@ -7,11 +7,13 @@ xtensa_ss.add(files(
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_XTFPGA', if_true: files('xtfpga.c'))
@@ -547,6 +607,279 @@ index c1deccb..67b89d4 100644
  xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
    'esp32s3_clk.c',
    'esp32s3_intc.c',
+   'esp32s3.c',
++  'pcbsim_spi2.c',
++  'pcbsim_can.c',
+ ))
+ 
+ hw_arch += {'xtensa': xtensa_ss}
+diff --git a/hw/xtensa/pcbsim_can.c b/hw/xtensa/pcbsim_can.c
+new file mode 100644
+index 0000000..b37a2ea
+--- /dev/null
++++ b/hw/xtensa/pcbsim_can.c
+@@ -0,0 +1,261 @@
++/*
++ * pcbsim: outro nó no barramento CAN do ESP32-S3 (TWAI), comandado por QMP.
++ *
++ * Faz de "resto do carro": envia mensagens periódicas (ex.: o comando de uma
++ * placa Ready-to-Drive) e guarda as que o firmware envia, para o pcbsim as
++ * mostrar no painel. Em /machine/soc/pcbsim-can:
++ *
++ *  - pcbsim-ativo (bool): ligado ao barramento (desligado = fio do CAN cortado);
++ *  - pcbsim-periodicos (texto): "100#01@50;200#0102@100" = ID em hexadecimal,
++ *    dados em hexadecimal e período em ms; um ID começado por "x" é estendido;
++ *  - pcbsim-enviar (texto, só escrita): "100#02" envia uma vez;
++ *  - pcbsim-recebidas (texto, só leitura): as mensagens recebidas desde a última
++ *    leitura, "t_ms:ID#dados;..." (ler esvazia a lista).
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qemu/module.h"
++#include "qapi/error.h"
++#include "net/can_emu.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_CAN "pcbsim-can-no"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimCan, PCBSIM_CAN)
++
++#define MAX_PER 8
++#define MAX_RX 256
++
++typedef struct {
++    qemu_can_frame f;
++    int64_t periodo_ns;
++    int64_t proximo_ns;
++} Periodico;
++
++struct PcbsimCan {
++    Object parent_obj;
++    CanBusClientState cliente;
++    bool ligado_ao_bus;
++    bool ativo;
++    Periodico per[MAX_PER];
++    int n_per;
++    GString *rx;
++    int n_rx;
++    QEMUTimer *timer;
++};
++
++static bool no_can_receive(CanBusClientState *c)
++{
++    return true;
++}
++
++static ssize_t no_receive(CanBusClientState *c, const qemu_can_frame *frames, size_t n)
++{
++    PcbsimCan *s = container_of(c, PcbsimCan, cliente);
++    if (!s->ativo) {
++        return n;
++    }
++    int64_t t = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
++    for (size_t i = 0; i < n && s->n_rx < MAX_RX; i++) {
++        const qemu_can_frame *f = &frames[i];
++        if (f->can_id & QEMU_CAN_ERR_FLAG) {
++            continue;
++        }
++        bool ext = f->can_id & QEMU_CAN_EFF_FLAG;
++        g_string_append_printf(s->rx, "%s%" PRId64 ":%s%X#", s->rx->len ? ";" : "", t, ext ? "x" : "",
++                               f->can_id & (ext ? QEMU_CAN_EFF_MASK : QEMU_CAN_SFF_MASK));
++        if (f->can_id & QEMU_CAN_RTR_FLAG) {
++            g_string_append(s->rx, "R");
++        }
++        for (int b = 0; b < MIN(f->can_dlc, 8); b++) {
++            g_string_append_printf(s->rx, "%02X", f->data[b]);
++        }
++        s->n_rx++;
++    }
++    return n;
++}
++
++static CanBusClientInfo no_info = {
++    .can_receive = no_can_receive,
++    .receive = no_receive,
++};
++
++/* "100#0102" -> frame; devolve falso se o texto estiver errado */
++static bool le_frame(const char *txt, qemu_can_frame *f)
++{
++    memset(f, 0, sizeof(*f));
++    bool ext = false;
++    if (*txt == 'x' || *txt == 'X') {
++        ext = true;
++        txt++;
++    }
++    char *fim;
++    unsigned long id = strtoul(txt, &fim, 16);
++    if (fim == txt || *fim != '#' || id > (ext ? QEMU_CAN_EFF_MASK : QEMU_CAN_SFF_MASK)) {
++        return false;
++    }
++    f->can_id = id | (ext ? QEMU_CAN_EFF_FLAG : 0);
++    const char *d = fim + 1;
++    int n = 0;
++    while (isxdigit(d[0]) && isxdigit(d[1]) && n < 8) {
++        char b[3] = {d[0], d[1], 0};
++        f->data[n++] = strtoul(b, NULL, 16);
++        d += 2;
++    }
++    if (*d && *d != '@') {
++        return false;
++    }
++    f->can_dlc = n;
++    return true;
++}
++
++static void no_envia(PcbsimCan *s, const qemu_can_frame *f)
++{
++    if (s->ativo && s->ligado_ao_bus) {
++        can_bus_client_send(&s->cliente, f, 1);
++    }
++}
++
++static void no_rearma(PcbsimCan *s)
++{
++    int64_t prox = INT64_MAX;
++    for (int i = 0; i < s->n_per; i++) {
++        prox = MIN(prox, s->per[i].proximo_ns);
++    }
++    if (prox == INT64_MAX) {
++        timer_del(s->timer);
++    } else {
++        timer_mod(s->timer, prox);
++    }
++}
++
++static void no_tick(void *opaque)
++{
++    PcbsimCan *s = opaque;
++    int64_t agora = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    for (int i = 0; i < s->n_per; i++) {
++        Periodico *p = &s->per[i];
++        if (p->proximo_ns <= agora) {
++            no_envia(s, &p->f);
++            p->proximo_ns = agora + p->periodo_ns;
++        }
++    }
++    no_rearma(s);
++}
++
++static void set_periodicos(Object *obj, const char *valor, Error **errp)
++{
++    PcbsimCan *s = PCBSIM_CAN(obj);
++    Periodico novos[MAX_PER];
++    int n = 0;
++    gchar **partes = g_strsplit(valor, ";", -1);
++    int64_t agora = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    for (gchar **p = partes; *p; p++) {
++        if (!**p) {
++            continue;
++        }
++        const char *arroba = strchr(*p, '@');
++        unsigned ms = arroba ? strtoul(arroba + 1, NULL, 10) : 0;
++        if (n >= MAX_PER || !arroba || ms == 0 || !le_frame(*p, &novos[n].f)) {
++            error_setg(errp, "pcbsim-periodicos: esperava ID#dados@ms, não '%s'", *p);
++            g_strfreev(partes);
++            return;
++        }
++        novos[n].periodo_ns = (int64_t)ms * 1000000;
++        novos[n].proximo_ns = agora;
++        /* Uma mensagem que já existia mantém a fase (mudar os dados não a atrasa) */
++        for (int i = 0; i < s->n_per; i++) {
++            if (s->per[i].f.can_id == novos[n].f.can_id && s->per[i].periodo_ns == novos[n].periodo_ns) {
++                novos[n].proximo_ns = s->per[i].proximo_ns;
++            }
++        }
++        n++;
++    }
++    g_strfreev(partes);
++    memcpy(s->per, novos, sizeof(novos[0]) * n);
++    s->n_per = n;
++    no_rearma(s);
++}
++
++static char *get_periodicos(Object *obj, Error **errp)
++{
++    PcbsimCan *s = PCBSIM_CAN(obj);
++    GString *g = g_string_new("");
++    for (int i = 0; i < s->n_per; i++) {
++        qemu_can_frame *f = &s->per[i].f;
++        g_string_append_printf(g, "%s%X#", i ? ";" : "", f->can_id & QEMU_CAN_EFF_MASK);
++        for (int b = 0; b < f->can_dlc; b++) {
++            g_string_append_printf(g, "%02X", f->data[b]);
++        }
++        g_string_append_printf(g, "@%" PRId64, s->per[i].periodo_ns / 1000000);
++    }
++    return g_string_free(g, false);
++}
++
++static void set_enviar(Object *obj, const char *valor, Error **errp)
++{
++    qemu_can_frame f;
++    if (!le_frame(valor, &f)) {
++        error_setg(errp, "pcbsim-enviar: esperava ID#dados, não '%s'", valor);
++        return;
++    }
++    no_envia(PCBSIM_CAN(obj), &f);
++}
++
++static char *get_recebidas(Object *obj, Error **errp)
++{
++    PcbsimCan *s = PCBSIM_CAN(obj);
++    char *r = g_strdup(s->rx->str);
++    g_string_truncate(s->rx, 0);
++    s->n_rx = 0;
++    return r;
++}
++
++static bool get_ativo(Object *obj, Error **errp)
++{
++    return PCBSIM_CAN(obj)->ativo;
++}
++
++static void set_ativo(Object *obj, bool v, Error **errp)
++{
++    PCBSIM_CAN(obj)->ativo = v;
++}
++
++static void pcbsim_can_init(Object *obj)
++{
++    PcbsimCan *s = PCBSIM_CAN(obj);
++    s->rx = g_string_new("");
++    s->cliente.info = &no_info;
++    s->cliente.model = g_strdup("pcbsim");
++    s->cliente.name = g_strdup("pcbsim-can");
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, no_tick, s);
++    object_property_add_bool(obj, "pcbsim-ativo", get_ativo, set_ativo);
++    object_property_add_str(obj, "pcbsim-periodicos", get_periodicos, set_periodicos);
++    object_property_add_str(obj, "pcbsim-enviar", NULL, set_enviar);
++    object_property_add_str(obj, "pcbsim-recebidas", get_recebidas, NULL);
++}
++
++void pcbsim_can_liga(Object *no, CanBusState *bus);
++void pcbsim_can_liga(Object *no, CanBusState *bus)
++{
++    PcbsimCan *s = PCBSIM_CAN(no);
++    if (can_bus_insert_client(bus, &s->cliente) == 0) {
++        s->ligado_ao_bus = true;
++    }
++}
++
++static const TypeInfo pcbsim_can_info = {
++    .name = TYPE_PCBSIM_CAN,
++    .parent = TYPE_OBJECT,
++    .instance_size = sizeof(PcbsimCan),
++    .instance_init = pcbsim_can_init,
++};
++
++static void pcbsim_can_register_types(void)
++{
++    type_register_static(&pcbsim_can_info);
++}
++
++type_init(pcbsim_can_register_types)
 diff --git a/hw/xtensa/pcbsim_i2c.c b/hw/xtensa/pcbsim_i2c.c
 new file mode 100644
 index 0000000..9fddb57
@@ -996,11 +1329,395 @@ index 0000000..9fddb57
 +};
 +
 +DEFINE_TYPES(pcbsim_i2c_types)
+diff --git a/hw/xtensa/pcbsim_spi2.c b/hw/xtensa/pcbsim_spi2.c
+new file mode 100644
+index 0000000..9e7c3a4
+--- /dev/null
++++ b/hw/xtensa/pcbsim_spi2.c
+@@ -0,0 +1,378 @@
++/*
++ * pcbsim: GP-SPI2 (FSPI) do ESP32-S3 em modo mestre, só com o que o Arduino e o
++ * ESP-IDF usam numa transferência feita pelo CPU (sem DMA), e um AMC131M03 (TI,
++ * ADC delta-sigma isolado de 3 canais) ligado como escravo.
++ *
++ * SPI: CMD (0x00) com USR (bit 24) e UPDATE (bit 23), MS_DLEN (0x1C) e o buffer
++ * W0..W15 (0x98..0xD4). Ao pôr USR a 1 faz-se a transferência inteira: os bytes
++ * de W0.. vão para o escravo e a resposta fica no mesmo buffer; USR volta a 0.
++ * Os outros registos guardam o que se escreve. Cada transferência é uma frame do
++ * AMC131M03 (o /CS é um GPIO comandado pelo firmware à volta da transferência).
++ *
++ * AMC131M03 (SBAS994): palavras de 24 bits, frame de 5 palavras (resposta, CH0,
++ * CH1, CH2, CRC). Comandos NULL, RESET, RREG e WREG de um registo; a resposta a
++ * um comando sai na frame seguinte. Registos ID, STATUS, MODE, CLOCK, GAIN, CFG,
++ * CHn_CFG e DCDC_CTRL. O lado isolado só converte com DCDC_EN = 1: até lá o
++ * STATUS tem SEC_FAIL (latched, limpa-se ao ler). Taxa = 4,096 MHz / OSR. O pino
++ * /DRDY (GPIO "pcbsim-drdy") vai a 0 com uma amostra nova e volta a 1 quando se
++ * lê uma frame. CRC de saída CCITT (semente FFFFh) sobre resposta + 3 canais.
++ *
++ * Propriedades (QMP, em /machine/soc/pcbsim-amc): pcbsim-ativo (bool),
++ * pcbsim-drdy (GPIO do /DRDY, -1 = nenhum), pcbsim-ain0-uv / pcbsim-ain1-uv /
++ * pcbsim-ain2-uv (tensão diferencial em cada entrada, µV), pcbsim-estado (texto).
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qemu/module.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "hw/sysbus.h"
++#include "hw/gpio/esp32_gpio.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_SPI2 "pcbsim-spi2-amc"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimSpi2, PCBSIM_SPI2)
++
++#define SPI_CMD      0x00
++#define SPI_USR      (1u << 24)
++#define SPI_UPDATE   (1u << 23)
++#define SPI_MS_DLEN  0x1c
++#define SPI_W0       0x98
++#define SPI_NWORDS   16
++
++#define AMC_NREGS    0x40
++#define AMC_ID       0x00
++#define AMC_STATUS   0x01
++#define AMC_MODE     0x02
++#define AMC_CLOCK    0x03
++#define AMC_DCDC     0x31
++
++#define ST_SEC_FAIL  (1u << 6)
++#define ST_RESET     (1u << 10)
++
++struct PcbsimSpi2 {
++    SysBusDevice parent_obj;
++    MemoryRegion iomem;
++    uint32_t regs[0x1000 / 4];
++
++    Esp32GpioState *gpio;     /* para o pino /DRDY */
++    int32_t drdy_pin;
++    bool ativo;
++
++    /* AMC131M03 */
++    uint16_t amc[AMC_NREGS];
++    uint16_t resposta;        /* palavra de resposta da próxima frame */
++    bool sec_fail_latched;
++    bool drdy_baixo;
++    int32_t ain_uv[3];
++    int32_t amostra[3];       /* códigos de 24 bits da última conversão */
++    uint64_t n_amostras;
++    uint64_t n_frames;
++    QEMUTimer *timer;
++};
++
++/* ------------------------------------------------------------------------- */
++/* AMC131M03 */
++
++static void amc_drdy(PcbsimSpi2 *s, bool baixo)
++{
++    s->drdy_baixo = baixo;
++    if (s->gpio && s->drdy_pin >= 0) {
++        esp32_gpio_set_dev_level(s->gpio, s->drdy_pin, baixo ? 0 : 1);
++    }
++}
++
++static bool amc_converte(PcbsimSpi2 *s)
++{
++    return s->ativo && (s->amc[AMC_DCDC] & 1);
++}
++
++static int64_t amc_periodo_ns(PcbsimSpi2 *s)
++{
++    static const int osr[8] = {128, 256, 512, 1024, 2048, 4096, 8192, 16384};
++    int o = osr[(s->amc[AMC_CLOCK] >> 2) & 7];
++    return (int64_t)o * 1000000000LL / 4096000;
++}
++
++static void amc_reset(PcbsimSpi2 *s)
++{
++    memset(s->amc, 0, sizeof(s->amc));
++    s->amc[AMC_ID] = 0x2310;         /* CHANCNT = 3 */
++    s->amc[AMC_STATUS] = ST_RESET;
++    s->amc[AMC_MODE] = 0x0510;
++    s->amc[AMC_CLOCK] = 0x070e;      /* 3 canais, OSR 1024, alta resolução */
++    s->amc[0x04] = 0x0000;           /* GAIN */
++    s->amc[0x06] = 0x0600;           /* CFG */
++    s->resposta = 0xff20 | ST_RESET; /* resposta típica logo após o reset */
++    s->sec_fail_latched = true;
++    s->n_amostras = 0;
++    memset(s->amostra, 0, sizeof(s->amostra));
++    amc_drdy(s, false);
++}
++
++static int32_t amc_codigo(int32_t uv)
++{
++    /* Fundo de escala ±1,2 V com ganho 1: 2^23 códigos */
++    int64_t c = (int64_t)uv * 8388608LL / 1200000LL;
++    if (c > 8388607) {
++        c = 8388607;
++    } else if (c < -8388608) {
++        c = -8388608;
++    }
++    return (int32_t)c;
++}
++
++static void amc_tick(void *opaque)
++{
++    PcbsimSpi2 *s = opaque;
++    if (amc_converte(s)) {
++        uint16_t clock = s->amc[AMC_CLOCK];
++        for (int ch = 0; ch < 3; ch++) {
++            bool en = (clock >> (8 + ch)) & 1;
++            /* CHn_CFG com MUX = 01: entradas em curto */
++            bool curto = (s->amc[0x09 + 5 * ch] & 3) == 1;
++            s->amostra[ch] = (en && !curto) ? amc_codigo(s->ain_uv[ch]) : 0;
++        }
++        s->n_amostras++;
++        s->amc[AMC_STATUS] |= 0x7;   /* DRDY0..2 */
++        amc_drdy(s, true);
++    }
++    timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + amc_periodo_ns(s));
++}
++
++static uint16_t amc_status(PcbsimSpi2 *s)
++{
++    uint16_t st = s->amc[AMC_STATUS] & ~ST_SEC_FAIL;
++    if (s->sec_fail_latched) {
++        st |= ST_SEC_FAIL;
++    }
++    st |= 0xff00 & 0x0300;           /* WLENGTH = 01 (24 bits) */
++    return st;
++}
++
++static uint16_t amc_crc(const uint8_t *d, int n)
++{
++    uint16_t crc = 0xffff;
++    for (int i = 0; i < n; i++) {
++        crc ^= (uint16_t)d[i] << 8;
++        for (int b = 0; b < 8; b++) {
++            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
++        }
++    }
++    return crc;
++}
++
++/* Uma frame: `n` bytes em `buf` (escritos pelo mestre), substituídos pela resposta. */
++static void amc_frame(PcbsimSpi2 *s, uint8_t *buf, int n)
++{
++    s->n_frames++;
++    if (!s->ativo) {
++        memset(buf, 0xff, n);        /* ninguém a responder: MISO em pull-up */
++        return;
++    }
++    uint16_t cmd = n >= 2 ? (uint16_t)(buf[0] << 8 | buf[1]) : 0;
++    uint16_t dado = n >= 5 ? (uint16_t)(buf[3] << 8 | buf[4]) : 0;
++
++    /* Saída desta frame: a resposta ao comando anterior e a última conversão */
++    uint8_t out[15] = {0};
++    out[0] = s->resposta >> 8;
++    out[1] = s->resposta & 0xff;
++    for (int ch = 0; ch < 3; ch++) {
++        uint32_t v = (uint32_t)s->amostra[ch] & 0xffffff;
++        out[3 + 3 * ch] = v >> 16;
++        out[4 + 3 * ch] = v >> 8;
++        out[5 + 3 * ch] = v;
++    }
++    uint16_t crc = amc_crc(out, 12);
++    out[12] = crc >> 8;
++    out[13] = crc & 0xff;
++    for (int i = 0; i < n; i++) {
++        buf[i] = i < 15 ? out[i] : 0;
++    }
++    /* Ler a frame limpa os DRDY e a linha /DRDY volta a 1 */
++    s->amc[AMC_STATUS] &= ~0x7;
++    amc_drdy(s, false);
++
++    /* Comando desta frame: prepara a resposta da seguinte */
++    uint16_t resp;
++    if ((cmd & 0xe000) == 0xa000) {                 /* RREG */
++        int a = (cmd >> 7) & 0x3f;
++        resp = (a == AMC_STATUS) ? amc_status(s) : s->amc[a];
++        if (a == AMC_STATUS) {
++            s->sec_fail_latched = !amc_converte(s);
++            s->amc[AMC_STATUS] &= ~ST_RESET;
++        }
++    } else if ((cmd & 0xe000) == 0x6000) {          /* WREG (um registo) */
++        int a = (cmd >> 7) & 0x3f;
++        if (a != AMC_ID && a != AMC_STATUS) {
++            bool dcdc_antes = s->amc[AMC_DCDC] & 1;
++            s->amc[a] = dado;
++            if (a == AMC_DCDC && !dcdc_antes && (dado & 1)) {
++                /* o lado isolado arranca: a próxima leitura do STATUS ainda mostra o
++                 * SEC_FAIL latched, as seguintes já não */
++                timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + amc_periodo_ns(s));
++            }
++        }
++        resp = 0x4000 | (cmd & 0x1f80);
++    } else if (cmd == 0x0011) {                     /* RESET */
++        amc_reset(s);
++        resp = 0xff23;
++    } else {                                        /* NULL e outros */
++        resp = amc_status(s);
++        s->sec_fail_latched = !amc_converte(s);
++        s->amc[AMC_STATUS] &= ~ST_RESET;
++    }
++    s->resposta = resp;
++}
++
++/* ------------------------------------------------------------------------- */
++/* GP-SPI2 */
++
++static uint64_t spi2_read(void *opaque, hwaddr addr, unsigned size)
++{
++    PcbsimSpi2 *s = opaque;
++    return addr < sizeof(s->regs) ? s->regs[addr / 4] : 0;
++}
++
++static void spi2_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
++{
++    PcbsimSpi2 *s = opaque;
++    if (addr >= sizeof(s->regs)) {
++        return;
++    }
++    if (addr == SPI_CMD) {
++        value &= ~(uint64_t)SPI_UPDATE;              /* a sincronização é imediata */
++        if (value & SPI_USR) {
++            int bits = (s->regs[SPI_MS_DLEN / 4] & 0x3ffff) + 1;
++            int n = MIN((bits + 7) / 8, SPI_NWORDS * 4);
++            uint8_t buf[SPI_NWORDS * 4];
++            for (int i = 0; i < n; i++) {
++                buf[i] = s->regs[SPI_W0 / 4 + i / 4] >> (8 * (i % 4));
++            }
++            amc_frame(s, buf, n);
++            for (int i = 0; i < n; i++) {
++                uint32_t *w = &s->regs[SPI_W0 / 4 + i / 4];
++                *w = (*w & ~(0xffu << (8 * (i % 4)))) | ((uint32_t)buf[i] << (8 * (i % 4)));
++            }
++            value &= ~(uint64_t)SPI_USR;
++        }
++    }
++    s->regs[addr / 4] = value;
++}
++
++static const MemoryRegionOps spi2_ops = {
++    .read = spi2_read,
++    .write = spi2_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4,
++    .valid.max_access_size = 4,
++};
++
++/* ------------------------------------------------------------------------- */
++/* Propriedades */
++
++static bool get_ativo(Object *obj, Error **errp)
++{
++    return PCBSIM_SPI2(obj)->ativo;
++}
++
++static void set_ativo(Object *obj, bool v, Error **errp)
++{
++    PcbsimSpi2 *s = PCBSIM_SPI2(obj);
++    s->ativo = v;
++    if (!v) {
++        amc_drdy(s, false);
++    }
++}
++
++static void get_i32(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    visit_type_int32(v, name, (int32_t *)opaque, errp);
++}
++
++static void set_i32(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    int32_t x;
++    if (visit_type_int32(v, name, &x, errp)) {
++        *(int32_t *)opaque = x;
++    }
++}
++
++static void set_drdy(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    PcbsimSpi2 *s = PCBSIM_SPI2(obj);
++    int32_t x;
++    if (!visit_type_int32(v, name, &x, errp)) {
++        return;
++    }
++    if (x >= ESP_GPIO_MAX_PINS) {
++        error_setg(errp, "pcbsim-drdy: GPIO %d fora da gama", x);
++        return;
++    }
++    if (s->gpio && s->drdy_pin >= 0 && s->drdy_pin != x) {
++        esp32_gpio_set_dev_level(s->gpio, s->drdy_pin, -1);   /* larga o pino antigo */
++    }
++    s->drdy_pin = x;
++    amc_drdy(s, s->drdy_baixo);
++}
++
++static char *get_estado(Object *obj, Error **errp)
++{
++    PcbsimSpi2 *s = PCBSIM_SPI2(obj);
++    return g_strdup_printf("ativo=%d,dcdc=%d,clock=0x%04x,amostras=%" PRIu64 ",frames=%" PRIu64
++                           ",ch0=%d,ch1=%d,ch2=%d",
++                           s->ativo, s->amc[AMC_DCDC] & 1, s->amc[AMC_CLOCK], s->n_amostras,
++                           s->n_frames, s->amostra[0], s->amostra[1], s->amostra[2]);
++}
++
++static void pcbsim_spi2_reset(DeviceState *dev)
++{
++    PcbsimSpi2 *s = PCBSIM_SPI2(dev);
++    memset(s->regs, 0, sizeof(s->regs));
++    amc_reset(s);
++}
++
++static void pcbsim_spi2_init(Object *obj)
++{
++    PcbsimSpi2 *s = PCBSIM_SPI2(obj);
++    memory_region_init_io(&s->iomem, obj, &spi2_ops, s, TYPE_PCBSIM_SPI2, 0x1000);
++    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
++    s->drdy_pin = -1;
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, amc_tick, s);
++    object_property_add_bool(obj, "pcbsim-ativo", get_ativo, set_ativo);
++    object_property_add(obj, "pcbsim-drdy", "int32", get_i32, set_drdy, NULL, &s->drdy_pin);
++    object_property_add(obj, "pcbsim-ain0-uv", "int32", get_i32, set_i32, NULL, &s->ain_uv[0]);
++    object_property_add(obj, "pcbsim-ain1-uv", "int32", get_i32, set_i32, NULL, &s->ain_uv[1]);
++    object_property_add(obj, "pcbsim-ain2-uv", "int32", get_i32, set_i32, NULL, &s->ain_uv[2]);
++    object_property_add_str(obj, "pcbsim-estado", get_estado, NULL);
++}
++
++void pcbsim_spi2_liga_gpio(DeviceState *dev, Esp32GpioState *gpio);
++void pcbsim_spi2_liga_gpio(DeviceState *dev, Esp32GpioState *gpio)
++{
++    PCBSIM_SPI2(dev)->gpio = gpio;
++}
++
++static void pcbsim_spi2_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    device_class_set_legacy_reset(dc, pcbsim_spi2_reset);
++}
++
++static const TypeInfo pcbsim_spi2_info = {
++    .name = TYPE_PCBSIM_SPI2,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(PcbsimSpi2),
++    .instance_init = pcbsim_spi2_init,
++    .class_init = pcbsim_spi2_class_init,
++};
++
++static void pcbsim_spi2_register_types(void)
++{
++    type_register_static(&pcbsim_spi2_info);
++}
++
++type_init(pcbsim_spi2_register_types)
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..869a98e 100644
+index 39d8733..7832df3 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
-@@ -40,6 +40,25 @@ typedef struct Esp32GpioState {
+@@ -40,6 +40,29 @@ typedef struct Esp32GpioState {
      uint32_t enable_w1ts_off;
      uint32_t enable_w1tc_off;
      uint32_t in_off;        /* GPIO_IN_REG offset */
@@ -1012,6 +1729,10 @@ index 39d8733..869a98e 100644
 +    uint32_t ext_mask;
 +    uint32_t ext_in1;
 +    uint32_t ext_mask1;
++    /* pcbsim: pinos comandados por um periférico simulado no QEMU (ex.: /DRDY de um ADC);
++     * ganham aos níveis impostos pelo pcbsim por QMP */
++    uint64_t dev_in;
++    uint64_t dev_mask;
 +
 +    /* pcbsim, só no ESP32 clássico: interrupções de GPIO e o ADC (bloco SENS) */
 +    bool pcbsim_esp32;
@@ -1026,3 +1747,10 @@ index 39d8733..869a98e 100644
  
      /* IO_MUX state */
      uint32_t iomux_regs[ESP_GPIO_MAX_PINS];
+@@ -49,3 +72,6 @@ typedef struct Esp32GpioState {
+ typedef struct Esp32GpioClass {
+     SysBusDeviceClass parent_class;
+ } Esp32GpioClass;
++
++/* pcbsim: nível de um pino comandado por um periférico (0/1), ou -1 para o largar */
++void esp32_gpio_set_dev_level(Esp32GpioState *s, int pin, int level);

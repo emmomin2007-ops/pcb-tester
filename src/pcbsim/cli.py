@@ -61,6 +61,16 @@ def _print_ambiente(nl, amb, ver=None) -> None:
                 print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X} NÃO RESPONDE ({onde})")
             else:
                 print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X}, SDA GPIO{d['sda_gpio']} e SCL GPIO{d['scl_gpio']} ({onde})")
+        elif p.tipo == "adc_isolado":
+            d = p.detalhes
+            chs = ", ".join(f"CH{c['canal']} = {c['net'].lstrip('/')} ({'/'.join(c['conectores']) or 'sem conector'}) ÷{1 / c['ganho']:.1f}" for c in d["canais"] if c["ganho"] > 0)
+            print(f"  Periférico: {d['nome']}, /DRDY no GPIO{d['drdy']}: {chs} ({onde})")
+        elif p.tipo == "can":
+            print(f"  Periférico: {p.ref} nó CAN, envia {', '.join(p.detalhes.get('periodicos', [])) or 'nada'} ({onde})")
+        elif p.tipo == "pre_carga":
+            d = p.detalhes
+            refs = "+".join(d.get("r_pre_refs", [])) or "r_pre_ohm"
+            print(f"  Periférico: {p.ref} sistema de tração: {float(d['acumulador_v']):g} V, C {float(d['c_uf']):g} µF, pré-carga por {refs} ({float(d['r_pre_ohm']):g} Ω, τ = {float(d['r_pre_ohm']) * float(d['c_uf']) * 1e-6:.2f} s) ({onde})")
         elif p.tipo == "analogico":
             v = f"{float(p.detalhes.get('tensao_v', 0)):.2f} V".replace(".", ",")
             print(f"  Periférico: {p.ref} sinal analógico no GPIO{p.gpio}, {v} ao arrancar ({onde})")
@@ -151,6 +161,9 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
         amb, ver = cobre.environment(nl, pcb, bib)
         usada = ver.netlist
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
+    from . import precarga
+
+    amb.perifericos += [p for p in precarga.adc_isolados(usada, amb.mcu, bib) if p.ref not in {q.ref for q in amb.perifericos}]
     if amb.nao_reconhecidas:
         lista = ", ".join(f"{r} ({usada.components[r].value})" if usada.components[r].value else r for r in amb.nao_reconhecidas)
         amb.avisos.append(
@@ -432,14 +445,16 @@ def cmd_simular(args) -> int:
         # --entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)
         try:
             ref, resto = txt.split("=", 1)
-            valor, quando = resto.split("@", 1)
+            valor, quando = resto.rsplit("@", 1)
             atraso = float(quando)
         except ValueError:
             raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
-        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria"))), None)
+        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga"))), None)
         if m is None:
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        if m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
+        if m.p.tipo in ("can", "pre_carga"):  # CAN=100#01@3 · TS=f2_aberto=1@2 · TS=acumulador_v=400@1
+            val = valor
+        elif m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
             val = {"carga_pct": float(valor.replace(",", ".").rstrip("%"))}
         elif m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
             t, _, h = valor.partition("/")
