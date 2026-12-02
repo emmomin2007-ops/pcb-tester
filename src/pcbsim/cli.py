@@ -493,6 +493,10 @@ def cmd_simular(args) -> int:
     mudam = [m for m in sim.models if (m.p.gpio >= 0 or m.p.detalhes.get("avaria")) and m.p.tipo not in ("ecra", "sensor")]
     if amb.alimentacao:
         print(f"A placa não arranca: {amb.alimentacao}")
+    if sim.houve_brownout:
+        print("A placa teve brownout: o MCU ficou abaixo da tensão mínima.")
+        if args.falhar_com_brownout:
+            return 3
     if args.esperar_transicoes:
         poucas = [m for m in mudam if m.transicoes < args.esperar_transicoes]
         if poucas:
@@ -561,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
+    s.add_argument("--falhar-com-brownout", action="store_true", help="sai com o código 3 se o MCU ficar sem tensão")
     s.add_argument("--acelerar-bateria", type=float, metavar="N", help="as baterias descarregam N vezes mais depressa")
     s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%, BAT1=20@5 %% de carga); pode repetir-se")
     s.set_defaults(fn=cmd_simular)

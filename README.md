@@ -153,7 +153,7 @@ regulador (`i_max_a`) não aguentam.
 Durante a simulação, o cartão da fonte mostra tensão e corrente em tempo real, e o
 da bateria a carga, a autonomia e um cursor para a mudar (com ×60, ×3600... para a
 descarregar mais depressa). Se o MCU ficar abaixo da tensão mínima, o chip fica em
-reset (brownout) até a tensão voltar. Sem janela: `--acelerar-bateria 3600` e
+reset (brownout, a gastar só ~2 mA) até a tensão voltar. Sem janela: `--acelerar-bateria 3600`, `--falhar-com-brownout` (código 3) e
 `--entrada BAT1=10@5` (carga em %).
 
 ## Ecrã e sensor I2C

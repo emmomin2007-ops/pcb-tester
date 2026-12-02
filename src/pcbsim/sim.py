@@ -311,6 +311,7 @@ class Simulacao:
         self._lock = threading.Lock()
         self.energia = None  # último energia.Estado
         self._brownout = False
+        self.houve_brownout = False
         self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio)
 
     # --- eventos ---------------------------------------------------------
@@ -411,10 +412,17 @@ class Simulacao:
                     self._emit("periferico", m.card())
         if est.brownout and not self._brownout:
             self._brownout = True
+            self.houve_brownout = True
+            en.em_reset = True
             if self.runner.running():
                 self.runner.hold_reset()
             self._emit("sistema", {"estado": "brownout", "motivo": est.avisos[-1] if est.avisos else ""})
-        elif self._brownout and not est.brownout:
+        elif self._brownout and en.passo(self.niveis_gpio()).mcu_v >= en.mcu_v_min:
+            # Em reset o chip gasta pouco e a tensão sobe: só volta a arrancar se aguentar a correr.
+            en.em_reset = False
+            if en.passo(self.niveis_gpio()).brownout:
+                en.em_reset = True
+                return
             self._brownout = False
             if self.runner.running():
                 self.runner.reset()

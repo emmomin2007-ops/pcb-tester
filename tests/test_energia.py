@@ -35,8 +35,8 @@ def test_consumo_do_blink():
     assert not aceso.brownout and aceso.tensoes["+3V3"] == pytest.approx(3.3)
 
 
-def test_regulador_dos_reles():
-    _, amb = _amb_pot(EX / "reles-4-canais" / "reles-4-canais.pcb_sim")
+def test_regulador_dos_reles(tmp_path):
+    amb = _com(tmp_path, "reles-4-canais", "USB1", parametros={"tensao_v": 5.0})  # o exemplo pode ter sido editado
     en = amb.energia
     reles = {g: "0" for g in (21, 19, 18, 5)}  # ativos a 0: os quatro relés ligados
     soltos = en.passo({g: "z" for g in en.consumo_gpio})
@@ -72,4 +72,14 @@ def test_bateria_descarrega_e_brownout(tmp_path):
     assert bat.energia["carga_pct"] == pytest.approx(10, abs=0.5)
     assert sim._brownout and r.parado  # tensão abaixo de 3 V: o ESP32 reinicia e fica parado
     assert sim.entrada("J2", {"carga_pct": 100})  # bateria nova
-    assert not sim._brownout and r.resets == 1
+    assert not sim._brownout and r.resets == 1 and sim.houve_brownout
+
+
+def test_em_reset_gasta_pouco(tmp_path):
+    amb = _com(tmp_path, "blink", "J2", tipo="bateria", parametros={"tensao_v": 3.0, "carga_pct": 30})
+    en = amb.energia
+    a_correr = en.passo({})
+    assert a_correr.brownout and "(brownout)." in a_correr.avisos[-1]
+    en.em_reset = True
+    em_reset = en.passo({})
+    assert em_reset.fontes["J2"]["corrente_ma"] < a_correr.fontes["J2"]["corrente_ma"] - 40

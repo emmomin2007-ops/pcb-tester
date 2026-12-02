@@ -107,11 +107,16 @@ class Energia:
     mcu_v_min: float
     mcu_ref: str = ""
     acelerar: float = 1.0  # a bateria descarrega N vezes mais depressa que o tempo real
+    i_mcu: float = 0.0  # consumo do MCU a correr (já somado em `fixo`)
+    i_mcu_reset: float = 0.002  # em reset (EN a 0 ou brownout) o ESP32 gasta poucos mA
+    em_reset: bool = False
 
     # --- correntes -------------------------------------------------------------
     def correntes(self, niveis: dict[int, str]) -> dict[str, float]:
         """Corrente tirada de cada rail pelos circuitos, com o nível de cada GPIO ("0", "1", "z")."""
         out = dict(self.fixo)
+        if self.em_reset and self.mcu_rail:
+            out[self.mcu_rail] = out.get(self.mcu_rail, 0.0) - self.i_mcu + self.i_mcu_reset
         for g, por_nivel in self.consumo_gpio.items():
             d = por_nivel.get(niveis.get(g, "z")) or por_nivel.get("z") or {}
             for rail, i in d.items():
@@ -196,7 +201,8 @@ class Energia:
                 if lig.i_max and i > lig.i_max:
                     avisos.append(f"{lig.ref}: {i * 1000:.0f} mA na saída, acima do máximo do regulador ({lig.i_max * 1000:.0f} mA).")
                 if vout < lig.vout - 0.02 and vin > 0.5:
-                    avisos.append(f"{lig.ref}: só tem {vin:.2f} V na entrada; a saída cai para {vout:.2f} V (precisa de {lig.vout + drop:.2f} V).".replace(".", ","))
+                    n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
+                    avisos.append(f"{lig.ref}: só tem {n(vin)} V na entrada; a saída cai para {n(vout)} V (precisa de {n(lig.vout + drop)} V).")
             elif lig.tipo == "diodo":
                 vout = max(0.0, vin - lig.queda)
             else:
@@ -206,7 +212,8 @@ class Energia:
         mcu_v = tensoes.get(self.mcu_rail) if self.mcu_rail else None
         brown = mcu_v is not None and mcu_v < self.mcu_v_min
         if brown:
-            avisos.append(f"{self.mcu_ref or 'MCU'} com {mcu_v:.2f} V, abaixo do mínimo ({self.mcu_v_min:.2f} V): o chip reinicia (brownout).".replace(".", ","))
+            n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
+            avisos.append(f"{self.mcu_ref or 'MCU'} com {n(mcu_v)} V, abaixo do mínimo ({n(self.mcu_v_min)} V): o chip reinicia (brownout).")
         return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos)
 
     def resumo(self) -> str:
@@ -268,7 +275,7 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
             if an and ka and an.net and ka.net and _is_rail(ka.net):
                 ligacoes.append(Ligacao(comp.ref, "diodo", an.net, ka.net, queda=e.get("vf_v", 0.7)))
     fixo = dict(res.consumo_fixo)
-    mcu_rail, v_min, mcu_ref = None, 3.0, ""
+    mcu_rail, v_min, mcu_ref, i_mcu = None, 3.0, "", 0.0
     if amb.mcu is not None:
         mcu_ref = amb.mcu.ref
         comp = nl.components.get(mcu_ref)
@@ -276,7 +283,8 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
         sup = r.pino("alimentacao") if r else None
         if sup is not None and sup.net:
             mcu_rail = sup.net
-            fixo[mcu_rail] = fixo.get(mcu_rail, 0.0) + ((r.peca.eletrico.get("i_ativo_a") if r else None) or I_MCU_PADRAO)
+            i_mcu = (r.peca.eletrico.get("i_ativo_a") if r else None) or I_MCU_PADRAO
+            fixo[mcu_rail] = fixo.get(mcu_rail, 0.0) + i_mcu
             v_min = (r.peca.eletrico.get("v_min_alim_v") if r else None) or 3.0
     # Módulos I2C: tiram do rail que chega ao conector (se houver um), senão do MCU.
     for p in amb.perifericos:
@@ -286,7 +294,7 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
             if rail:
                 fixo[rail] = fixo.get(rail, 0.0) + I_MODULO[p.tipo]
     # Rails que só têm consumo mas nenhuma fonte a montante não contam (placa sem fonte).
-    return Energia(fontes, ligacoes, {g: dict(c) for g, c in res.consumo.items()}, fixo, mcu_rail, v_min, mcu_ref)
+    return Energia(fontes, ligacoes, {g: dict(c) for g, c in res.consumo.items()}, fixo, mcu_rail, v_min, mcu_ref, i_mcu=i_mcu)
 
 
 def avisos_estaticos(en: Energia) -> list[Aviso]:
