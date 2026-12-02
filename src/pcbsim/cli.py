@@ -68,6 +68,9 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, {'NUNCA LIGA' if p.ativo == 'nunca' else 'SEMPRE LIGADO'} ({onde})")
         else:
             print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo}{' · ' + num if num else ''} ({onde})")
+    if getattr(amb, "energia", None) is not None and amb.energia.fontes and not amb.alimentacao:
+        for linha in amb.energia.resumo().splitlines():
+            print(f"  Energia: {linha}")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
 
@@ -155,6 +158,11 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     res = eletrico.analyse(usada, bib, amb)
     eletrico.apply(amb, usada, bib, res)
     amb.rails = {k: round(v, 3) for k, v in res.rails.items()}
+    from . import energia
+
+    amb.energia = energia.construir(usada, bib, amb, res)
+    if not amb.alimentacao:
+        res.avisos.extend(energia.avisos_estaticos(amb.energia))
     vistos = {a.mensagem for a in amb.avisos}
     novos = [a for a in res.avisos if a.mensagem not in vistos]
     amb.avisos = [a for a in amb.avisos if a.gravidade == "erro"] + [a for a in novos if a.gravidade == "erro"] + [
@@ -384,10 +392,17 @@ def cmd_simular(args) -> int:
     flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work)
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name)
 
+    ultimo_texto: dict[str, str] = {}
+
     def show(ev):
         if ev.tipo == "periferico":
             d = ev.dados
+            if d.get("i2c") and ultimo_texto.get(d["ref"]) == d["texto"]:
+                return  # o ecrã muda de imagem a toda a hora: só se mostram as mudanças de estado
+            ultimo_texto[d["ref"]] = d["texto"]
             print(f"[{ev.t:7.3f}s] {d['ref']} {d['texto']}")
+        elif ev.tipo == "sistema" and ev.dados.get("estado") == "brownout":
+            print(f"[{ev.t:7.3f}s] BROWNOUT: {ev.dados.get('motivo', '')}")
         elif ev.tipo == "serie" and args.serie:
             print(f"[{ev.t:7.3f}s] série: {ev.dados['linha']}")
 
@@ -404,6 +419,8 @@ def cmd_simular(args) -> int:
     # (qemu.QemuRunner._vigia) para o QEMU logo a seguir.
     if args.sem_interface:
         signal.signal(signal.SIGTERM, _terminar)
+    if args.acelerar_bateria and getattr(amb, "energia", None) is not None:
+        amb.energia.acelerar = args.acelerar_bateria
     sim.start()
     for txt in args.entrada or []:
         # --entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)
@@ -413,10 +430,12 @@ def cmd_simular(args) -> int:
             atraso = float(quando)
         except ValueError:
             raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
-        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo == "sensor")), None)
+        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria"))), None)
         if m is None:
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        if m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
+        if m.p.tipo == "bateria":  # BAT1=20@3: carga a 20 %
+            val = {"carga_pct": float(valor.replace(",", ".").rstrip("%"))}
+        elif m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
             t, _, h = valor.partition("/")
             val = {"temperatura_c": float(t.replace(",", "."))}
             if h:
@@ -460,6 +479,10 @@ def cmd_simular(args) -> int:
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print(f"Resumo: {resumo}")
+    if sim.energia is not None:
+        for ref, f in sim.energia.fontes.items():
+            extra = f", carga {f['carga_pct']:.1f} %" if f.get("carga_pct") is not None else ""
+            print(f"Energia no fim: {ref} {f['tensao']:.2f} V, {f['corrente_ma']:.1f} mA{extra}".replace(".", ","))
     from .sim import ecra_texto
 
     for m in sim.models:
@@ -538,7 +561,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
-    s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%); pode repetir-se")
+    s.add_argument("--acelerar-bateria", type=float, metavar="N", help="as baterias descarregam N vezes mais depressa")
+    s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%, BAT1=20@5 %% de carga); pode repetir-se")
     s.set_defaults(fn=cmd_simular)
 
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")

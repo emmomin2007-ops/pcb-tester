@@ -27,8 +27,10 @@ void setup() {
 void loop() {
   float t = tem_sensor ? sensor.readTemperature() : NAN;
   float h = tem_sensor ? sensor.readHumidity() : NAN;
-  // 0..3,3 V no potenciómetro -> limite de 10 a 40 °C
-  float limite = 10.0f + 30.0f * analogRead(POT) / 4095.0f;
+  // 0..3,3 V no potenciómetro -> limite de 10 a 40 °C (1,65 V dá 25 °C).
+  // Com 11 dB, 4095 corresponde a ~3,9 V (conta sem calibração).
+  float volts = analogRead(POT) * 3.9f / 4095.0f;
+  float limite = 10.0f + 30.0f * volts / 3.3f;
   bool quente = !isnan(t) && t > limite;
   digitalWrite(LED_PLACA, quente ? HIGH : LOW);
   Serial.printf("T=%.1f C  H=%.1f %%  limite=%.1f C  %s\n", t, h, limite, quente ? "QUENTE" : "ok");

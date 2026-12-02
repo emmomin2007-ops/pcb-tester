@@ -164,7 +164,7 @@ def _limpo(e: dict) -> dict:
                 par["endereco"] = int(v, 0) if isinstance(v, str) else int(v)
             except (TypeError, ValueError):
                 raise ErroPcbSim(f"{out.get('id')}: endereco tem de ser um número (ex.: 0x3C)")
-        for k in ("tensao_v", "corrente_max_a", "tensao_max_v", "temperatura_c", "humidade", "capacidade_mah", "carga_pct", "consumo_ma"):
+        for k in ("tensao_v", "corrente_max_a", "tensao_max_v", "temperatura_c", "humidade", "capacidade_mah", "carga_pct", "consumo_ma", "resistencia_ohm"):
             if k in par:
                 try:
                     par[k] = float(par[k])
@@ -346,6 +346,10 @@ def parametros_de(p: Periferico) -> dict:
         out = {"tensao_v": d.get("tensao_v")}
         if d.get("corrente_max_a") is not None:
             out["corrente_max_a"] = d["corrente_max_a"]
+        if p.tipo == "bateria":
+            for k in ("capacidade_mah", "carga_pct", "resistencia_ohm"):
+                if d.get(k) is not None:
+                    out[k] = d[k]
         return {k: v for k, v in out.items() if v is not None}
     if p.tipo == "led":
         return {"cor": d.get("cor", "verde")}
@@ -446,8 +450,13 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
             amb.avisos.append(Aviso("aviso", f"{eid}: o pino {conector} não existe na placa; a {TIPOS[tipo].lower()} não fica ligada.", [conector.split(".")[0]], "config"))
             return None
         det.update({"net": net, "nome": det.get("nome") or (comp.value if comp else net.lstrip("/"))})
-        det["tensao_v"] = float(par.get("tensao_v", det.get("tensao_v") or 5.0))
+        det["tensao_v"] = float(par.get("tensao_v", det.get("tensao_v") or (3.7 if tipo == "bateria" else 5.0)))
         det["corrente_max_a"] = par.get("corrente_max_a", det.get("corrente_max_a"))
+        if tipo == "bateria":
+            det["capacidade_mah"] = float(par.get("capacidade_mah", det.get("capacidade_mah") or 1000))
+            det["carga_pct"] = max(0.0, min(100.0, float(par.get("carga_pct", det.get("carga_pct", 100)))))
+            if par.get("resistencia_ohm") is not None:
+                det["resistencia_ohm"] = float(par["resistencia_ohm"])
         return Periferico(tipo, eid, -1, "", net, det, local="externo", conector=conector)
 
     if tipo in I2C:

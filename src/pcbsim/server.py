@@ -142,7 +142,7 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
             if path == "/entrada":
                 v = body.get("valor")
                 if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
-                    v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade") and isinstance(x, (int, float))}
+                    v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade", "carga_pct", "acelerar") and isinstance(x, (int, float))}
                 elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
                     v = bool(v)
                 ok = sim.entrada(str(body.get("ref", "")), v)

@@ -86,6 +86,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | Tipo | Parâmetros |
 |---|---|
 | `fonte`, `bateria` | `tensao_v`, `corrente_max_a`. A tensão entra no modelo elétrico (reguladores, relés, LEDs). |
+| `bateria` | também `capacidade_mah` (1000), `carga_pct` (100, ao arrancar) e `resistencia_ohm` (0,15, resistência interna). A tensão segue a curva de uma célula de lítio, escalada pela `tensao_v` nominal. |
 | `led` | `cor` (`vermelho`, `verde`, `azul`, `amarelo`, `laranja`, `branco`). |
 | `carga` | `rele` (o relé que a comanda), `carga` (texto: o que está ligado). |
 | `botao`, `interruptor` | `premido` (estado ao arrancar). |

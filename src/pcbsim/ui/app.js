@@ -848,9 +848,35 @@ function renderExternal(card) {
     }
   } else if (card.tipo === "fonte" || card.tipo === "bateria") {
     ico.innerHTML = ICONS[card.tipo];
-    const lim = d.corrente_max_a ? ` · limite ${String(d.corrente_max_a).replace(".", ",")} A` : "";
-    v.textContent = `${card.texto}${lim} · ligada`;
-    v.className = "v on";
+    const e = card.energia || {};
+    const n = (x, c = 2) => Number(x).toFixed(c).replace(".", ",");
+    const lim = d.corrente_max_a ? ` · limite ${n(d.corrente_max_a * 1000, 0)} mA` : "";
+    v.className = "v on" + (e.excesso ? " err" : "");
+    let html = `<div>${card.texto}${lim}</div>`;
+    if (card.tipo === "bateria" && e.carga_pct != null) {
+      const aut = e.autonomia_h == null ? "" : e.autonomia_h >= 1 ? ` · ${n(e.autonomia_h, 1)} h` : ` · ${Math.round(e.autonomia_h * 60)} min`;
+      html += `<div class="bat"><div class="nivel" style="width:${Math.max(0, Math.min(100, e.carga_pct))}%"></div></div>` +
+        `<div class="nota">${d.capacidade_mah ? n(d.capacidade_mah, 0) + " mAh" : ""}${aut} restantes</div>` +
+        `<div class="analog bat-ctl"><input type="range" min="0" max="100" step="1" title="Carga da bateria"><select title="Descarregar mais depressa">` +
+        [1, 60, 600, 3600].map((k) => `<option value="${k}">×${k}</option>`).join("") + `</select></div>`;
+    }
+    for (const r of card.reguladores || []) {
+      html += `<div class="nota${r.fora_de_regulacao ? " err" : ""}">${r.ref}: ${n(r.vin)} → ${n(r.vout)} V · ${n(r.corrente_ma, 0)} mA · ${n(r.potencia_w)} W${r.fora_de_regulacao ? " · fora de regulação" : ""}</div>`;
+    }
+    const ativo = v.querySelector(".bat-ctl input");
+    if (!(ativo && document.activeElement === ativo)) {
+      v.innerHTML = html;
+      const ctl = v.querySelector(".bat-ctl");
+      if (ctl) {
+        const r = ctl.querySelector("input"), sel = ctl.querySelector("select");
+        r.value = Math.round(e.carga_pct);
+        sel.value = String(e.acelerar || 1);
+        r.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        r.addEventListener("change", () => enviarEntrada(el.dataset.ref, { carga_pct: Number(r.value) }));
+        sel.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        sel.addEventListener("change", () => enviarEntrada(el.dataset.ref, { acelerar: Number(sel.value) }));
+      }
+    }
   } else {
     ico.innerHTML = ICONS.sinal;
     v.textContent = card.texto;
@@ -1019,6 +1045,16 @@ function linhaEditor(e, i) {
     a.placeholder = "—";
     a.oninput = () => { p.corrente_max_a = a.value === "" ? undefined : Number(a.value); };
     campos.appendChild(campo("Limite (A)", a, "c2"));
+    if (e.tipo === "bateria") {
+      const num = (chave, padraoV, rotulo, passo) => {
+        const x = document.createElement("input");
+        x.type = "number"; x.step = passo; x.min = "0"; x.value = p[chave] ?? padraoV;
+        x.oninput = () => { p[chave] = x.value === "" ? undefined : Number(x.value); };
+        campos.appendChild(campo(rotulo, x, "c2"));
+      };
+      num("capacidade_mah", 1000, "Capacidade (mAh)", "50");
+      num("carga_pct", 100, "Carga ao arrancar (%)", "5");
+    }
   } else if (I2C.has(e.tipo)) {
     const p = (e.parametros ||= {});
     const end = document.createElement("input");
@@ -1441,6 +1477,7 @@ async function init() {
     else if (ev.tipo === "config") recarregarEstado();
     else if (ev.tipo === "sistema") {
       if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
+      else if (ev.dados.estado === "brownout") setRunning(false, "brownout");
       else setRunning(ev.dados.estado === "a correr");
     }
   };

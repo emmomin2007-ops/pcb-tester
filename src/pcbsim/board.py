@@ -65,6 +65,7 @@ class Ambiente:
     origem: str = "esquemático"  # "esquemático" ou "cobre da PCB"
     pecas: dict[str, str] = field(default_factory=dict)  # ref -> ficha da biblioteca
     nao_reconhecidas: list[str] = field(default_factory=list)  # o que a IA terá de descrever
+    energia: object = None  # energia.Energia: consumos, reguladores e baterias (preenchido em cli._build)
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
 
     def to_dict(self) -> dict:

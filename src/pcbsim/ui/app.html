@@ -92,6 +92,10 @@
   .card .analog { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
   .card .analog input { flex: 1; min-width: 0; accent-color: #c9a7ff; }
   .card .analog span { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
+  .card .bat { height: 6px; border-radius: 3px; background: #1d2733; margin: 5px 0 3px; overflow: hidden; }
+  .card .bat .nivel { height: 100%; background: #5fcf8a; }
+  .card .bat-ctl select { background: #111820; color: inherit; border: 1px solid #2a3542; border-radius: 4px; font-size: 11px; }
+  .card .nota.err, .card .v.err .nota { color: #ff8a7a; }
   .card canvas.oled { display: block; width: 100%; max-width: 256px; aspect-ratio: 2 / 1; image-rendering: pixelated; border-radius: 3px; background: #06090c; border: 1px solid #1d2733; margin: 4px 0 2px; }
 
   #editor { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel);

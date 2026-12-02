@@ -141,6 +141,21 @@ graphify god-nodes           # módulos mais ligados
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
 
+## Energia: consumos, reguladores e baterias
+
+Com as correntes que o modelo elétrico calcula para cada GPIO (a 0, a 1 ou solto),
+mais o consumo do MCU e dos módulos, o pcbsim soma o que cada rail gasta e sobe pela
+árvore de alimentação: um LDO tira da entrada a corrente da saída e perde tensão com a
+corrente (`dropout_min_v` a `dropout_v` na ficha). O `pcbsim validar` mostra o consumo
+em repouso e com as saídas todas ligadas, e avisa se a fonte (`corrente_max_a`) ou o
+regulador (`i_max_a`) não aguentam.
+
+Durante a simulação, o cartão da fonte mostra tensão e corrente em tempo real, e o
+da bateria a carga, a autonomia e um cursor para a mudar (com ×60, ×3600... para a
+descarregar mais depressa). Se o MCU ficar abaixo da tensão mínima, o chip fica em
+reset (brownout) até a tensão voltar. Sem janela: `--acelerar-bateria 3600` e
+`--entrada BAT1=10@5` (carga em %).
+
 ## Ecrã e sensor I2C
 
 Um `ecra` (OLED SSD1306 128x64) ou `sensor` (SHT3x) ligado a um conector com SDA e

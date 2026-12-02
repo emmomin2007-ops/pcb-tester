@@ -3,7 +3,10 @@
 import json
 import socket
 import subprocess
+import shutil
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +22,10 @@ class _Qtest:
     def __init__(self, exe, pasta):
         flash = pasta / "vazia.bin"
         flash.write_bytes(b"\xff" * (4 * 1024 * 1024))
-        qt_sock, qmp_sock = pasta / "qt.sock", pasta / "qmp.sock"
+        # No macOS o tmp_path do pytest é longo demais para um socket unix (104 bytes).
+        curta = Path(tempfile.mkdtemp(prefix="pcbqt", dir="/tmp"))
+        self._curta = curta
+        qt_sock, qmp_sock = curta / "qt.sock", curta / "qmp.sock"
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(str(qt_sock))
         srv.listen(1)
@@ -70,6 +76,7 @@ class _Qtest:
     def fechar(self):
         self.proc.kill()
         self.proc.wait()
+        shutil.rmtree(self._curta, ignore_errors=True)
 
 
 @pytest.fixture

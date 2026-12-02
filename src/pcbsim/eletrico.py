@@ -237,6 +237,23 @@ def solve(elements, nodes: list[str], fixed: dict[str, float], guess: dict[str, 
     return ctx, ok
 
 
+def correntes_rails(elementos, ctx: _Ctx) -> dict[str, float]:
+    """Corrente que cada rail (net de tensão fixa) dá ao circuito resolvido, em A."""
+    nets = sorted({n for el in elementos for at in ("a", "b", "k", "c", "e", "d", "g", "s")
+                   if isinstance(n := getattr(el, at, None), str) and n and n not in ctx.idx})
+    if not nets:
+        return {}
+    idx = {n: i for i, n in enumerate(nets)}
+    fixos = {**ctx.fixed, **{n: ctx.v(n) for n in ctx.idx}}
+    c2 = _Ctx(idx, fixos, [ctx.v(n) for n in nets])
+    F = [0.0] * len(nets)
+    J = [[0.0] * len(nets) for _ in nets]
+    for el in elementos:
+        if not isinstance(el, Source):
+            el.stamp(c2, F, J)
+    return {n: F[i] for n, i in idx.items() if not _is_ground(n) and abs(F[i]) > 1e-9}
+
+
 def _gauss(A, b):
     n = len(b)
     M = [row[:] + [b[i]] for i, row in enumerate(A)]
@@ -260,6 +277,11 @@ def _gauss(A, b):
 
 
 # --- árvore de alimentação ---------------------------------------------------------
+
+
+def dropout_min(e: dict) -> float:
+    """Queda mínima do regulador (corrente quase nula). `dropout_v` é à corrente máxima."""
+    return e.get("dropout_min_v", 0.3 * e.get("dropout_v", 0.0))
 
 
 def _is_ground(net: str | None) -> bool:
@@ -305,7 +327,8 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
                 if pin_in and pin_out and pin_in.net in rails and pin_out.net:
                     e = r.peca.eletrico
                     vin = rails[pin_in.net]
-                    vout = max(0.0, min(e.get("vout_v", 0.0), vin - e.get("dropout_v", 0.0)))
+                    # Sem carga (a queda com a corrente é do modelo de energia, em energia.py).
+                    vout = max(0.0, min(e.get("vout_v", 0.0), vin - dropout_min(e)))
                     new.append((pin_out.net, vout))
             elif r.tipo in ("fusivel", "bobine") or (r.tipo == "resistencia" and (valor_si(comp.value) or 1) < 1):
                 a, b = list(comp.pins.values())[:2] if len(comp.pins) >= 2 else (None, None)
@@ -449,6 +472,9 @@ class Resultado:
     # estado por GPIO e nível: {gpio: {0: {ref: {...}}, 1: {...}}}
     estados: dict[int, dict[int, dict[str, dict]]] = field(default_factory=dict)
     sempre: dict[str, dict] = field(default_factory=dict)  # periféricos sem GPIO (LED de alimentação)
+    # consumo por GPIO e nível ("0", "1", "z" = entrada/solto): {rail: A}, e "_gpio" = A que o pino dá
+    consumo: dict[int, dict[str, dict[str, float]]] = field(default_factory=dict)
+    consumo_fixo: dict[str, float] = field(default_factory=dict)  # LEDs de alimentação e afins
 
 
 def _gpio_drive(nl: Netlist, bib: Biblioteca, mcu_ref: str) -> dict:
@@ -510,6 +536,11 @@ def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
                 st = _state_of(circ, ctx)
                 st[f"GPIO{g}"] = {"i_a": src.corrente(ctx), "convergiu": ok}
                 if not pior:
+                    res.consumo.setdefault(g, {})[str(nivel)] = {**correntes_rails(circ.elementos, ctx), "_gpio": src.corrente(ctx)}
+                    if nivel == 1:  # pino em entrada (sem fonte): só os rails
+                        cz, _ = solve(circ.elementos, circ.nos, rails, guess)
+                        res.consumo[g]["z"] = {**correntes_rails(circ.elementos, cz), "_gpio": 0.0}
+                if not pior:
                     est[nivel] = st
                 else:
                     for ref, d in st.items():
@@ -529,6 +560,8 @@ def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
             st = _state_of(circ, ctx)
             if p.ref in st:
                 res.sempre[p.ref] = st[p.ref]
+                for rail, i in correntes_rails(circ.elementos, ctx).items():
+                    res.consumo_fixo[rail] = res.consumo_fixo.get(rail, 0.0) + i
     return res
 
 

@@ -71,13 +71,25 @@ class SupplyModel:
 
     p: Periferico
     ligada: bool = True
+    energia: dict = field(default_factory=dict)  # tensão, corrente, carga (energia.Estado.fontes[ref])
+    reguladores: list = field(default_factory=list)
 
     def update(self, gpio: GpioState) -> bool:
         return False
 
     def card(self) -> dict:
         v = self.p.detalhes.get("tensao_v")
+        e = self.energia
+        if e:
+            texto = f"{e['tensao']:.2f} V · {e['corrente_ma']:.0f} mA"
+            if e.get("carga_pct") is not None:
+                texto += f" · {e['carga_pct']:.0f} %"
+            texto = texto.replace(".", ",")
+        else:
+            texto = f"{v:.1f} V".replace(".", ",") if v is not None else "ligada"
         return {
+            "energia": e,
+            "reguladores": self.reguladores,
             "tipo": self.p.tipo,
             "ref": self.p.ref,
             "gpio": -1,
@@ -85,7 +97,7 @@ class SupplyModel:
             "conector": self.p.conector,
             "detalhes": self.p.detalhes,
             "aceso": self.ligada,
-            "texto": f"{v:.1f} V".replace(".", ",") if v is not None else "ligada",
+            "texto": texto,
         }
 
 
@@ -297,6 +309,8 @@ class Simulacao:
                     m.ativo = False
         self.serial: list[str] = []
         self._lock = threading.Lock()
+        self.energia = None  # último energia.Estado
+        self._brownout = False
         self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio)
 
     # --- eventos ---------------------------------------------------------
@@ -333,6 +347,8 @@ class Simulacao:
         self._marcar_entradas()
         if any(isinstance(m, I2cModel) and m.p.tipo == "ecra" for m in self.models) and self.runner.i2c:
             threading.Thread(target=self._ver_ecra, daemon=True).start()
+        if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
+            threading.Thread(target=self._ver_energia, daemon=True).start()
         self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas})
 
     def _niveis(self) -> dict[int, int]:
@@ -365,12 +381,55 @@ class Simulacao:
                 estado, img = r
                 if img is not None or estado != m.estado:
                     versao = estado["versao"]
+                    m.transicoes += bool(estado.get("ligado")) != bool(m.estado.get("ligado"))
                     m.estado = estado
                     if img is not None:
                         m.imagem = img.hex()
-                        m.transicoes += 1
                     self._emit("periferico", m.card())
             time.sleep(1 / 15)
+
+    def niveis_gpio(self) -> dict[int, str]:
+        """Nível de cada GPIO como o modelo de energia o quer: "0", "1" ou "z" (entrada)."""
+        st = self.runner.tracker.state
+        en = self.ambiente.energia
+        return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in (en.consumo_gpio if en else {})}
+
+    def passo_energia(self, dt: float) -> None:
+        """Atualiza correntes, tensões e baterias; brownout se o MCU ficar sem tensão."""
+        en = getattr(self.ambiente, "energia", None)
+        if en is None:
+            return
+        est = en.passo(self.niveis_gpio(), dt)
+        self.energia = est
+        regs = list(est.reguladores.items())
+        for m in self.models:
+            if isinstance(m, SupplyModel) and m.p.ref in est.fontes:
+                antes = (m.card()["texto"], len(m.reguladores))
+                m.energia = est.fontes[m.p.ref]
+                m.reguladores = [{"ref": r, **d} for r, d in regs]
+                if (m.card()["texto"], len(m.reguladores)) != antes:
+                    self._emit("periferico", m.card())
+        if est.brownout and not self._brownout:
+            self._brownout = True
+            if self.runner.running():
+                self.runner.hold_reset()
+            self._emit("sistema", {"estado": "brownout", "motivo": est.avisos[-1] if est.avisos else ""})
+        elif self._brownout and not est.brownout:
+            self._brownout = False
+            if self.runner.running():
+                self.runner.reset()
+            self._emit("sistema", {"estado": "a correr"})
+
+    def _ver_energia(self) -> None:
+        antes = time.monotonic()
+        while self.runner.running():
+            time.sleep(0.25)
+            agora = time.monotonic()
+            try:
+                self.passo_energia(agora - antes)
+            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+                pass
+            antes = agora
 
     def _marcar_entradas(self) -> None:
         for m in self.models:
@@ -402,6 +461,7 @@ class Simulacao:
             "alimentacao": self.ambiente.alimentacao,
             "origem": self.ambiente.origem,
             "entradas_firmware": self.runner.entradas,
+            "energia": self.energia.para_dict() if self.energia is not None else None,
         }
 
     def reconfigurar(self, ambiente: Ambiente) -> None:
@@ -431,6 +491,19 @@ class Simulacao:
     def entrada(self, ref: str, valor) -> bool:
         """Carregar num botão / mudar um interruptor na janela."""
         for m in self.models:
+            if isinstance(m, SupplyModel) and m.p.ref == ref and isinstance(valor, dict):
+                en = getattr(self.ambiente, "energia", None)
+                f = next((f for f in (en.fontes if en else []) if f.ref == ref), None)
+                if f is None:
+                    return False
+                if valor.get("carga_pct") is not None and f.tipo == "bateria":
+                    f.carga_pct = max(0.0, min(100.0, float(valor["carga_pct"])))
+                    m.p.detalhes["carga_pct"] = round(f.carga_pct, 2)
+                if valor.get("acelerar") is not None:
+                    en.acelerar = max(1.0, float(valor["acelerar"]))
+                self.passo_energia(0)
+                self._emit("periferico", m.card())
+                return True
             if isinstance(m, I2cModel) and m.p.ref == ref:
                 if m.set(valor):
                     if self.runner.running() and m.ativo:
