@@ -312,7 +312,8 @@ class Simulacao:
         self.energia = None  # último energia.Estado
         self._brownout = False
         self.houve_brownout = False
-        self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio)
+        familia = self.ambiente.mcu.familia if self.ambiente.mcu else "esp32"
+        self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
 
     # --- eventos ---------------------------------------------------------
     def _emit(self, tipo: str, dados: dict) -> None:

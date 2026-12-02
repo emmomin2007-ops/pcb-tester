@@ -55,7 +55,7 @@ id = "schottky"
 tipo = "diodo"
 descricao = "Díodo Schottky (1N5817-9, SS1x, SS3x, 1N582x, BAT54)"
 prioridade = 90
-reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d", "B5819", "BAT54", "SB\\d"]
+reconhecer.valor = ["1N581[789]", "1N582[0-2]", "SS[1-3]\\d", "B5819", "BAT54", "\\bSB\\d"]
 reconhecer.lib = ["Schottky"]
 pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
 eletrico = { vf_v = 0.3, if_a = 0.1, if_max_a = 1.0, n = 1.5 }
@@ -71,9 +71,16 @@ pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
 eletrico = { vf_v = 0.7, if_a = 0.01, if_max_a = 1.0, n = 1.9 }
 
 [[peca]]
+id = "clamp-duplo"
+tipo = "protecao"
+descricao = "Par de díodos em série a fazer de clamp a um sinal (BAT54S, BAV99): não conduz com o sinal dentro dos rails"
+prioridade = 96
+reconhecer.valor = ["BAT54S", "BAT54C", "BAT54A", "BAV99", "BAV70", "BAW56", "BAR43S"]
+
+[[peca]]
 id = "tvs-esd"
 tipo = "protecao"
 descricao = "Proteção ESD/TVS (não conduz em funcionamento normal)"
 prioridade = 95
-reconhecer.valor = ["PRTR5V0", "USBLC6", "SMBJ", "SMAJ", "P6KE", "ESDS", "TPD\\d", "ESD\\d", "PESD"]
+reconhecer.valor = ["PRTR5V0", "USBLC6", "SMBJ", "SMAJ", "P6KE", "ESDS", "TPD\\d", "ESD\\d", "PESD", "NUP\\d{4}"]
 reconhecer.lib = ["TVS", "ESD"]

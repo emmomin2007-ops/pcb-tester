@@ -17,4 +17,4 @@ utilizador (`~/.pcbsim/biblioteca/`) e esta. A IA só tem de escrever uma ficha
 quando uma peça não é reconhecida; fica guardada para a próxima vez.
 
 Tipos: resistencia, condensador, bobine, fusivel, led, diodo, npn, pnp, nmos, pmos,
-opto, rele, regulador, mcu, conector, botao, protecao, ci, cristal, mecanico.
+opto, rele, regulador, mcu, conector, botao, protecao, ci, buffer, cristal, mecanico.

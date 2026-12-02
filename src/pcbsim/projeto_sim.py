@@ -412,6 +412,8 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
             usados.add(eid)
         if not e.get("ligado", True):
             retirados.append(eid)
+            if base is not None and base.tipo in ("fonte", "bateria") and base.net:
+                amb.sem_fonte_ok.add(base.net)  # sem tensão de propósito: não é um erro
             continue
         p = _periferico(e, base, nl, amb)
         if p is not None:

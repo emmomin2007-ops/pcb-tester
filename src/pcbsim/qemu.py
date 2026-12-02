@@ -45,6 +45,11 @@ GPIO_OUT1, GPIO_OUT1_W1TS, GPIO_OUT1_W1TC = 0x10, 0x14, 0x18
 GPIO_ENABLE, GPIO_ENABLE_W1TS, GPIO_ENABLE_W1TC = 0x20, 0x24, 0x28
 GPIO_ENABLE1, GPIO_ENABLE1_W1TS, GPIO_ENABLE1_W1TC = 0x2C, 0x30, 0x34
 
+OUT1_MASK = 0x3FFFFF  # GPIO32-53: o ESP32 usa 8 bits, o ESP32-S3 até ao GPIO48
+
+# Máquina do QEMU e tipo do bloco GPIO para cada família
+MAQUINAS = {"esp32": ("esp32", "esp32.gpio", "timer.esp32.timg"), "esp32s3": ("esp32s3", "esp32s3.gpio", "timer.esp.timg")}
+
 _TRACE_RE = re.compile(
     r"memory_region_ops_write .*?addr (0x[0-9a-f]+) value (0x[0-9a-f]+) size \d+ name '([^']+)'"
 )
@@ -173,7 +178,7 @@ def check_qemu(exe: str) -> str:
 @dataclass
 class GpioState:
     out: int = 0  # GPIO 0-31
-    out1: int = 0  # GPIO 32-39 (bits 0-7)
+    out1: int = 0  # GPIO 32-39 no ESP32 (bits 0-7), 32-48 no ESP32-S3 (bits 0-16)
     enable: int = 0
     enable1: int = 0
 
@@ -208,11 +213,11 @@ class GpioTracker:
         elif offset == GPIO_OUT_W1TC:
             s.out &= ~value & 0xFFFFFFFF
         elif offset == GPIO_OUT1:
-            s.out1 = value & 0xFF
+            s.out1 = value & OUT1_MASK
         elif offset == GPIO_OUT1_W1TS:
-            s.out1 |= value & 0xFF
+            s.out1 |= value & OUT1_MASK
         elif offset == GPIO_OUT1_W1TC:
-            s.out1 &= ~value & 0xFF
+            s.out1 &= ~value & OUT1_MASK
         elif offset == GPIO_ENABLE:
             s.enable = value
         elif offset == GPIO_ENABLE_W1TS:
@@ -220,11 +225,11 @@ class GpioTracker:
         elif offset == GPIO_ENABLE_W1TC:
             s.enable &= ~value & 0xFFFFFFFF
         elif offset == GPIO_ENABLE1:
-            s.enable1 = value & 0xFF
+            s.enable1 = value & OUT1_MASK
         elif offset == GPIO_ENABLE1_W1TS:
-            s.enable1 |= value & 0xFF
+            s.enable1 |= value & OUT1_MASK
         elif offset == GPIO_ENABLE1_W1TC:
-            s.enable1 &= ~value & 0xFF
+            s.enable1 &= ~value & OUT1_MASK
         else:
             return
         after = (s.out, s.out1, s.enable, s.enable1)
@@ -234,7 +239,7 @@ class GpioTracker:
             for g in range(32):
                 if changed >> g & 1:
                     self.on_change(s, g, s.level(g))
-            for g in range(8):
+            for g in range(22):
                 if changed1 >> g & 1:
                     self.on_change(s, 32 + g, s.level(32 + g))
 
@@ -315,7 +320,11 @@ class QemuRunner:
         qemu: str | None = None,
         on_serial: Callable[[str], None] | None = None,
         on_gpio: Callable[[GpioState, int, int], None] | None = None,
+        familia: str = "esp32",
     ):
+        if familia not in MAQUINAS:
+            raise QemuError(f"o pcbsim ainda não simula a família {familia}")
+        self.familia = familia
         self.flash_image = Path(flash_image)
         self.qemu = qemu or find_qemu()
         if not self.qemu:
@@ -342,7 +351,7 @@ class QemuRunner:
     def command(self) -> list[str]:
         return [
             self.qemu,
-            "-machine", "esp32",
+            "-machine", MAQUINAS[self.familia][0],
             "-display", "none",
             "-monitor", "none",
             # A UART0 vai para um socket: o QEMU espera pela ligação antes de
@@ -350,7 +359,7 @@ class QemuRunner:
             "-serial", f"unix:{self.serial_socket},server=on,wait=on",
             "-nic", "none",
             "-drive", f"file={self.flash_image},if=mtd,format=raw",
-            "-global", "driver=timer.esp32.timg,property=wdt_disable,value=true",
+            "-global", f"driver={MAQUINAS[self.familia][2]},property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
             # Começa parado: liga-se o QMP, põem-se os níveis das entradas e só então arranca.
             "-S",
@@ -371,9 +380,12 @@ class QemuRunner:
         self._sock = self._connect_serial()
         try:
             self._qmp = Qmp(self.qmp_socket)
-            self._gpio_path = self._qmp.find_type("esp32.gpio")
+            self._gpio_path = self._qmp.find_type(MAQUINAS[self.familia][1])
             self.entradas = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-in")
-            self.adc = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-adc")
+            if self.entradas and self.familia == "esp32s3":
+                self.entradas = self._s3_le_entradas()
+            # O ADC (bloco SENS) e o I2C do pcbsim só existem, por agora, no ESP32 clássico.
+            self.adc = self.familia == "esp32" and bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-adc")
             if self.entradas and self.niveis_iniciais:
                 self.set_inputs(self.niveis_iniciais)
             if self.adc and self.adc_inicial:
@@ -381,7 +393,7 @@ class QemuRunner:
             self._i2c_paths = {}
             for tipo, nome in (("ecra", "pcbsim-ecra"), ("sensor", "pcbsim-sensor")):
                 caminho = f"{self._gpio_path.rsplit('/', 1)[0]}/{nome}" if self._gpio_path else ""
-                if caminho and self._qmp.has_property(caminho, "pcbsim-ativo"):
+                if caminho and self.familia == "esp32" and self._qmp.has_property(caminho, "pcbsim-ativo"):
                     self._i2c_paths[tipo] = caminho
             self.i2c = len(self._i2c_paths) == 2
             for tipo, cfg in self.i2c_inicial.items():
@@ -396,6 +408,21 @@ class QemuRunner:
         self._threads = [t1, t2]
         t1.start()
         t2.start()
+
+    def _s3_le_entradas(self) -> bool:
+        """O bloco GPIO do S3 herda as propriedades do pcbsim, mas o GPIO_IN só as lê com
+        o patch do S3 (QEMU compilado depois desta versão). Experimenta com o chip parado."""
+        assert self._qmp is not None
+        try:
+            for prop, val in (("pcbsim-in", 1 << 4), ("pcbsim-mask", 1 << 4)):
+                self._qmp.cmd("qom-set", path=self._gpio_path, property=prop, value=val)
+            txt = self._qmp.cmd("human-monitor-command", **{"command-line": "xp /1wx 0x6000403c"})
+            ok = int(txt.split()[-1], 16) & (1 << 4) != 0
+        except (QemuError, ValueError, IndexError):
+            ok = False
+        for prop in ("pcbsim-in", "pcbsim-mask"):
+            self._qmp.cmd("qom-set", path=self._gpio_path, property=prop, value=0)
+        return ok
 
     @staticmethod
     def _vigia(pid: int) -> "subprocess.Popen | None":
@@ -420,7 +447,7 @@ class QemuRunner:
             if 0 <= g < 32:
                 m |= 1 << g
                 v |= (1 << g) if n else 0
-            elif 32 <= g < 40:
+            elif 32 <= g < 54:
                 m1 |= 1 << (g - 32)
                 v1 |= (1 << (g - 32)) if n else 0
         for prop, val in (("pcbsim-in", v), ("pcbsim-mask", m), ("pcbsim-in1", v1), ("pcbsim-mask1", m1)):

@@ -22,6 +22,18 @@ ESP32_SPECIAL = {
     "RXD0": 3, "RX": 3, "U0RXD": 3,
     "SENSOR_VP": 36, "SVP": 36, "SENSOR_VN": 39, "SVN": 39,
 }
+# No ESP32-S3 a UART0 está noutros pinos e o USB nativo usa o GPIO19/20.
+ESP32S3_SPECIAL = {
+    "TXD0": 43, "TX": 43, "U0TXD": 43,
+    "RXD0": 44, "RX": 44, "U0RXD": 44,
+    "USB_D-": 19, "USB_D+": 20,
+}
+
+# Pinos de cada família: só de entrada, de strapping e com ADC (ADC1 + ADC2).
+FAMILIAS = {
+    "esp32": {"so_entrada": (34, 35, 36, 37, 38, 39), "strapping": (0, 2, 5, 12, 15), "maquina": "esp32"},
+    "esp32s3": {"so_entrada": (), "strapping": (0, 3, 45, 46), "maquina": "esp32s3"},
+}
 
 
 @dataclass
@@ -67,6 +79,7 @@ class Ambiente:
     nao_reconhecidas: list[str] = field(default_factory=list)  # o que a IA terá de descrever
     energia: object = None  # energia.Energia: consumos, reguladores e baterias (preenchido em cli._build)
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
+    sem_fonte_ok: set[str] = field(default_factory=set)  # nets de fontes desligadas no .pcb_sim (ex.: USB por ligar)
 
     def to_dict(self) -> dict:
         return {
@@ -82,35 +95,44 @@ class Ambiente:
         }
 
 
-def esp32_gpio(pin_name: str) -> int | None:
-    """'IO2' -> 2, 'GPIO13' -> 13, 'TXD0/IO1' -> 1, 'SENSOR_VP' -> 36."""
+def esp32_gpio(pin_name: str, familia: str = "esp32") -> int | None:
+    """'IO2' -> 2, 'GPIO13' -> 13, 'TXD0/IO1' -> 1, 'SENSOR_VP' -> 36 (no S3, 'TXD0' -> 43)."""
+    especiais = ESP32S3_SPECIAL if familia == "esp32s3" else ESP32_SPECIAL
     for part in re.split(r"[/,]", pin_name.upper()):
         part = part.strip()
         m = re.fullmatch(r"(?:GPIO|IO|P)(\d{1,2})", part)
         if m:
             return int(m.group(1))
-        if part in ESP32_SPECIAL:
-            return ESP32_SPECIAL[part]
+        if part in especiais:
+            return especiais[part]
     return None
 
 
 def find_mcu(nl: Netlist) -> Mcu | None:
-    for comp in nl.components.values():
+    """O ESP32 da placa: o clássico ou o ESP32-S3 (as outras famílias ainda não)."""
+    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         text = f"{comp.lib_id} {comp.value}".upper()
-        if "ESP32" in text and not re.search(r"ESP32-?(S2|S3|C2|C3|C5|C6|H2|P4)", text):
-            gpios = {}
-            for num, pin in comp.pins.items():
-                g = esp32_gpio(pin.name)
-                if g is not None:
-                    gpios[num] = g
-            return Mcu(ref=comp.ref, familia="esp32", modelo=comp.value or comp.lib_id, gpio_por_pino=gpios)
+        if "ESP32" not in text:
+            continue
+        if re.search(r"ESP32-?S3", text):
+            familia = "esp32s3"
+        elif re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", text):
+            continue
+        else:
+            familia = "esp32"
+        gpios = {}
+        for num, pin in comp.pins.items():
+            g = esp32_gpio(pin.name, familia)
+            if g is not None:
+                gpios[num] = g
+        return Mcu(ref=comp.ref, familia=familia, modelo=comp.value or comp.lib_id, gpio_por_pino=gpios)
     return None
 
 
 def _outro_mcu(nl: Netlist) -> tuple[str, str] | None:
     """Um ESP32 de outra família (S2, S3, C3...), que o pcbsim ainda não simula."""
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
-        m = re.search(r"ESP32-?(S2|S3|C2|C3|C5|C6|H2|P4)", f"{comp.lib_id} {comp.value}".upper())
+        m = re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", f"{comp.lib_id} {comp.value}".upper())
         if m:
             return comp.ref, f"ESP32-{m.group(1)}"
     return None
@@ -171,6 +193,8 @@ def _trace_to_gpio(nl: Netlist, mcu: Mcu, net: str, exclude: str):
     g = _gpio_on_net(nl, mcu, net)
     if g is not None:
         return g, net, None
+    if _is_rail(net):  # massa e alimentação: um pull-up/pull-down não faz deste pino um sinal
+        return None, None, None
     for comp, pin in nl.members(net):
         if comp.ref == exclude or not _is_resistor(comp):
             continue
@@ -467,7 +491,7 @@ def _analyse(nl: Netlist) -> Ambiente:
             avisos.append(
                 Aviso(
                     "erro",
-                    f"{ref} é um {modelo}: o pcbsim só corre firmware do ESP32 clássico. "
+                    f"{ref} é um {modelo}: o pcbsim só corre firmware do ESP32 clássico e do ESP32-S3. "
                     "O cobre e o circuito são verificados, mas o firmware não corre.",
                     [ref],
                 )
@@ -485,7 +509,7 @@ def _analyse(nl: Netlist) -> Ambiente:
             continue
         # GPIO no ânodo e cátodo à massa: acende com nível alto.
         g, gnet, res = _trace_to_gpio(nl, mcu, a.net, comp.ref)
-        if g is not None and GROUND_NETS.match(k.net or ""):
+        if g is not None and GROUND_NETS.match((k.net or "").lstrip("/")):
             ativo = "alto"
         else:
             g, gnet, res = _trace_to_gpio(nl, mcu, k.net, comp.ref)
@@ -535,15 +559,17 @@ def _analyse(nl: Netlist) -> Ambiente:
     for p in perifericos:
         if p.gpio >= 0 and p.local == "placa":
             por_gpio.setdefault(p.gpio, []).append(p.ref)
+    fam = FAMILIAS.get(mcu.familia, FAMILIAS["esp32"])
+    nome_fam = "ESP32-S3" if mcu.familia == "esp32s3" else "ESP32"
     for g, refs in sorted(por_gpio.items()):
         lista = ", ".join(refs)
-        if g in (34, 35, 36, 37, 38, 39):
-            avisos.append(Aviso("erro", f"{lista} usa(m) o GPIO{g}, que no ESP32 só funciona como entrada.", refs))
-        if g in (0, 2, 5, 12, 15):
+        if g in fam["so_entrada"]:
+            avisos.append(Aviso("erro", f"{lista} usa(m) o GPIO{g}, que no {nome_fam} só funciona como entrada.", refs))
+        if g in fam["strapping"]:
             avisos.append(
                 Aviso(
                     "info",
-                    f"GPIO{g} ({lista}) é um pino de strapping do ESP32; confirma que este circuito não muda o modo de arranque.",
+                    f"GPIO{g} ({lista}) é um pino de strapping do {nome_fam}; confirma que este circuito não muda o modo de arranque.",
                     refs,
                 )
             )
@@ -557,6 +583,52 @@ def _is_connector(c: Component) -> bool:
     return c.ref.upper().startswith(("J", "P", "CN", "X", "USB", "BAT", "CON")) and bool(
         re.search(r"conn|header|pinheader|terminal|jst|molex|usb|type-c|jack|bat_con", f"{c.lib_id} {c.footprint}", re.I)
     ) or bool(re.search(r"USB|TYPE-C|BAT_CON|PWR.?J", f"{c.lib_id} {c.value}", re.I))
+
+
+def _low_side(nl: Netlist, mcu: Mcu, comp: Component, num: str, pin) -> Periferico | None:
+    """Pino do conector puxado à massa por um transístor que um GPIO comanda (driver
+    low-side de uma bobina fora da placa): uma saída, ativa quando o transístor conduz."""
+    if _is_rail(pin.net):
+        return None
+    driver, base = _switch_driving(nl, pin.net)
+    if not base:
+        return None
+    g, ativo = _control(nl, mcu, base, {driver.ref})
+    if g is None:
+        return None
+    det = {"nome": pin.net.lstrip("/"), "driver": driver.ref, "saida": "low-side"}
+    return Periferico("sinal", f"{comp.ref}.{num}", g, ativo, base, det, local="externo", conector=f"{comp.ref}.{num}")
+
+
+def _entrada_por_buffer(nl: Netlist, mcu: Mcu, comp: Component, num: str, pin) -> Periferico | None:
+    """Pino do conector que chega a um GPIO por resistências (divisor) e um buffer
+    lógico: uma entrada digital para o firmware (ex.: contacto auxiliar de um relé)."""
+    if _is_rail(pin.net):
+        return None
+    vistas, fila = {pin.net}, [(pin.net, 0, None)]
+    while fila:
+        net, d, buf = fila.pop(0)
+        g = _gpio_on_net(nl, mcu, net) if buf else None
+        if g is not None:
+            det = {"nome": pin.net.lstrip("/"), "buffer": buf}
+            return Periferico("entrada", f"{comp.ref}.{num}", g, "alto", net, det, local="externo", conector=f"{comp.ref}.{num}")
+        if d >= 3:
+            continue
+        for c, p in nl.members(net):
+            if c.ref in (comp.ref, mcu.ref):
+                continue
+            seguintes = []
+            if _is_resistor(c):
+                seguintes = [(q.net, buf) for q in c.pins.values() if q.number != p.number]
+            elif _tipo(c) == "buffer":
+                ent, sai = _papel(c, "entrada"), _papel(c, "saida")
+                if ent is not None and ent.number == p.number and sai is not None:
+                    seguintes = [(sai.net, c.ref)]
+            for n2, b2 in seguintes:
+                if n2 and n2 not in vistas and not _is_rail(n2):
+                    vistas.add(n2)
+                    fila.append((n2, d + 1, b2))
+    return None
 
 
 def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
@@ -573,10 +645,13 @@ def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
         if fonte:
             out.append(fonte)
         for num, pin in sorted(comp.pins.items()):
-            if not pin.net:
-                continue
+            if not pin.net or re.fullmatch(r"D[+-]|D[PMN]|USB_?D[+-PMN]", (pin.name or "").upper()):
+                continue  # linhas de dados do USB: não são um sinal para o painel
             g, gnet, res = _trace_to_gpio(nl, mcu, pin.net, comp.ref)
             if g is None:
+                extra = _low_side(nl, mcu, comp, num, pin) or _entrada_por_buffer(nl, mcu, comp, num, pin)
+                if extra:
+                    out.append(extra)
                 continue
             name = pin.net.lstrip("/")
             tipo = "led" if re.search(r"LED", name, re.I) else "sinal"

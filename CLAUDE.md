@@ -4,7 +4,7 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 
 - O dono escreve em português de Portugal: código, mensagens e documentação em PT-PT.
 - A IA só configura o ambiente (fase 1, via ferramentas MCP expostas pelo pcbsim); a simulação nunca chama a IA.
-- Primeiro MCU: ESP32 clássico no QEMU da Espressif, sem Wi-Fi/BT. Firmware compilado com PlatformIO.
+- MCU: ESP32 clássico e ESP32-S3 (`-machine esp32s3`) no QEMU da Espressif, sem Wi-Fi/BT. Firmware compilado com PlatformIO. No S3 há saídas e entradas por GPIO (o patch põe os offsets do GPIO_IN/IN1 em `hw/xtensa/esp32s3.c`); ADC, interrupções, I2C, CAN e SPI2 do S3 ainda não. A família vem de `board.FAMILIAS` / `qemu.MAQUINAS`.
 - Testes: `pytest` (os testes de QEMU e kicad-cli são saltados se as ferramentas não existirem).
 - Grafo do código: `graphify update .` (sem IA), saída em `graphify-out/` (ignorado no git).
 - O QEMU oficial não guarda as saídas GPIO do ESP32 clássico; lemos o rasto `memory_region_ops_write` (ver `src/pcbsim/qemu.py`). Para entradas há um patch nosso ao QEMU (`src/pcbsim/qemu_patches/`, `pcbsim instalar-qemu --compilar`): propriedades `pcbsim-in`/`pcbsim-mask`(/`1`) e `pcbsim-adc` ("GPIO=mV,...") no esp32.gpio, mudadas por QMP; o patch também faz as interrupções de GPIO (fonte 22 da intmatrix), o bloco SENS (ADC em modo RTC) e dois módulos I2C no I2C0 (`hw/xtensa/pcbsim_i2c.c`: ecrã SSD1306 e sensor SHT3x, em `/machine/soc/pcbsim-ecra|sensor`, ativos só quando a placa os tem). O QEMU arranca com `-S` e só corre depois de pôr os níveis. Testes do patch por qtest em `tests/test_qemu_interrupcoes.py` (`PCBSIM_QEMU_ENTRADAS=<qemu>`).

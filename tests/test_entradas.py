@@ -213,3 +213,20 @@ def test_ecra_num_conector_sem_i2c(tmp_path):
     assert any(a.gravidade == "erro" and a.mensagem.startswith("OLED1:") for a in amb.avisos)
     sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
     assert sim._i2c()["ecra"] == {"ativo": False}  # o firmware não o encontra
+
+
+@pytest.mark.skipif(_qemu_com_entradas() is None, reason="sem o QEMU com o patch das entradas")
+def test_esp32s3_le_o_nivel_no_gpio_in(tmp_path):
+    flash = tmp_path / "vazia.bin"
+    flash.write_bytes(b"\xff" * (8 * 1024 * 1024))
+    r = qemu.QemuRunner(flash, qemu=_qemu_com_entradas(), familia="esp32s3")
+    r.niveis_iniciais = {7: 1, 47: 1}
+    r.start()
+    try:
+        if not r.entradas:
+            pytest.skip("o QEMU instalado não tem o patch do ESP32-S3 (pcbsim instalar-qemu --compilar)")
+        ler = lambda: r._qmp.cmd("human-monitor-command", **{"command-line": "xp /2wx 0x6000403c"})
+        palavras = ler().split()
+        assert palavras[1] == "0x00000080" and palavras[2] == "0x00008000"  # GPIO7 e GPIO47 (bit 15 do IN1)
+    finally:
+        r.stop()

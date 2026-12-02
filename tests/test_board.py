@@ -87,11 +87,19 @@ def test_linhas_de_dados_usb_nao_sao_alimentacao():
     assert board._supply_voltage("/VBUS") == 5.0
 
 
-def test_esp32_de_outra_familia_e_dito_pelo_nome():
+def test_esp32_s3_e_reconhecido():
     u = Component("U2", "ESP32-S3-WROOM-1-N8", "RF_Module:ESP32-S3-WROOM-1")
+    u.pins["37"] = Pin("37", "TXD0", "TX")
+    u.pins["31"] = Pin("31", "IO38", "LED")
+    mcu = board.find_mcu(Netlist(components={"U2": u}))
+    assert mcu.familia == "esp32s3" and mcu.gpio_por_pino == {"37": 43, "31": 38}
+
+
+def test_esp32_de_outra_familia_e_dito_pelo_nome():
+    u = Component("U2", "ESP32-C3-MINI-1", "RF_Module:ESP32-C3-MINI-1")
     amb = board.analyse(Netlist(components={"U2": u}))
     assert amb.mcu is None
-    assert any("U2 é um ESP32-S3" in a.mensagem for a in amb.avisos)
+    assert any("U2 é um ESP32-C3" in a.mensagem for a in amb.avisos)
 
 
 def test_furo_de_fixacao_m3_nao_e_diodo():
@@ -102,3 +110,12 @@ def test_furo_de_fixacao_m3_nao_e_diodo():
     bib = biblioteca.default()
     assert bib.tipo(furo) == "mecanico"
     assert bib.identificar(diodo).peca.id == "1N4007"
+
+
+def test_conector_usb_c_com_mpn_usb4105_nao_e_schottky():
+    from pcbsim import biblioteca
+
+    j = Component("J3", "USB-C", "Connector:USB_C_Receptacle_USB2.0_16P", fields={"MPN": "USB4105-GF-A"})
+    assert biblioteca.default().tipo(j) != "diodo"
+    d = Component("D2", "SB560", "Device:D_Schottky")
+    assert biblioteca.default().tipo(d) == "diodo"

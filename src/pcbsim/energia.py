@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, nao_montado, valor_si
 from .eletrico import dropout_min
-from .board import Ambiente, Aviso, _is_rail
+from .board import GROUND_NETS, Ambiente, Aviso, _is_rail
 from .netlist import Netlist
 
 # Tensão em vazio de uma célula de lítio pela carga (%), de 3,0 a 4,2 V.
@@ -52,6 +52,8 @@ class Ligacao:
     iq: float = 0.0  # corrente de repouso do regulador
     dropout_min: float = 0.0  # queda com corrente quase nula
     queda: float = 0.0  # díodo
+    eficiencia: float = 0.0  # regulador comutado (buck): 0 = linear (corrente de entrada = de saída)
+    vin_nominal: float = 0.0  # tensão de entrada do buck, para passar a corrente para a entrada
 
 
 @dataclass
@@ -136,22 +138,48 @@ class Energia:
             i = total.get(lig.saida, 0.0)
             if i <= 0 and lig.tipo != "regulador":
                 continue
-            extra = i + (lig.iq if lig.tipo == "regulador" else 0.0)
+            if lig.tipo == "regulador" and lig.eficiencia > 0 and lig.vin_nominal > 0:
+                # Buck: a potência passa (com perdas), não a corrente.
+                extra = i * lig.vout / (lig.vin_nominal * lig.eficiencia) + lig.iq
+            else:
+                extra = i + (lig.iq if lig.tipo == "regulador" else 0.0)
             total[lig.entrada] = total.get(lig.entrada, 0.0) + extra
         return total
 
     def _ordem(self) -> list[Ligacao]:
-        """Ligações das fontes para as folhas."""
-        feitas, ordem, conhecidos = set(), [], {f.net for f in self.fontes}
-        mudou = True
-        while mudou:
+        """Ligações das fontes para as folhas. Um rail que pode ser alimentado por vários
+        caminhos (ex.: 12 V e USB ligados por díodos em OR) fica com o de tensão mais alta."""
+        v = {f.net: f.tensao_vazio() for f in self.fontes}
+        escolhida: dict[str, Ligacao] = {}
+        for _ in range(len(self.ligacoes) + 1):
             mudou = False
             for lig in self.ligacoes:
-                if id(lig) not in feitas and lig.entrada in conhecidos and lig.saida not in conhecidos:
-                    feitas.add(id(lig))
-                    ordem.append(lig)
-                    conhecidos.add(lig.saida)
+                if lig.entrada not in v or lig.saida in v and lig.saida not in escolhida and lig.saida in {f.net for f in self.fontes}:
+                    continue
+                vin = v[lig.entrada]
+                if lig.tipo == "regulador":
+                    out = max(0.0, min(lig.vout, vin - lig.dropout_min))
+                elif lig.tipo == "diodo":
+                    out = vin - lig.queda
+                else:
+                    out = vin
+                if out > v.get(lig.saida, float("-inf")) + 1e-6:
+                    v[lig.saida] = out
+                    escolhida[lig.saida] = lig
                     mudou = True
+            if not mudou:
+                break
+        # Ordem: cada ligação depois da que alimenta a sua entrada.
+        ordem, feitas = [], {f.net for f in self.fontes}
+        resto = list(escolhida.values())
+        while resto:
+            prontas = [lig for lig in resto if lig.entrada in feitas]
+            if not prontas:
+                break
+            for lig in prontas:
+                ordem.append(lig)
+                feitas.add(lig.saida)
+                resto.remove(lig)
         return ordem
 
     # --- passo -----------------------------------------------------------------
@@ -195,7 +223,7 @@ class Energia:
                 vout = max(0.0, min(lig.vout, vin - drop))
                 reguladores[lig.ref] = {
                     "entrada": lig.entrada, "saida": lig.saida, "vin": round(vin, 3), "vout": round(vout, 3),
-                    "corrente_ma": round(i * 1000, 2), "potencia_w": round(max(vin - vout, 0) * i, 3),
+                    "corrente_ma": round(i * 1000, 2), "potencia_w": round(vout * i * (1 / lig.eficiencia - 1) if lig.eficiencia > 0 else max(vin - vout, 0) * i, 3),
                     "fora_de_regulacao": vout < lig.vout - 0.02,
                 }
                 if lig.i_max and i > lig.i_max:
@@ -264,7 +292,8 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
             pi, po = r.pino("entrada"), r.pino("saida")
             if pi and po and pi.net and po.net:
                 ligacoes.append(Ligacao(comp.ref, "regulador", pi.net, po.net, e.get("vout_v", 0.0), e.get("dropout_v", 0.0),
-                                        e.get("i_max_a", 0.0), e.get("iq_a", 0.005), dropout_min(e)))
+                                        e.get("i_max_a", 0.0), e.get("iq_a", 0.005), dropout_min(e),
+                                        eficiencia=float(e.get("eficiencia", 0.0)), vin_nominal=float(amb.rails.get(pi.net, 0.0))))
         elif r.tipo in ("fusivel", "bobine") or (r.tipo == "resistencia" and (valor_si(comp.value) or 1) < 1):
             pins = list(comp.pins.values())
             if len(pins) >= 2 and pins[0].net and pins[1].net:
@@ -272,7 +301,7 @@ def construir(nl: Netlist, bib: Biblioteca, amb: Ambiente, res) -> Energia:
                 ligacoes.append(Ligacao(comp.ref, "passa", pins[1].net, pins[0].net))
         elif r.tipo == "diodo":
             an, ka = r.pino("anodo"), r.pino("catodo")
-            if an and ka and an.net and ka.net and _is_rail(ka.net):
+            if an and ka and an.net and ka.net and not GROUND_NETS.match(ka.net.lstrip("/")):
                 ligacoes.append(Ligacao(comp.ref, "diodo", an.net, ka.net, queda=e.get("vf_v", 0.7)))
     fixo = dict(res.consumo_fixo)
     mcu_rail, v_min, mcu_ref, i_mcu = None, 3.0, "", 0.0

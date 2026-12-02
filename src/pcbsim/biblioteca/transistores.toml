@@ -92,6 +92,15 @@ pinos = { d = ["D"], g = ["G"], s = ["S"] }
 eletrico = { vgs_th_v = 1.0, vgs_on_v = 2.5, rds_on_ohm = 0.05, id_max_a = 4.0 }
 
 [[peca]]
+id = "BUK9M15-60E"
+tipo = "nmos"
+descricao = "MOSFET N 60 V LFPAK33, nível lógico (Nexperia BUK9Mxx)"
+prioridade = 100
+reconhecer.valor = ["BUK9M\\d+-\\d+"]
+pinos = { d = ["D", "5"], g = ["G", "4"], s = ["S", "1"] }
+eletrico = { vgs_th_v = 1.7, vgs_on_v = 5.0, rds_on_ohm = 0.015, id_max_a = 30.0 }
+
+[[peca]]
 id = "pmos"
 tipo = "pmos"
 descricao = "MOSFET P genérico"

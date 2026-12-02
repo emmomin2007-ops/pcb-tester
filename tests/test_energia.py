@@ -83,3 +83,29 @@ def test_em_reset_gasta_pouco(tmp_path):
     en.em_reset = True
     em_reset = en.passo({})
     assert em_reset.fontes["J2"]["corrente_ma"] < a_correr.fontes["J2"]["corrente_ma"] - 40
+
+
+def test_buck_passa_a_potencia_e_nao_a_corrente():
+    from pcbsim.energia import Energia, Fonte, Ligacao
+
+    en = Energia(
+        [Fonte("J1", "fonte", "12V", 12.0)],
+        [Ligacao("U1", "regulador", "12V", "3V3", vout=3.3, dropout=0.5, i_max=3.0, iq=0.0, eficiencia=0.9, vin_nominal=12.0)],
+        {}, {"3V3": 0.36}, "3V3", 3.0,
+    )
+    e = en.passo({})
+    assert e.fontes["J1"]["corrente_ma"] == pytest.approx(110, abs=1)  # 0,36 A · 3,3 / (12 · 0,9)
+    assert e.reguladores["U1"]["potencia_w"] == pytest.approx(0.132, abs=0.002)
+
+
+def test_dois_caminhos_por_diodos_fica_o_de_tensao_mais_alta():
+    from pcbsim.energia import Energia, Fonte, Ligacao
+
+    en = Energia(
+        [Fonte("USB", "fonte", "VBUS", 5.0), Fonte("J1", "fonte", "12V", 12.0)],
+        [Ligacao("D3", "diodo", "VBUS", "VIN", queda=0.3), Ligacao("D2", "diodo", "12V", "VIN", queda=0.3)],
+        {}, {"VIN": 0.05}, None, 3.0,
+    )
+    e = en.passo({})
+    assert e.tensoes["VIN"] == pytest.approx(11.7) and e.fontes["J1"]["corrente_ma"] == pytest.approx(50)
+    assert e.fontes["USB"]["corrente_ma"] == 0

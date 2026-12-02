@@ -339,14 +339,16 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
                         new.append((a.net, rails[b.net]))
             elif r.tipo == "diodo":
                 an, ka = r.pino("anodo"), r.pino("catodo")
-                if an and ka and an.net in rails and ka.net and _is_rail(ka.net) and ka.net not in rails:
+                # Díodo em série numa alimentação (ex.: Schottky de proteção contra a inversão):
+                # passa a tensão menos a queda. Só com o ânodo numa alimentação positiva.
+                if an and ka and an.net in rails and rails[an.net] > 0 and ka.net and not _is_ground(ka.net):
                     new.append((ka.net, rails[an.net] - r.peca.eletrico.get("vf_v", 0.7)))
             for net, v in new:
                 if v > rails.get(net, -1.0) + 1e-6 and not _is_ground(net):
                     rails[net] = v
                     changed = True
     # Rails com nome de alimentação mas sem fonte.
-    sem = sorted({p.net for c in nl.components.values() for p in c.pins.values() if p.net and _is_rail(p.net) and p.net not in rails and _supply_voltage(p.net)})
+    sem = sorted({p.net for c in nl.components.values() for p in c.pins.values() if p.net and _is_rail(p.net) and p.net not in rails and _supply_voltage(p.net)} - amb.sem_fonte_ok)
     for net in sem:
         avisos.append(Aviso("erro", f"A net {net.lstrip('/')} não recebe tensão de nenhuma fonte nem regulador.", [], "alimentacao"))
     return rails, avisos, True

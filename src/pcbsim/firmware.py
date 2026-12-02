@@ -104,9 +104,20 @@ def _build_from_metadata(meta: dict, env: str) -> Build:
     return Build(env=env, elf=elf, app_bin=app_bin, images=sorted(images))
 
 
-def merge_flash(images: list[tuple[int, Path]], out: str | os.PathLike, size: int = FLASH_SIZE) -> Path:
+def flash_size(images: list[tuple[int, Path]]) -> int:
+    """Tamanho da flash escrito no cabeçalho do bootloader (o ESP-IDF recusa uma flash
+    menor do que esse). Sem cabeçalho, 4 MB."""
+    for _, path in sorted(images):
+        head = Path(path).read_bytes()[:4]
+        if len(head) == 4 and head[0] == 0xE9:
+            return {0: 1, 1: 2, 2: 4, 3: 8, 4: 16}.get(head[3] >> 4, 4) * 1024 * 1024
+    return FLASH_SIZE
+
+
+def merge_flash(images: list[tuple[int, Path]], out: str | os.PathLike, size: int | None = None) -> Path:
     """Junta bootloader, tabela de partições e aplicação numa imagem de flash
     completa (o QEMU precisa de uma flash com 2, 4, 8 ou 16 MB)."""
+    size = size or max(FLASH_SIZE, flash_size(images))
     flash = bytearray(b"\xff" * size)
     for off, path in sorted(images):
         data = Path(path).read_bytes()
