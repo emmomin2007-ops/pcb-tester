@@ -141,7 +141,11 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 return
             if path == "/entrada":
                 v = body.get("valor")
-                ok = sim.entrada(str(body.get("ref", "")), v if isinstance(v, (int, float)) and not isinstance(v, bool) else bool(v))
+                if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
+                    v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade") and isinstance(x, (int, float))}
+                elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
+                    v = bool(v)
+                ok = sim.entrada(str(body.get("ref", "")), v)
                 self._json(200 if ok else 404, {"ok": ok})
             elif path == "/config" and editor is not None:
                 from .projeto_sim import ErroPcbSim

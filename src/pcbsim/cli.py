@@ -54,6 +54,13 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} botão de reset no pino EN ({onde})")
         elif p.tipo in ("fonte", "bateria"):
             print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
+        elif p.tipo in ("ecra", "sensor"):
+            d = p.detalhes
+            nome = "ecrã OLED SSD1306" if p.tipo == "ecra" else "sensor SHT3x"
+            if d.get("avaria"):
+                print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X} NÃO RESPONDE ({onde})")
+            else:
+                print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X}, SDA GPIO{d['sda_gpio']} e SCL GPIO{d['scl_gpio']} ({onde})")
         elif p.tipo == "analogico":
             v = f"{float(p.detalhes.get('tensao_v', 0)):.2f} V".replace(".", ",")
             print(f"  Periférico: {p.ref} sinal analógico no GPIO{p.gpio}, {v} ao arrancar ({onde})")
@@ -406,10 +413,16 @@ def cmd_simular(args) -> int:
             atraso = float(quando)
         except ValueError:
             raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
-        if not any(m.p.ref == ref and hasattr(m, "nivel") for m in sim.models):
+        m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo == "sensor")), None)
+        if m is None:
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        m = next(m for m in sim.models if m.p.ref == ref and hasattr(m, "nivel"))
-        val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
+        if m.p.tipo == "sensor":  # SHT1=30@3 (°C) ou SHT1=30/70@3 (°C/% de humidade)
+            t, _, h = valor.partition("/")
+            val = {"temperatura_c": float(t.replace(",", "."))}
+            if h:
+                val["humidade"] = float(h.replace(",", "."))
+        else:
+            val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
         t = threading.Timer(atraso, sim.entrada, (ref, val))
         t.daemon = True
         t.start()
@@ -447,8 +460,14 @@ def cmd_simular(args) -> int:
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
     print(f"Resumo: {resumo}")
+    from .sim import ecra_texto
+
+    for m in sim.models:
+        if m.p.tipo == "ecra" and getattr(m, "imagem", ""):
+            print(f"Ecrã {m.p.ref} no fim:")
+            print(ecra_texto(m.imagem, m.estado))
     # Periféricos que deviam mudar: os comandados por GPIO e os que o cobre deixou sem ligação.
-    mudam = [m for m in sim.models if m.p.gpio >= 0 or m.p.detalhes.get("avaria")]
+    mudam = [m for m in sim.models if (m.p.gpio >= 0 or m.p.detalhes.get("avaria")) and m.p.tipo not in ("ecra", "sensor")]
     if amb.alimentacao:
         print(f"A placa não arranca: {amb.alimentacao}")
     if args.esperar_transicoes:
@@ -519,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
-    s.add_argument("--entrada", action="append", metavar="REF=0|1@s", help="muda uma entrada a meio (ex.: SW2=1@3); pode repetir-se")
+    s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%); pode repetir-se")
     s.set_defaults(fn=cmd_simular)
 
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")

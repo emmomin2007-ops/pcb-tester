@@ -42,7 +42,10 @@ TIPOS = {
     "interruptor": "Interruptor",
     "entrada": "Sinal digital (entrada)",
     "analogico": "Sinal analógico (potenciómetro, sensor)",
+    "ecra": "Ecrã OLED I2C (SSD1306, 128x64)",
+    "sensor": "Sensor de temperatura e humidade I2C (SHT3x)",
 }
+I2C = {"ecra": 0x3C, "sensor": 0x44}  # tipo -> endereço por omissão
 ENTRADAS = {"botao", "interruptor", "entrada", "analogico"}
 ALIMENTACAO = {"fonte", "bateria"}
 CORES_LED = ["vermelho", "verde", "azul", "amarelo", "laranja", "branco"]
@@ -155,7 +158,13 @@ def _limpo(e: dict) -> dict:
     if par is not None and not isinstance(par, dict):
         raise ErroPcbSim(f"{out.get('id')}: parametros tem de ser uma tabela")
     if par:
-        for k in ("tensao_v", "corrente_max_a", "tensao_max_v"):
+        if "endereco" in par:
+            try:
+                v = par["endereco"]
+                par["endereco"] = int(v, 0) if isinstance(v, str) else int(v)
+            except (TypeError, ValueError):
+                raise ErroPcbSim(f"{out.get('id')}: endereco tem de ser um número (ex.: 0x3C)")
+        for k in ("tensao_v", "corrente_max_a", "tensao_max_v", "temperatura_c", "humidade", "capacidade_mah", "carga_pct", "consumo_ma"):
             if k in par:
                 try:
                     par[k] = float(par[k])
@@ -349,6 +358,15 @@ def parametros_de(p: Periferico) -> dict:
         return out
     if p.tipo == "analogico":
         return {"tensao_v": float(d.get("tensao_v", 0.0)), "tensao_max_v": float(d.get("tensao_max_v", 3.3))}
+    if p.tipo in I2C:
+        out = {"endereco": int(d.get("endereco", I2C[p.tipo]))}
+        for k in ("sda", "scl"):
+            if d.get(k + "_manual"):
+                out[k] = d[k]
+        if p.tipo == "sensor":
+            out["temperatura_c"] = float(d.get("temperatura_c", 22.0))
+            out["humidade"] = float(d.get("humidade", 50.0))
+        return out
     if p.tipo in ENTRADAS:
         return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {"nivel": int(d.get("nivel", 0))}
     return {}
@@ -399,6 +417,9 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
         if eid not in usados:
             p.detalhes["novo"] = True
             novos.append(p)
+    # Os pinos SDA/SCL de um ecrã ou sensor I2C são o barramento, não um sinal à parte.
+    i2c = {p.detalhes.get(k) for p in novos if p.tipo in I2C for k in ("sda", "scl")} - {"", None}
+    novos = [p for p in novos if p.tipo in I2C or p.conector not in i2c or p.tipo not in ("sinal", "led")]
     amb.perifericos = placa + novos
     return retirados
 
@@ -428,6 +449,9 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
         det["tensao_v"] = float(par.get("tensao_v", det.get("tensao_v") or 5.0))
         det["corrente_max_a"] = par.get("corrente_max_a", det.get("corrente_max_a"))
         return Periferico(tipo, eid, -1, "", net, det, local="externo", conector=conector)
+
+    if tipo in I2C:
+        return _periferico_i2c(eid, tipo, conector, par, det, nl, amb)
 
     # Saídas e entradas comandadas/lidas por um GPIO.
     gpio = e.get("gpio")
@@ -479,6 +503,64 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
         elif gpio in ADC2_GPIO:
             amb.avisos.append(Aviso("info", f"{eid}: o GPIO{gpio} é do ADC2, que não funciona com o Wi-Fi ligado. Se o firmware usar Wi-Fi, passa para um pino do ADC1 (GPIO32-39).", [conector.split(".")[0]], "config"))
     return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
+
+
+_RE_SDA = re.compile(r"(^|[^A-Z])SDA($|[^A-Z])", re.I)
+_RE_SCL = re.compile(r"(^|[^A-Z])SC[LK]($|[^A-Z])", re.I)
+
+
+def _pino_i2c(nl: Netlist, conector: str, padrao: re.Pattern, escolhido: str | None) -> str | None:
+    """Pino do conector com SDA/SCL no nome do pino ou da net (ou o escolhido à mão)."""
+    if escolhido:
+        return escolhido
+    comp, pin = _pino(nl, conector)
+    if comp is None:
+        return None
+    for num, p in sorted(comp.pins.items(), key=lambda kv: board._natural_ref(kv[0])):
+        if padrao.search(p.name or "") or padrao.search((p.net or "").lstrip("/")):
+            return f"{comp.ref}.{num}"
+    return None
+
+
+def _periferico_i2c(eid: str, tipo: str, conector: str, par: dict, det: dict, nl: Netlist, amb: Ambiente) -> Periferico:
+    """Ecrã ou sensor I2C: só responde no firmware se SDA e SCL chegarem a GPIOs."""
+    ref = conector.split(".")[0]
+    det["endereco"] = int(par.get("endereco", det.get("endereco", I2C[tipo])))
+    if not 0x08 <= det["endereco"] <= 0x77:
+        amb.avisos.append(Aviso("erro", f"{eid}: o endereço I2C 0x{det['endereco']:02X} não é válido.", [ref], "config"))
+    if tipo == "sensor":
+        det["temperatura_c"] = float(par.get("temperatura_c", det.get("temperatura_c", 22.0)))
+        det["humidade"] = max(0.0, min(100.0, float(par.get("humidade", det.get("humidade", 50.0)))))
+    falta = []
+    for linha, padrao in (("sda", _RE_SDA), ("scl", _RE_SCL)):
+        det[linha + "_manual"] = bool(par.get(linha))
+        pino = _pino_i2c(nl, ref, padrao, par.get(linha))
+        g, net = gpio_do_pino(nl, amb.mcu, pino) if pino else (None, "")
+        det[linha], det[linha + "_gpio"], det[linha + "_net"] = pino or "", g if g is not None else -1, net
+        if pino is None:
+            falta.append(f"o conector {ref} não tem um pino {linha.upper()} (diz qual em parametros.{linha})")
+        elif g is None:
+            falta.append(f"o {linha.upper()} ({pino}) não chega a nenhum GPIO")
+        elif not any(board._is_rail(n) and not board.GROUND_NETS.match(n.lstrip("/")) for n in _vizinhas_i2c(nl, net)):
+            _uma_vez(amb, Aviso("info", f"{ref}: o {linha.upper()} ({pino}, GPIO{g}) não tem pull-up na placa; confirma que o módulo ligado o tem.", [ref], "config"))
+    det["avaria"] = "; ".join(falta)
+    if falta:
+        amb.avisos.append(Aviso("erro", f"{eid}: {'; '.join(falta)}. O firmware não o vai encontrar no I2C.", [ref], "config"))
+    else:
+        pinos = (det["sda_gpio"], det["scl_gpio"])
+        if pinos != (21, 22):
+            _uma_vez(amb, Aviso("info", f"{ref}: SDA no GPIO{pinos[0]} e SCL no GPIO{pinos[1]}; o Wire usa 21/22 por omissão, por isso o firmware tem de chamar Wire.begin({pinos[0]}, {pinos[1]}).", [ref], "config"))
+    return Periferico(tipo, eid, det["sda_gpio"], "alto", det.get("sda_net", ""), det, local="externo", conector=conector)
+
+
+def _uma_vez(amb: Ambiente, aviso: Aviso) -> None:
+    """Vários módulos no mesmo barramento dão o mesmo aviso: fica só um."""
+    if not any(a.mensagem == aviso.mensagem for a in amb.avisos):
+        amb.avisos.append(aviso)
+
+
+def _vizinhas_i2c(nl: Netlist, net: str) -> set[str]:
+    return board._vizinhas(nl, net, "") if net else set()
 
 
 def externos_atuais(amb: Ambiente, completo: bool = False) -> list[dict]:

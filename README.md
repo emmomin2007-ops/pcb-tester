@@ -32,6 +32,9 @@ Exemplos:
   externo no conector J1).
 - `examples/potenciometro/`: o blink com um potenciómetro no conector J3 (GPIO34,
   ADC1); o LED pisca mais depressa quanto maior a tensão (`analogRead`).
+- `examples/estacao/`: o mesmo com um conector I2C (J4) onde ligam um ecrã OLED
+  SSD1306 e um sensor SHT31 (bibliotecas da Adafruit); o ecrã aparece no painel e a
+  temperatura muda-se com um cursor.
 
 ## Instalar no Mac
 
@@ -137,6 +140,14 @@ graphify god-nodes           # módulos mais ligados
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
+
+## Ecrã e sensor I2C
+
+Um `ecra` (OLED SSD1306 128x64) ou `sensor` (SHT3x) ligado a um conector com SDA e
+SCL aparece no painel: o ecrã mostra o que o firmware desenha e o sensor tem cursores
+de temperatura e humidade. Os dois são modelos do patch do pcbsim ao QEMU, no I2C0
+do ESP32. Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
+terminal.
 
 ## A IA a preparar a simulação (MCP)
 

@@ -73,8 +73,8 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | Campo | Para quê |
 |---|---|
 | `id` | Identificador único. Para os encontrados é a referência (`J1`, `USB1`, `J3.2`). |
-| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`. |
-| `conector` | Onde liga: um pino (`J3.2`) ou, para a carga de um relé, o conector (`J1`). |
+| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`, `ecra`, `sensor`. |
+| `conector` | Onde liga: um pino (`J3.2`) ou, para a carga de um relé e para o ecrã/sensor I2C, o conector (`J1`). |
 | `gpio` | Opcional. Sem ele, o GPIO vem das pistas da placa. Se for diferente do que as pistas dão, a simulação usa-o, mas fica um aviso. |
 | `ativo` | Opcional: `alto` ou `baixo`. Sem ele, vem do circuito (botões e interruptores: `baixo`, isto é, ligam a GND). |
 | `nome` | Texto que aparece na janela. |
@@ -91,11 +91,29 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `botao`, `interruptor` | `premido` (estado ao arrancar). |
 | `entrada` | `nivel` (0 ou 1 ao arrancar). |
 | `analogico` | `tensao_v` (tensão ao arrancar), `tensao_max_v` (máximo do cursor, 3,3 por omissão). |
+| `ecra` | `endereco` (0x3C por omissão); `sda`/`scl` (pinos, se o nome do pino ou da net não disser SDA/SCL). |
+| `sensor` | `endereco` (0x44), `temperatura_c`, `humidade` (%), `sda`/`scl`. |
 
 As entradas chegam ao firmware (GPIO_IN, interrupções e ADC) com o QEMU do pcbsim
 (`pcbsim instalar-qemu --compilar`). Um `analogico` tem de estar num GPIO com ADC
 (32-39 no ADC1; 0, 2, 4, 12-15, 25-27 no ADC2, que não funciona com o Wi-Fi):
 noutro pino, `pcbsim validar` dá erro.
+
+O `ecra` é um OLED SSD1306 de 128x64 e o `sensor` um SHT3x (temperatura e
+humidade), ambos no I2C. O pcbsim procura no conector os pinos SDA e SCL e segue as
+pistas até ao ESP32: se algum não chegar a um GPIO, o módulo não responde no
+firmware (como na placa real) e a validação dá erro. Avisa também se faltarem os
+pull-ups na placa. Há um ecrã e um sensor no máximo por simulação.
+
+```toml
+[[externo]]
+id = "OLED1"
+tipo = "ecra"
+conector = "J4"
+
+[externo.parametros]
+endereco = 0x3C
+```
 
 ```toml
 [[externo]]

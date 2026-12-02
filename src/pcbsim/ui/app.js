@@ -656,15 +656,46 @@ const ICONS = {
   botao: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
   interruptor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="15" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
   entrada: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 12h12M10 8l4 4-4 4M17 5v14"/></svg>',
+  ecra: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><rect x="2" y="5" width="20" height="13" rx="1.5"/><path d="M6 9h6M6 13h9"/></svg>',
+  sensor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><path d="M10 14V4a2 2 0 1 1 4 0v10a4 4 0 1 1-4 0z"/><circle cx="12" cy="17" r="1.5" fill="#7fd8ff" stroke="none"/></svg>',
   analogico: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 14c3-8 5-8 7 0s4 8 7 0 4-6 6-4"/></svg>',
 };
 const TITULOS = {
   fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
   botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
-  analogico: "Sinal analógico",
+  analogico: "Sinal analógico", ecra: "Ecrã OLED", sensor: "Sensor",
 };
 const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
+const I2C = new Set(["ecra", "sensor"]);
 const volts = (x) => Number(x).toFixed(2).replace(".", ",") + " V";
+
+// Ecrã SSD1306: RAM em páginas de 8 linhas; com A1/C8 (o habitual) fica direita.
+function desenharEcra(cv, card) {
+  const ctx = cv.getContext("2d");
+  const est = card.estado || {};
+  const img = ctx.createImageData(128, 64);
+  const hex = card.imagem || "";
+  const ligado = !!est.ligado && !card.avaria;
+  const vx = est.virado_x ?? 1, vy = est.virado_y ?? 1, inv = est.invertido ? 1 : 0, ini = est.linha_ini || 0;
+  const brilho = 120 + Math.round(135 * ((est.contraste ?? 127) / 255));
+  for (let y = 0; y < 64; y++) {
+    const ry = (y + ini) % 64, pg = ry >> 3, bit = ry & 7;
+    for (let x = 0; x < 128; x++) {
+      let on = 0;
+      if (ligado) {
+        const b = hex.length >= 2048 ? parseInt(hex.substr((pg * 128 + x) * 2, 2), 16) : 0;
+        on = (est.tudo_aceso ? 1 : (b >> bit) & 1) ^ inv;
+      }
+      const sx = vx ? x : 127 - x, sy = vy ? y : 63 - y;
+      const i = (sy * 128 + sx) * 4;
+      img.data[i] = on ? Math.round(brilho * 0.55) : 6;
+      img.data[i + 1] = on ? brilho : 10;
+      img.data[i + 2] = on ? brilho : 14;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
 
 async function enviarEntrada(ref, valor) {
   await fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) });
@@ -724,6 +755,56 @@ function renderExternal(card) {
     const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
     v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
     v.className = "v";
+  } else if (card.tipo === "ecra") {
+    ico.innerHTML = ICONS.ecra;
+    el.title = "";
+    v.className = "v";
+    let cv = v.querySelector("canvas");
+    if (!cv) {
+      v.innerHTML = '<canvas class="oled" width="128" height="64"></canvas>';
+      cv = v.querySelector("canvas");
+    }
+    desenharEcra(cv, card);
+    v.querySelector(".nota")?.remove();
+    const nota = card.avaria ? "não responde: " + card.avaria
+      : !card.firmware ? "o firmware não vê o ecrã: falta o QEMU do pcbsim (pcbsim instalar-qemu --compilar)"
+      : `0x${(card.detalhes.endereco ?? 0x3c).toString(16).toUpperCase()} · SDA GPIO${card.detalhes.sda_gpio} · SCL GPIO${card.detalhes.scl_gpio}` + (card.estado && card.estado.ligado === 0 ? " · desligado pelo firmware" : "");
+    const n = document.createElement("div");
+    n.className = "nota";
+    n.textContent = nota;
+    v.appendChild(n);
+  } else if (card.tipo === "sensor") {
+    ico.innerHTML = ICONS.sensor;
+    el.title = "";
+    v.className = "v on";
+    const d = card.detalhes;
+    if (!v.querySelector(".sensor")) {
+      v.innerHTML = '<div class="analog sensor" data-k="temperatura_c"><input type="range" min="-20" max="60" step="0.5"><span></span></div>' +
+        '<div class="analog sensor" data-k="humidade"><input type="range" min="0" max="100" step="1"><span></span></div>';
+      for (const linha of v.querySelectorAll(".sensor")) {
+        const r = linha.querySelector("input");
+        let ultimo = 0, pendente = null;
+        const manda = () => { ultimo = Date.now(); pendente = null; enviarEntrada(el.dataset.ref, { [linha.dataset.k]: Number(r.value) }); };
+        r.addEventListener("input", () => {
+          linha.querySelector("span").textContent = linha.dataset.k === "humidade" ? `${r.value} %` : `${Number(r.value).toFixed(1).replace(".", ",")} °C`;
+          if (Date.now() - ultimo > 80) manda(); else if (!pendente) pendente = setTimeout(manda, 80);
+        });
+        r.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        r.addEventListener("change", manda);
+      }
+    }
+    for (const linha of v.querySelectorAll(".sensor")) {
+      const r = linha.querySelector("input"), k = linha.dataset.k;
+      if (document.activeElement !== r) r.value = d[k] ?? (k === "humidade" ? 50 : 22);
+      linha.querySelector("span").textContent = k === "humidade" ? `${Math.round(d[k] ?? 50)} %` : `${Number(d[k] ?? 22).toFixed(1).replace(".", ",")} °C`;
+    }
+    v.querySelector(".nota")?.remove();
+    const n = document.createElement("div");
+    n.className = "nota";
+    n.textContent = card.avaria ? "não responde: " + card.avaria
+      : !card.firmware ? "o firmware não vê o sensor: falta o QEMU do pcbsim (pcbsim instalar-qemu --compilar)"
+      : `SHT3x em 0x${(d.endereco ?? 0x44).toString(16).toUpperCase()} · SDA GPIO${d.sda_gpio} · SCL GPIO${d.scl_gpio}`;
+    v.appendChild(n);
   } else if (card.tipo === "analogico") {
     ico.innerHTML = ICONS.analogico;
     el.title = "";
@@ -891,7 +972,7 @@ function linhaEditor(e, i) {
     e.parametros = {};
     delete e.gpio; e._gpio_auto = true;
     delete e.ativo; e._ativo_auto = true;
-    if (e.tipo === "carga" && e.conector.includes(".")) e.conector = e.conector.split(".")[0];
+    if ((e.tipo === "carga" || I2C.has(e.tipo)) && e.conector.includes(".")) e.conector = e.conector.split(".")[0];
     mudar();
   };
   campos.appendChild(campo("Tipo", tipo, "c3"));
@@ -907,7 +988,7 @@ function linhaEditor(e, i) {
   const onde = document.createElement("select");
   let achou = false;
   for (const c of edCfg.conectores) {
-    if (e.tipo === "carga") {
+    if (e.tipo === "carga" || I2C.has(e.tipo)) {
       const s = c.ref === e.conector;
       achou ||= s;
       onde.appendChild(opt(c.ref, `${c.ref}${c.valor ? " · " + c.valor : ""}`, s));
@@ -925,7 +1006,7 @@ function linhaEditor(e, i) {
   }
   if (!achou) onde.insertBefore(opt(e.conector, `${e.conector} (não existe na placa)`, true), onde.firstChild);
   onde.onchange = () => { e.conector = onde.value; mudar(); };
-  campos.appendChild(campo(e.tipo === "carga" ? "Conector" : "Pino do conector", onde, "c3"));
+  campos.appendChild(campo(e.tipo === "carga" || I2C.has(e.tipo) ? "Conector" : "Pino do conector", onde, "c3"));
 
   if (e.tipo === "fonte" || e.tipo === "bateria") {
     const p = (e.parametros ||= {});
@@ -938,6 +1019,24 @@ function linhaEditor(e, i) {
     a.placeholder = "—";
     a.oninput = () => { p.corrente_max_a = a.value === "" ? undefined : Number(a.value); };
     campos.appendChild(campo("Limite (A)", a, "c2"));
+  } else if (I2C.has(e.tipo)) {
+    const p = (e.parametros ||= {});
+    const end = document.createElement("input");
+    const padrao = e.tipo === "ecra" ? 0x3c : 0x44;
+    end.value = "0x" + (p.endereco ?? padrao).toString(16).toUpperCase().padStart(2, "0");
+    end.title = e.tipo === "ecra" ? "SSD1306: 0x3C ou 0x3D" : "SHT3x: 0x44 ou 0x45";
+    end.oninput = () => { const v = parseInt(end.value, 16); if (!Number.isNaN(v)) p.endereco = v; };
+    campos.appendChild(campo("Endereço I2C", end, "c2"));
+    if (e.tipo === "sensor") {
+      const num = (chave, padraoV, rotulo, passo) => {
+        const n = document.createElement("input");
+        n.type = "number"; n.step = passo; n.value = p[chave] ?? padraoV;
+        n.oninput = () => { p[chave] = n.value === "" ? undefined : Number(n.value); };
+        campos.appendChild(campo(rotulo, n, "c2"));
+      };
+      num("temperatura_c", 22, "Temperatura (°C)", "0.5");
+      num("humidade", 50, "Humidade (%)", "1");
+    }
   } else {
     // GPIO: automático (pelas pistas da placa) ou escolhido à mão
     const gp = document.createElement("select");

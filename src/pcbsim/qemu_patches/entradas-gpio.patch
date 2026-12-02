@@ -359,7 +359,7 @@ index 5e25782..716fa10 100644
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..465452b 100644
+index c3cf32e..2b66c52 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
 @@ -423,6 +423,15 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
@@ -395,6 +395,483 @@ index c3cf32e..465452b 100644
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
+@@ -767,6 +786,14 @@ static void esp32_machine_init_i2c(Esp32SocState *s)
+     I2CBus* i2c_bus = I2C_BUS(qdev_get_child_bus(i2c_master, "i2c"));
+     I2CSlave* tmp105 = i2c_slave_create_simple(i2c_bus, "tmp105", 0x48);
+     object_property_set_int(OBJECT(tmp105), "temperature", 25 * 1000, &error_fatal);
++
++    /* pcbsim: ecrã e sensor no I2C0, desligados até o pcbsim os ativar por QMP. */
++    I2CSlave *oled = i2c_slave_new("pcbsim-ssd1306", 0x3c);
++    object_property_add_child(OBJECT(s), "pcbsim-ecra", OBJECT(oled));
++    i2c_slave_realize_and_unref(oled, i2c_bus, &error_fatal);
++    I2CSlave *sht = i2c_slave_new("pcbsim-sht3x", 0x44);
++    object_property_add_child(OBJECT(s), "pcbsim-sensor", OBJECT(sht));
++    i2c_slave_realize_and_unref(sht, i2c_bus, &error_fatal);
+ }
+ 
+ static void esp32_machine_init_openeth(Esp32SocState *ss)
+diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
+index c1deccb..67b89d4 100644
+--- a/hw/xtensa/meson.build
++++ b/hw/xtensa/meson.build
+@@ -7,7 +7,7 @@ xtensa_ss.add(files(
+ xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
+ xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
+ xtensa_ss.add(when: 'CONFIG_XTENSA_XTFPGA', if_true: files('xtfpga.c'))
+-xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32', if_true: files('esp32.c', 'esp32_intc.c'))
++xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32', if_true: files('esp32.c', 'esp32_intc.c', 'pcbsim_i2c.c'))
+ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
+   'esp32s3_clk.c',
+   'esp32s3_intc.c',
+diff --git a/hw/xtensa/pcbsim_i2c.c b/hw/xtensa/pcbsim_i2c.c
+new file mode 100644
+index 0000000..9fddb57
+--- /dev/null
++++ b/hw/xtensa/pcbsim_i2c.c
+@@ -0,0 +1,443 @@
++/*
++ * pcbsim: periféricos I2C simulados (ecrã SSD1306 e sensor SHT3x).
++ *
++ * Ficam sempre no barramento I2C0 do ESP32, mas só respondem (ACK) quando o
++ * pcbsim os ativa por QMP (propriedade "pcbsim-ativo"), porque só existem se a
++ * placa os tiver. O endereço também se muda por QMP ("pcbsim-endereco").
++ *
++ *  - pcbsim-ssd1306: controlador de ecrã OLED 128x64. A imagem lê-se na
++ *    propriedade "pcbsim-imagem" (1024 bytes em hexadecimal, páginas de 8 linhas
++ *    como na memória do SSD1306) e "pcbsim-estado" (ligado, invertido, contraste).
++ *  - pcbsim-sht3x: sensor de temperatura e humidade (Sensirion SHT30/31/35).
++ *    "pcbsim-temperatura" em m°C, "pcbsim-humidade" em milésimas de %.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "hw/i2c/i2c.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "qemu/module.h"
++#include "qom/object.h"
++
++/* ------------------------------------------------------------------------- */
++/* Comum: ativo e endereço */
++
++static bool pcbsim_get_ativo(Object *obj, Error **errp);
++static void pcbsim_set_ativo(Object *obj, bool v, Error **errp);
++
++static void pcbsim_get_endereco(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    uint8_t a = I2C_SLAVE(obj)->address;
++    visit_type_uint8(v, name, &a, errp);
++}
++
++static void pcbsim_set_endereco(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    uint8_t a;
++    if (!visit_type_uint8(v, name, &a, errp)) {
++        return;
++    }
++    if (a > 0x7f) {
++        error_setg(errp, "endereço I2C inválido: 0x%x", a);
++        return;
++    }
++    I2C_SLAVE(obj)->address = a;
++}
++
++/* ------------------------------------------------------------------------- */
++/* SSD1306 */
++
++#define TYPE_PCBSIM_SHT3X "pcbsim-sht3x"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimSht3x, PCBSIM_SHT3X)
++#define TYPE_PCBSIM_SSD1306 "pcbsim-ssd1306"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimSsd1306, PCBSIM_SSD1306)
++
++#define SSD_W 128
++#define SSD_PAGES 8
++
++struct PcbsimSsd1306 {
++    I2CSlave parent_obj;
++    bool ativo;
++    uint8_t ram[SSD_PAGES][SSD_W];
++    /* transferência atual */
++    int byte;          /* bytes recebidos desde o START */
++    bool continuar;    /* bit Co do byte de controlo */
++    bool dados;        /* bit D/C# do byte de controlo */
++    bool controlo;     /* o próximo byte é de controlo */
++    /* comando com argumentos */
++    uint8_t cmd[8];
++    int ncmd, falta;
++    /* estado */
++    bool ligado, invertido, tudo_aceso, ecra_virado_x, ecra_virado_y;
++    uint8_t contraste, modo; /* modo: 0 horizontal, 1 vertical, 2 página */
++    uint8_t col, col_ini, col_fim;
++    uint8_t pag, pag_ini, pag_fim;
++    uint8_t linha_ini, offset;
++    uint32_t versao;   /* muda a cada escrita na RAM, para o pcbsim saber se mudou */
++};
++
++static void ssd_avancar(PcbsimSsd1306 *s)
++{
++    if (s->modo == 0) {
++        if (s->col >= s->col_fim) {
++            s->col = s->col_ini;
++            s->pag = s->pag >= s->pag_fim ? s->pag_ini : s->pag + 1;
++        } else {
++            s->col++;
++        }
++    } else if (s->modo == 1) {
++        if (s->pag >= s->pag_fim) {
++            s->pag = s->pag_ini;
++            s->col = s->col >= s->col_fim ? s->col_ini : s->col + 1;
++        } else {
++            s->pag++;
++        }
++    } else {
++        s->col = (s->col + 1) & 0x7f;
++    }
++}
++
++static int ssd_args(uint8_t c)
++{
++    switch (c) {
++    case 0x81: case 0x8d: case 0x20: case 0xa8: case 0xd3: case 0xd5:
++    case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xa3:
++        return 1;
++    case 0x21: case 0x22:
++        return 2;
++    case 0x26: case 0x27:
++        return 6;
++    case 0x29: case 0x2a:
++        return 5;
++    default:
++        return 0;
++    }
++}
++
++static void ssd_executar(PcbsimSsd1306 *s)
++{
++    uint8_t c = s->cmd[0];
++    if (c <= 0x0f) {
++        s->col = (s->col & 0xf0) | c;
++    } else if (c <= 0x1f) {
++        s->col = ((c & 0x07) << 4) | (s->col & 0x0f);
++    } else if (c >= 0x40 && c <= 0x7f) {
++        s->linha_ini = c & 0x3f;
++    } else if (c >= 0xb0 && c <= 0xb7) {
++        s->pag = c & 7;
++    } else {
++        switch (c) {
++        case 0x20: s->modo = s->cmd[1] & 3; if (s->modo == 3) s->modo = 2; break;
++        case 0x21: s->col_ini = s->cmd[1] & 0x7f; s->col_fim = s->cmd[2] & 0x7f; s->col = s->col_ini; break;
++        case 0x22: s->pag_ini = s->cmd[1] & 7; s->pag_fim = s->cmd[2] & 7; s->pag = s->pag_ini; break;
++        case 0x81: s->contraste = s->cmd[1]; break;
++        case 0xa0: s->ecra_virado_x = false; break;
++        case 0xa1: s->ecra_virado_x = true; break;
++        case 0xa4: s->tudo_aceso = false; break;
++        case 0xa5: s->tudo_aceso = true; break;
++        case 0xa6: s->invertido = false; break;
++        case 0xa7: s->invertido = true; break;
++        case 0xae: s->ligado = false; break;
++        case 0xaf: s->ligado = true; break;
++        case 0xc0: s->ecra_virado_y = false; break;
++        case 0xc8: s->ecra_virado_y = true; break;
++        case 0xd3: s->offset = s->cmd[1] & 0x3f; break;
++        default: break; /* relógio, multiplex, bomba de carga, scroll: sem efeito na imagem */
++        }
++    }
++    s->versao++;
++}
++
++static int ssd_event(I2CSlave *i2c, enum i2c_event ev)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(i2c);
++    if (ev == I2C_START_SEND || ev == I2C_START_RECV || ev == I2C_START_SEND_ASYNC) {
++        if (!s->ativo) {
++            return -1; /* NACK: o ecrã não está na placa */
++        }
++        s->byte = 0;
++        s->controlo = true;
++    }
++    return 0;
++}
++
++static int ssd_send(I2CSlave *i2c, uint8_t d)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(i2c);
++    s->byte++;
++    if (s->controlo) {
++        s->continuar = d & 0x80;
++        s->dados = d & 0x40;
++        s->controlo = false;
++        return 0;
++    }
++    if (s->dados) {
++        s->ram[s->pag & 7][s->col & 0x7f] = d;
++        ssd_avancar(s);
++        s->versao++;
++    } else if (s->falta > 0) {
++        s->cmd[s->ncmd++] = d;
++        if (--s->falta == 0) {
++            ssd_executar(s);
++        }
++    } else {
++        s->cmd[0] = d;
++        s->ncmd = 1;
++        s->falta = ssd_args(d);
++        if (s->falta == 0) {
++            ssd_executar(s);
++        }
++    }
++    if (s->continuar) {
++        s->controlo = true; /* com Co=1, cada byte vem com o seu byte de controlo */
++    }
++    return 0;
++}
++
++static uint8_t ssd_recv(I2CSlave *i2c)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(i2c);
++    return s->ligado ? 0x03 : 0x43; /* registo de estado: bit 6 = ecrã desligado */
++}
++
++static void ssd_reset(DeviceState *dev)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(dev);
++    bool ativo = s->ativo;
++    memset((uint8_t *)s + sizeof(I2CSlave), 0, sizeof(*s) - sizeof(I2CSlave));
++    s->ativo = ativo;
++    s->modo = 2;
++    s->col_fim = SSD_W - 1;
++    s->pag_fim = SSD_PAGES - 1;
++    s->contraste = 0x7f;
++    s->versao = 1;
++    /* a RAM do SSD1306 não se limpa no reset do ESP32: fica o que lá estava;
++     * zerá-la aqui é o comportamento de um arranque a frio, que é o que se simula. */
++}
++
++static char *ssd_get_imagem(Object *obj, Error **errp)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(obj);
++    char *out = g_malloc(SSD_PAGES * SSD_W * 2 + 1);
++    char *p = out;
++    for (int pg = 0; pg < SSD_PAGES; pg++) {
++        for (int c = 0; c < SSD_W; c++) {
++            p += sprintf(p, "%02x", s->ram[pg][c]);
++        }
++    }
++    *p = 0;
++    return out;
++}
++
++static char *ssd_get_estado(Object *obj, Error **errp)
++{
++    PcbsimSsd1306 *s = PCBSIM_SSD1306(obj);
++    return g_strdup_printf("versao=%u,ligado=%d,invertido=%d,tudo_aceso=%d,contraste=%u,linha_ini=%u,offset=%u,virado_x=%d,virado_y=%d",
++                           s->versao, s->ligado, s->invertido, s->tudo_aceso, s->contraste, s->linha_ini, s->offset,
++                           s->ecra_virado_x, s->ecra_virado_y);
++}
++
++static bool *pcbsim_ativo(Object *obj);
++
++static bool pcbsim_get_ativo(Object *obj, Error **errp)
++{
++    return *pcbsim_ativo(obj);
++}
++
++static void pcbsim_set_ativo(Object *obj, bool v, Error **errp)
++{
++    *pcbsim_ativo(obj) = v;
++}
++
++static void pcbsim_props_comuns(Object *obj)
++{
++    object_property_add_bool(obj, "pcbsim-ativo", pcbsim_get_ativo, pcbsim_set_ativo);
++    object_property_add(obj, "pcbsim-endereco", "uint8", pcbsim_get_endereco, pcbsim_set_endereco, NULL, NULL);
++}
++
++static void ssd_init(Object *obj)
++{
++    pcbsim_props_comuns(obj);
++    object_property_add_str(obj, "pcbsim-imagem", ssd_get_imagem, NULL);
++    object_property_add_str(obj, "pcbsim-estado", ssd_get_estado, NULL);
++}
++
++static void ssd_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
++    k->event = ssd_event;
++    k->send = ssd_send;
++    k->recv = ssd_recv;
++    device_class_set_legacy_reset(dc, ssd_reset);
++    dc->desc = "pcbsim: ecrã OLED SSD1306 128x64 (I2C)";
++}
++
++/* ------------------------------------------------------------------------- */
++/* SHT3x */
++
++
++struct PcbsimSht3x {
++    I2CSlave parent_obj;
++    bool ativo;
++    int32_t temperatura;     /* m°C */
++    int32_t humidade;        /* milésimas de % */
++    uint8_t cmd[2];
++    int ncmd;
++    uint8_t out[6];
++    int nout, iout;
++    uint16_t estado;
++};
++
++static uint8_t sht_crc(const uint8_t *d)
++{
++    uint8_t crc = 0xff;
++    for (int i = 0; i < 2; i++) {
++        crc ^= d[i];
++        for (int b = 0; b < 8; b++) {
++            crc = crc & 0x80 ? (crc << 1) ^ 0x31 : crc << 1;
++        }
++    }
++    return crc;
++}
++
++static void sht_par(uint8_t *o, uint16_t v)
++{
++    o[0] = v >> 8;
++    o[1] = v & 0xff;
++    o[2] = sht_crc(o);
++}
++
++static void sht_medir(PcbsimSht3x *s)
++{
++    /* T = -45 + 175 * raw / 65535; RH = 100 * raw / 65535 */
++    double t = s->temperatura / 1000.0, rh = s->humidade / 1000.0;
++    double rt = (t + 45.0) * 65535.0 / 175.0, rr = rh * 65535.0 / 100.0;
++    rt = rt < 0 ? 0 : rt > 65535 ? 65535 : rt;
++    rr = rr < 0 ? 0 : rr > 65535 ? 65535 : rr;
++    sht_par(s->out, (uint16_t)(rt + 0.5));
++    sht_par(s->out + 3, (uint16_t)(rr + 0.5));
++    s->nout = 6;
++    s->iout = 0;
++}
++
++static int sht_event(I2CSlave *i2c, enum i2c_event ev)
++{
++    PcbsimSht3x *s = PCBSIM_SHT3X(i2c);
++    if (ev == I2C_START_SEND || ev == I2C_START_RECV || ev == I2C_START_SEND_ASYNC) {
++        if (!s->ativo) {
++            return -1;
++        }
++        if (ev != I2C_START_RECV) {
++            s->ncmd = 0;
++        }
++    } else if (ev == I2C_FINISH && s->ncmd == 2) {
++        uint16_t c = (s->cmd[0] << 8) | s->cmd[1];
++        s->ncmd = 0;
++        if ((c & 0xff00) == 0x2400 || (c & 0xff00) == 0x2c00 || c == 0xe000 ||
++            (c & 0xf000) == 0x2000 || c == 0x2737 || c == 0x2130) {
++            sht_medir(s); /* medição única ou periódica: o valor já está pronto */
++        } else if (c == 0xf32d) {
++            sht_par(s->out, s->estado);
++            s->nout = 3;
++            s->iout = 0;
++        } else if (c == 0x3041) {
++            s->estado = 0;
++        } else if (c == 0x3780) {
++            /* número de série (SHT3x-DIS mais recentes): dois pares fixos */
++            sht_par(s->out, 0x5043);
++            sht_par(s->out + 3, 0x4253);
++            s->nout = 6;
++            s->iout = 0;
++        }
++    }
++    return 0;
++}
++
++static int sht_send(I2CSlave *i2c, uint8_t d)
++{
++    PcbsimSht3x *s = PCBSIM_SHT3X(i2c);
++    if (s->ncmd < 2) {
++        s->cmd[s->ncmd++] = d;
++    }
++    return 0;
++}
++
++static uint8_t sht_recv(I2CSlave *i2c)
++{
++    PcbsimSht3x *s = PCBSIM_SHT3X(i2c);
++    if (s->iout < s->nout) {
++        return s->out[s->iout++];
++    }
++    return 0xff;
++}
++
++static void sht_reset(DeviceState *dev)
++{
++    PcbsimSht3x *s = PCBSIM_SHT3X(dev);
++    s->ncmd = s->nout = s->iout = 0;
++    s->estado = 0x8010; /* alerta pendente + reset detetado, como no arranque real */
++}
++
++static void sht_get_int(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    visit_type_int32(v, name, (int32_t *)opaque, errp);
++}
++
++static void sht_set_int(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    int32_t x;
++    if (visit_type_int32(v, name, &x, errp)) {
++        *(int32_t *)opaque = x;
++    }
++}
++
++static void sht_init(Object *obj)
++{
++    PcbsimSht3x *s = PCBSIM_SHT3X(obj);
++    s->temperatura = 22000;
++    s->humidade = 50000;
++    pcbsim_props_comuns(obj);
++    object_property_add(obj, "pcbsim-temperatura", "int32", sht_get_int, sht_set_int, NULL, &s->temperatura);
++    object_property_add(obj, "pcbsim-humidade", "int32", sht_get_int, sht_set_int, NULL, &s->humidade);
++}
++
++static void sht_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
++    k->event = sht_event;
++    k->send = sht_send;
++    k->recv = sht_recv;
++    device_class_set_legacy_reset(dc, sht_reset);
++    dc->desc = "pcbsim: sensor de temperatura e humidade SHT3x (I2C)";
++}
++
++static bool *pcbsim_ativo(Object *obj)
++{
++    if (object_dynamic_cast(obj, TYPE_PCBSIM_SSD1306)) {
++        return &PCBSIM_SSD1306(obj)->ativo;
++    }
++    return &PCBSIM_SHT3X(obj)->ativo;
++}
++
++static const TypeInfo pcbsim_i2c_types[] = {
++    {
++        .name = TYPE_PCBSIM_SSD1306,
++        .parent = TYPE_I2C_SLAVE,
++        .instance_size = sizeof(PcbsimSsd1306),
++        .instance_init = ssd_init,
++        .class_init = ssd_class_init,
++    },
++    {
++        .name = TYPE_PCBSIM_SHT3X,
++        .parent = TYPE_I2C_SLAVE,
++        .instance_size = sizeof(PcbsimSht3x),
++        .instance_init = sht_init,
++        .class_init = sht_class_init,
++    },
++};
++
++DEFINE_TYPES(pcbsim_i2c_types)
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
 index 39d8733..51c5880 100644
 --- a/include/hw/gpio/esp32_gpio.h

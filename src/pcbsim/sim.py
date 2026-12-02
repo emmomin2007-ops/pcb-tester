@@ -170,10 +170,98 @@ class InputModel:
         }
 
 
+@dataclass
+class I2cModel:
+    """Ecrã OLED ou sensor ligado ao I2C (respondem no firmware pelo QEMU do pcbsim)."""
+
+    p: Periferico
+    firmware: bool = False
+    estado: dict = field(default_factory=dict)  # ecrã: ligado, invertido, contraste...
+    imagem: str = ""  # ecrã: 1024 bytes em hexadecimal (8 páginas x 128 colunas)
+    transicoes: int = 0
+
+    def update(self, gpio: GpioState) -> bool:
+        return False
+
+    @property
+    def ativo(self) -> bool:
+        return not self.p.detalhes.get("avaria")
+
+    def set(self, valor) -> bool:
+        """Sensor: novo valor medido ({"temperatura_c": .., "humidade": ..})."""
+        if self.p.tipo != "sensor" or not isinstance(valor, dict):
+            return False
+        d, mudou = self.p.detalhes, False
+        for k, lim in (("temperatura_c", (-40.0, 125.0)), ("humidade", (0.0, 100.0))):
+            if valor.get(k) is not None:
+                v = max(lim[0], min(lim[1], float(valor[k])))
+                if abs(v - float(d.get(k, 0))) > 1e-6:
+                    d[k] = round(v, 3)
+                    mudou = True
+        self.transicoes += mudou
+        return mudou
+
+    def card(self) -> dict:
+        d = self.p.detalhes
+        avaria = d.get("avaria", "")
+        if self.p.tipo == "sensor":
+            texto = f"{float(d.get('temperatura_c', 0)):.1f} °C · {float(d.get('humidade', 0)):.0f} %".replace(".", ",")
+        else:
+            texto = "desligado" if not self.estado.get("ligado") else "ligado"
+        return {
+            "tipo": self.p.tipo,
+            "ref": self.p.ref,
+            "gpio": self.p.gpio,
+            "local": self.p.local,
+            "conector": self.p.conector,
+            "detalhes": d,
+            "aceso": bool(self.estado.get("ligado")) if self.p.tipo == "ecra" else True,
+            "transicoes": self.transicoes,
+            "texto": "não responde" if avaria else texto,
+            "avaria": avaria,
+            "firmware": self.firmware,
+            "estado": self.estado,
+            "imagem": self.imagem,
+            "i2c": True,
+        }
+
+
+def ecra_pixeis(imagem_hex: str, estado: dict | None = None) -> list[list[int]]:
+    """Imagem do SSD1306 (páginas de 8 linhas) -> 64 linhas x 128 colunas de 0/1, como se vê no vidro.
+
+    Os módulos habituais montam o vidro de forma que, com remapeamento de segmentos
+    (A1) e varrimento invertido (C8), o píxel (0,0) da RAM fica em cima à esquerda; é
+    o que as bibliotecas (Adafruit, U8g2) enviam. Sem eles, a imagem sai espelhada.
+    """
+    estado = estado or {}
+    ram = bytes.fromhex(imagem_hex) if imagem_hex else bytes(1024)
+    inv, tudo, ini = estado.get("invertido", 0), estado.get("tudo_aceso", 0), estado.get("linha_ini", 0)
+    vx, vy = estado.get("virado_x", 1), estado.get("virado_y", 1)
+    linhas = []
+    for y in range(64):
+        ry = (y + ini) % 64
+        pg, bit = divmod(ry, 8)
+        lin = [(1 if tudo else (ram[pg * 128 + x] >> bit) & 1) ^ inv for x in range(128)]
+        linhas.append(lin if vx else lin[::-1])
+    return linhas if vy else linhas[::-1]
+
+
+def ecra_texto(imagem_hex: str, estado: dict | None = None) -> str:
+    """O ecrã em texto (2 linhas de píxeis por carácter), para o terminal."""
+    if estado and not estado.get("ligado"):
+        return "(ecrã desligado)"
+    px = ecra_pixeis(imagem_hex, estado)
+    car = {(0, 0): " ", (1, 0): "▀", (0, 1): "▄", (1, 1): "█"}
+    return "\n".join("".join(car[(a, b)] for a, b in zip(px[y], px[y + 1])).rstrip() for y in range(0, 64, 2))
+
+
 ENTRADAS = ("botao", "interruptor", "entrada", "reset", "analogico")
+I2C = ("ecra", "sensor")
 
 
 def make_model(p: Periferico):
+    if p.tipo in I2C:
+        return I2cModel(p)
     if p.tipo in ENTRADAS:
         return InputModel(p)
     if p.detalhes.get("avaria"):  # existe no esquemático, mas o cobre da PCB não o liga
@@ -240,8 +328,11 @@ class Simulacao:
             return
         self.runner.niveis_iniciais = self._niveis()
         self.runner.adc_inicial = self._tensoes()
+        self.runner.i2c_inicial = self._i2c()
         self.runner.start()
         self._marcar_entradas()
+        if any(isinstance(m, I2cModel) and m.p.tipo == "ecra" for m in self.models) and self.runner.i2c:
+            threading.Thread(target=self._ver_ecra, daemon=True).start()
         self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas})
 
     def _niveis(self) -> dict[int, int]:
@@ -250,8 +341,41 @@ class Simulacao:
     def _tensoes(self) -> dict[int, float]:
         return {m.p.gpio: m.tensao for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and m.analogico}
 
+    def _i2c(self) -> dict[str, dict]:
+        """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
+        out: dict[str, dict] = {t: {"ativo": False} for t in I2C}
+        for m in self.models:
+            if isinstance(m, I2cModel) and m.ativo and not out[m.p.tipo]["ativo"]:
+                d = m.p.detalhes
+                out[m.p.tipo] = {"ativo": True, "endereco": d.get("endereco")}
+                if m.p.tipo == "sensor":
+                    out["sensor"].update(temperatura_c=d.get("temperatura_c"), humidade=d.get("humidade"))
+        return out
+
+    def _ver_ecra(self) -> None:
+        """Lê a imagem do ecrã ~15 vezes por segundo e manda-a à janela quando muda."""
+        versao = -1
+        while self.runner.running():
+            m = next((m for m in self.models if isinstance(m, I2cModel) and m.p.tipo == "ecra" and m.ativo), None)
+            try:
+                r = self.runner.ler_ecra(versao) if m else None
+            except Exception:  # o QEMU a fechar
+                r = None
+            if r and m:
+                estado, img = r
+                if img is not None or estado != m.estado:
+                    versao = estado["versao"]
+                    m.estado = estado
+                    if img is not None:
+                        m.imagem = img.hex()
+                        m.transicoes += 1
+                    self._emit("periferico", m.card())
+            time.sleep(1 / 15)
+
     def _marcar_entradas(self) -> None:
         for m in self.models:
+            if isinstance(m, I2cModel):
+                m.firmware = bool(getattr(self.runner, "i2c", False)) and m.ativo
             if isinstance(m, InputModel):
                 if m.analogico:
                     m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in ADC1_GPIO + ADC2_GPIO
@@ -299,11 +423,21 @@ class Simulacao:
             self.runner.set_inputs(self._niveis())
             if getattr(self.runner, "adc", False):
                 self.runner.set_adc(self._tensoes())
+            if getattr(self.runner, "i2c", False):
+                for tipo, cfg in self._i2c().items():
+                    self.runner.set_i2c(tipo, **cfg)
         self._emit("config", {"perifericos": [m.card() for m in models]})
 
     def entrada(self, ref: str, valor) -> bool:
         """Carregar num botão / mudar um interruptor na janela."""
         for m in self.models:
+            if isinstance(m, I2cModel) and m.p.ref == ref:
+                if m.set(valor):
+                    if self.runner.running() and m.ativo:
+                        d = m.p.detalhes
+                        self.runner.set_i2c("sensor", temperatura_c=d.get("temperatura_c"), humidade=d.get("humidade"))
+                    self._emit("periferico", m.card())
+                return True
             if isinstance(m, InputModel) and m.p.ref == ref:
                 if m.set(valor):
                     if self.runner.running() and not self.ambiente.alimentacao:

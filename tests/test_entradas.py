@@ -162,3 +162,54 @@ def test_analogico_num_pino_sem_adc(tmp_path):
     av = lambda ref: [(a.gravidade, a.mensagem) for a in amb.avisos if a.mensagem.startswith(ref + ":")]
     assert any(g == "info" and "ADC2" in m for g, m in av("J1.1"))
     assert any(g == "erro" and "não tem ADC" in m for g, m in av("A3"))
+
+
+ESTACAO = EX / "estacao" / "estacao.pcb_sim"
+
+
+def test_ecra_e_sensor_no_i2c():
+    from pcbsim.sim import I2cModel, ecra_texto
+
+    _, amb = _amb_pot(ESTACAO)
+    p = {x.ref: x for x in amb.perifericos}
+    assert "J4.1" not in p and "J4.2" not in p  # SDA/SCL são o barramento, não sinais à parte
+    for ref, tipo in (("OLED1", "ecra"), ("SHT1", "sensor")):
+        d = p[ref].detalhes
+        assert p[ref].tipo == tipo and not d["avaria"] and (d["sda_gpio"], d["scl_gpio"]) == (21, 22)
+    assert p["OLED1"].detalhes["endereco"] == 0x3C and p["SHT1"].detalhes["temperatura_c"] == 24.5
+    assert sum("pull-up" in a.mensagem for a in amb.avisos) == 2  # um por linha, não por módulo
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    r = _RunnerAdc()
+    r.i2c, r.pedidos = True, []
+    r.set_i2c = lambda tipo, **k: r.pedidos.append((tipo, k)) or True
+    sim.runner = r
+    sim._marcar_entradas()
+    assert sim._i2c() == {"ecra": {"ativo": True, "endereco": 0x3C},
+                          "sensor": {"ativo": True, "endereco": 0x44, "temperatura_c": 24.5, "humidade": 55.0}}
+    sensor = next(m for m in sim.models if m.p.ref == "SHT1")
+    assert isinstance(sensor, I2cModel) and sensor.card()["firmware"]
+    assert sim.entrada("SHT1", {"temperatura_c": 31})
+    assert r.pedidos[-1] == ("sensor", {"temperatura_c": 31.0, "humidade": 55.0})
+    assert sensor.card()["texto"] == "31,0 °C · 55 %"
+    ram = bytearray(1024)
+    ram[0] = 0xFF
+    assert ecra_texto(ram.hex(), {"ligado": 1}).splitlines()[0] == "█"
+    assert ecra_texto(ram.hex(), {"ligado": 0}) == "(ecrã desligado)"
+
+
+def test_ecra_num_conector_sem_i2c(tmp_path):
+    from pcbsim import projeto_sim
+
+    d = tmp_path / "e"
+    shutil.copytree(ESTACAO.parent, d, ignore=shutil.ignore_patterns(".pcbsim"))
+    cfg = projeto_sim.carregar(d / ESTACAO.name)
+    for e in cfg.externos:
+        if e["id"] == "OLED1":
+            e["conector"] = "J3"  # só tem o POT e GND
+    projeto_sim.guardar(cfg)
+    _, amb = _amb_pot(d / ESTACAO.name)
+    oled = next(x for x in amb.perifericos if x.ref == "OLED1")
+    assert "SDA" in oled.detalhes["avaria"]
+    assert any(a.gravidade == "erro" and a.mensagem.startswith("OLED1:") for a in amb.avisos)
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    assert sim._i2c()["ecra"] == {"ativo": False}  # o firmware não o encontra

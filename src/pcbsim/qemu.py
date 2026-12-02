@@ -132,7 +132,9 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
         subprocess.run(["git", "clone", "--depth", "1", "--branch", QEMU_TAG, QEMU_GIT, str(src)], check=True)
     else:
         subprocess.run(["git", "-C", str(src), "checkout", "--", "."], check=True)
-    log("A aplicar o patch das entradas GPIO...")
+        # Ficheiros novos de um patch anterior (o build/ fica, para recompilar mais depressa).
+        subprocess.run(["git", "-C", str(src), "clean", "-fdq", "--", "hw", "include"], check=True)
+    log("A aplicar o patch do pcbsim (entradas, ADC, I2C)...")
     subprocess.run(["git", "-C", str(src), "apply", "-"], input=patch, check=True)
     build = src / "build"
     build.mkdir(exist_ok=True)
@@ -334,6 +336,8 @@ class QemuRunner:
         self.adc = False  # True se este QEMU tem o ADC do pcbsim (analogRead)
         self.niveis_iniciais: dict[int, int] = {}  # GPIO -> nível, aplicado antes de o firmware arrancar
         self.adc_inicial: dict[int, float] = {}  # GPIO -> tensão (V)
+        self.i2c = False  # True se este QEMU tem o ecrã e o sensor I2C do pcbsim
+        self.i2c_inicial: dict[str, dict] = {}  # "ecra"/"sensor" -> {ativo, endereco, temperatura_c, humidade}
 
     def command(self) -> list[str]:
         return [
@@ -374,6 +378,14 @@ class QemuRunner:
                 self.set_inputs(self.niveis_iniciais)
             if self.adc and self.adc_inicial:
                 self.set_adc(self.adc_inicial)
+            self._i2c_paths = {}
+            for tipo, nome in (("ecra", "pcbsim-ecra"), ("sensor", "pcbsim-sensor")):
+                caminho = f"{self._gpio_path.rsplit('/', 1)[0]}/{nome}" if self._gpio_path else ""
+                if caminho and self._qmp.has_property(caminho, "pcbsim-ativo"):
+                    self._i2c_paths[tipo] = caminho
+            self.i2c = len(self._i2c_paths) == 2
+            for tipo, cfg in self.i2c_inicial.items():
+                self.set_i2c(tipo, **cfg)
             self._qmp.cmd("cont")
         except (OSError, QemuError) as e:
             self.stop()
@@ -422,6 +434,34 @@ class QemuRunner:
         txt = ",".join(f"{g}={max(0, round(v * 1000))}" for g, v in sorted(tensoes.items()) if 0 <= g < 40)
         self._qmp.cmd("qom-set", path=self._gpio_path, property="pcbsim-adc", value=txt)
         return True
+
+    def set_i2c(self, tipo: str, ativo: bool | None = None, endereco: int | None = None,
+                temperatura_c: float | None = None, humidade: float | None = None) -> bool:
+        """Ecrã ("ecra") ou sensor ("sensor") no I2C0: presente, endereço e valores medidos."""
+        caminho = getattr(self, "_i2c_paths", {}).get(tipo)
+        if not self.i2c or self._qmp is None or not caminho:
+            return False
+        if endereco is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-endereco", value=int(endereco))
+        if ativo is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-ativo", value=bool(ativo))
+        if temperatura_c is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-temperatura", value=round(temperatura_c * 1000))
+        if humidade is not None:
+            self._qmp.cmd("qom-set", path=caminho, property="pcbsim-humidade", value=round(humidade * 1000))
+        return True
+
+    def ler_ecra(self, versao_vista: int = -1) -> tuple[dict, bytes | None] | None:
+        """Estado do ecrã e a imagem (1024 bytes), só se mudou desde `versao_vista`."""
+        caminho = getattr(self, "_i2c_paths", {}).get("ecra")
+        if not self.i2c or self._qmp is None or not caminho:
+            return None
+        txt = self._qmp.cmd("qom-get", path=caminho, property="pcbsim-estado")
+        estado = {k: int(v) for k, v in (x.split("=") for x in txt.split(","))}
+        if estado["versao"] == versao_vista:
+            return estado, None
+        img = bytes.fromhex(self._qmp.cmd("qom-get", path=caminho, property="pcbsim-imagem"))
+        return estado, img
 
     def reset(self) -> None:
         """Botão de reset (EN): reinicia o chip, como na placa."""
