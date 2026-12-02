@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from .board import Ambiente, Periferico
-from .qemu import GpioState, QemuRunner
+from .qemu import ADC1_GPIO, ADC2_GPIO, GpioState, QemuRunner
 
 TEXTOS = {
     "led": ("aceso", "apagado"),
@@ -104,11 +104,24 @@ class InputModel:
     def __post_init__(self):
         d = self.p.detalhes
         self.ativo = bool(d.get("premido")) if self.p.tipo != "entrada" else bool(d.get("nivel"))
+        self.tensao = float(d.get("tensao_v", 0.0))  # só para "analogico"
+
+    @property
+    def analogico(self) -> bool:
+        return self.p.tipo == "analogico"
 
     def update(self, gpio: GpioState) -> bool:
         return False
 
-    def set(self, valor: bool) -> bool:
+    def set(self, valor) -> bool:
+        if self.analogico:
+            v = max(0.0, min(float(valor), float(self.p.detalhes.get("tensao_max_v", 3.3))))
+            if abs(v - self.tensao) < 1e-4:
+                return False
+            self.tensao = v
+            self.p.detalhes["tensao_v"] = round(v, 4)
+            self.transicoes += 1
+            return True
         if bool(valor) == self.ativo:
             return False
         self.ativo = bool(valor)
@@ -128,7 +141,9 @@ class InputModel:
     firmware: bool = False  # o firmware vê esta entrada?
 
     def card(self) -> dict:
-        if self.p.tipo == "reset":
+        if self.analogico:
+            texto = f"{self.tensao:.2f} V".replace(".", ",")
+        elif self.p.tipo == "reset":
             texto = "premido: chip em reset" if self.ativo else "solto"
         elif self.p.tipo == "entrada":
             texto = "nível alto" if self.ativo else "nível baixo"
@@ -145,7 +160,9 @@ class InputModel:
             "detalhes": self.p.detalhes,
             "aceso": self.ativo,
             "transicoes": self.transicoes,
-            "texto": texto if self.p.gpio < 0 else f"{texto} · pino a {self.nivel()}",
+            "texto": texto if self.p.gpio < 0 or self.analogico else f"{texto} · pino a {self.nivel()}",
+            "tensao": self.tensao if self.analogico else None,
+            "tensao_max": float(self.p.detalhes.get("tensao_max_v", 3.3)) if self.analogico else None,
             "modo": self.p.ativo,
             "entrada": True,
             "firmware": self.firmware,
@@ -153,7 +170,7 @@ class InputModel:
         }
 
 
-ENTRADAS = ("botao", "interruptor", "entrada", "reset")
+ENTRADAS = ("botao", "interruptor", "entrada", "reset", "analogico")
 
 
 def make_model(p: Periferico):
@@ -222,17 +239,24 @@ class Simulacao:
             self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
             return
         self.runner.niveis_iniciais = self._niveis()
+        self.runner.adc_inicial = self._tensoes()
         self.runner.start()
         self._marcar_entradas()
         self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas})
 
     def _niveis(self) -> dict[int, int]:
-        return {m.p.gpio: m.nivel() for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0}
+        return {m.p.gpio: m.nivel() for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and not m.analogico}
+
+    def _tensoes(self) -> dict[int, float]:
+        return {m.p.gpio: m.tensao for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and m.analogico}
 
     def _marcar_entradas(self) -> None:
         for m in self.models:
             if isinstance(m, InputModel):
-                m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
+                if m.analogico:
+                    m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in ADC1_GPIO + ADC2_GPIO
+                else:
+                    m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
 
     def stop(self) -> None:
         self.runner.stop()
@@ -273,9 +297,11 @@ class Simulacao:
         self._marcar_entradas()
         if self.runner.running():
             self.runner.set_inputs(self._niveis())
+            if getattr(self.runner, "adc", False):
+                self.runner.set_adc(self._tensoes())
         self._emit("config", {"perifericos": [m.card() for m in models]})
 
-    def entrada(self, ref: str, valor: bool) -> bool:
+    def entrada(self, ref: str, valor) -> bool:
         """Carregar num botão / mudar um interruptor na janela."""
         for m in self.models:
             if isinstance(m, InputModel) and m.p.ref == ref:
@@ -286,6 +312,8 @@ class Simulacao:
                                 self.runner.hold_reset()
                             else:  # ao largar o botão, o chip volta a arrancar
                                 self.runner.reset()
+                        elif m.analogico:
+                            self.runner.set_adc(self._tensoes())
                         else:
                             self.runner.set_inputs(self._niveis())
                     self._emit("periferico", m.card())

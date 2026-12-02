@@ -41,8 +41,9 @@ TIPOS = {
     "botao": "Botão",
     "interruptor": "Interruptor",
     "entrada": "Sinal digital (entrada)",
+    "analogico": "Sinal analógico (potenciómetro, sensor)",
 }
-ENTRADAS = {"botao", "interruptor", "entrada"}
+ENTRADAS = {"botao", "interruptor", "entrada", "analogico"}
 ALIMENTACAO = {"fonte", "bateria"}
 CORES_LED = ["vermelho", "verde", "azul", "amarelo", "laranja", "branco"]
 
@@ -154,7 +155,7 @@ def _limpo(e: dict) -> dict:
     if par is not None and not isinstance(par, dict):
         raise ErroPcbSim(f"{out.get('id')}: parametros tem de ser uma tabela")
     if par:
-        for k in ("tensao_v", "corrente_max_a"):
+        for k in ("tensao_v", "corrente_max_a", "tensao_max_v"):
             if k in par:
                 try:
                     par[k] = float(par[k])
@@ -346,6 +347,8 @@ def parametros_de(p: Periferico) -> dict:
         if d.get("carga"):
             out["carga"] = d["carga"]
         return out
+    if p.tipo == "analogico":
+        return {"tensao_v": float(d.get("tensao_v", 0.0)), "tensao_max_v": float(d.get("tensao_max_v", 3.3))}
     if p.tipo in ENTRADAS:
         return {"premido": bool(d.get("premido", False))} if p.tipo != "entrada" else {"nivel": int(d.get("nivel", 0))}
     return {}
@@ -466,6 +469,15 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
         det["premido"] = bool(par.get("premido", False))
     elif tipo == "entrada":
         det["nivel"] = int(par.get("nivel", 0))
+    elif tipo == "analogico":
+        det["tensao_max_v"] = float(par.get("tensao_max_v", det.get("tensao_max_v", 3.3)))
+        det["tensao_v"] = min(float(par.get("tensao_v", det.get("tensao_v", 0.0))), det["tensao_max_v"])
+        from .qemu import ADC1_GPIO, ADC2_GPIO
+
+        if gpio >= 0 and gpio not in ADC1_GPIO + ADC2_GPIO:
+            amb.avisos.append(Aviso("erro", f"{eid}: o GPIO{gpio} não tem ADC no ESP32; o analogRead não vai ler esta tensão.", [conector.split(".")[0]], "config"))
+        elif gpio in ADC2_GPIO:
+            amb.avisos.append(Aviso("info", f"{eid}: o GPIO{gpio} é do ADC2, que não funciona com o Wi-Fi ligado. Se o firmware usar Wi-Fi, passa para um pino do ADC1 (GPIO32-39).", [conector.split(".")[0]], "config"))
     return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
 
 

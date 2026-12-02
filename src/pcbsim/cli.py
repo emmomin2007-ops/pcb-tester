@@ -53,6 +53,9 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} botão de reset no pino EN ({onde})")
         elif p.tipo in ("fonte", "bateria"):
             print(f"  Periférico: {p.tipo} de {p.detalhes['tensao_v']:g} V ({onde})")
+        elif p.tipo == "analogico":
+            v = f"{float(p.detalhes.get('tensao_v', 0)):.2f} V".replace(".", ",")
+            print(f"  Periférico: {p.ref} sinal analógico no GPIO{p.gpio}, {v} ao arrancar ({onde})")
         elif p.ativo in ("nunca", "sempre"):
             print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, {'NUNCA LIGA' if p.ativo == 'nunca' else 'SEMPRE LIGADO'} ({onde})")
         else:
@@ -393,10 +396,12 @@ def cmd_simular(args) -> int:
             raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
         if not any(m.p.ref == ref and hasattr(m, "nivel") for m in sim.models):
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
-        t = threading.Timer(atraso, sim.entrada, (ref, valor.strip() not in ("0", "false", "solto")))
+        m = next(m for m in sim.models if m.p.ref == ref and hasattr(m, "nivel"))
+        val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
+        t = threading.Timer(atraso, sim.entrada, (ref, val))
         t.daemon = True
         t.start()
-    if not sim.runner.entradas and any(hasattr(m, "nivel") for m in sim.models):
+    if not sim.runner.entradas and any(hasattr(m, "nivel") for m in sim.models) and sim.runner.proc is not None:
         print("Aviso: este QEMU não recebe entradas; o firmware não vê os botões. Corre `pcbsim instalar-qemu --compilar`.")
     try:
         if not args.sem_interface:

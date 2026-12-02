@@ -73,7 +73,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | Campo | Para quê |
 |---|---|
 | `id` | Identificador único. Para os encontrados é a referência (`J1`, `USB1`, `J3.2`). |
-| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`. |
+| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`. |
 | `conector` | Onde liga: um pino (`J3.2`) ou, para a carga de um relé, o conector (`J1`). |
 | `gpio` | Opcional. Sem ele, o GPIO vem das pistas da placa. Se for diferente do que as pistas dão, a simulação usa-o, mas fica um aviso. |
 | `ativo` | Opcional: `alto` ou `baixo`. Sem ele, vem do circuito (botões e interruptores: `baixo`, isto é, ligam a GND). |
@@ -90,10 +90,24 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `carga` | `rele` (o relé que a comanda), `carga` (texto: o que está ligado). |
 | `botao`, `interruptor` | `premido` (estado ao arrancar). |
 | `entrada` | `nivel` (0 ou 1 ao arrancar). |
+| `analogico` | `tensao_v` (tensão ao arrancar), `tensao_max_v` (máximo do cursor, 3,3 por omissão). |
 
-As entradas (botões, interruptores) já se configuram e carregam-se na janela, mas
-o firmware ainda não as lê: o QEMU da Espressif não recebe entradas de GPIO. Fica
-para o canal de GPIO próprio.
+As entradas chegam ao firmware (GPIO_IN, interrupções e ADC) com o QEMU do pcbsim
+(`pcbsim instalar-qemu --compilar`). Um `analogico` tem de estar num GPIO com ADC
+(32-39 no ADC1; 0, 2, 4, 12-15, 25-27 no ADC2, que não funciona com o Wi-Fi):
+noutro pino, `pcbsim validar` dá erro.
+
+```toml
+[[externo]]
+id = "J3.1"
+tipo = "analogico"
+conector = "J3.1"
+nome = "Potenciómetro (cursor)"
+
+[externo.parametros]
+tensao_v = 1.65
+tensao_max_v = 3.3
+```
 
 ## `[[peca]]`: fichas de peças que não estão na biblioteca
 

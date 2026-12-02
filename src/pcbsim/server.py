@@ -140,7 +140,8 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 self._json(400, {"erro": "pedido inválido"})
                 return
             if path == "/entrada":
-                ok = sim.entrada(str(body.get("ref", "")), bool(body.get("valor")))
+                v = body.get("valor")
+                ok = sim.entrada(str(body.get("ref", "")), v if isinstance(v, (int, float)) and not isinstance(v, bool) else bool(v))
                 self._json(200 if ok else 404, {"ok": ok})
             elif path == "/config" and editor is not None:
                 from .projeto_sim import ErroPcbSim

@@ -89,6 +89,9 @@
   .card.entrada { cursor: pointer; }
   .card.entrada:active { border-color: var(--ok); }
   .card .nota { color: var(--muted); font-size: 11px; }
+  .card .analog { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .card .analog input { flex: 1; min-width: 0; accent-color: #c9a7ff; }
+  .card .analog span { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
 
   #editor { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel);
     border-left: 1px solid var(--line); display: flex; flex-direction: column; box-shadow: -12px 0 30px rgba(0,0,0,.35); z-index: 5; }

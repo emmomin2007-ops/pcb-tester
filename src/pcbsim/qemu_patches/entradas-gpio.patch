@@ -1,41 +1,384 @@
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..b584392 100644
+index 5e25782..716fa10 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
-@@ -33,9 +33,12 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -3,6 +3,9 @@
+  *
+  * Copyright (c) 2019 Espressif Systems (Shanghai) Co. Ltd.
+  *
++ * pcbsim: níveis de entrada impostos de fora, interrupções de GPIO e o ADC por
++ * SAR (bloco SENS) do ESP32 clássico.
++ *
+  * This program is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU General Public License version 2 or
+  * (at your option) any later version.
+@@ -10,8 +13,10 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/log.h"
++#include "qemu/host-utils.h"
+ #include "qemu/error-report.h"
+ #include "qapi/error.h"
++#include "qapi/visitor.h"
+ #include "hw/hw.h"
+ #include "hw/sysbus.h"
+ #include "hw/registerfields.h"
+@@ -19,7 +24,121 @@
+ #include "hw/qdev-properties.h"
+ #include "hw/gpio/esp32_gpio.h"
+ 
++/* ESP32 clássico (TRM, cap. 4 e 29) */
++#define GPIO_STATUS         0x44
++#define GPIO_STATUS_W1TS    0x48
++#define GPIO_STATUS_W1TC    0x4c
++#define GPIO_STATUS1        0x50
++#define GPIO_STATUS1_W1TS   0x54
++#define GPIO_STATUS1_W1TC   0x58
++#define GPIO_ACPU_INT       0x60   /* ..0x70: acpu, acpu nmi, pcpu, pcpu nmi, sdio */
++#define GPIO_ACPU_INT1      0x74   /* ..0x84: o mesmo para GPIO32-39 */
++#define GPIO_PIN0           0x88
++#define PIN_INT_TYPE(r)     (((r) >> 7) & 0x7)
++#define PIN_INT_ENA(r)      (((r) >> 13) & 0x1f)
++
++#define SENS_SAR_READ_CTRL      0x00
++#define SENS_SAR_START_FORCE    0x2c
++#define SENS_SAR_ATTEN1         0x34
++#define SENS_SAR_ATTEN2         0x38
++#define SENS_SAR_MEAS_START1    0x54
++#define SENS_SAR_READ_CTRL2     0x90
++#define SENS_SAR_MEAS_START2    0x94
++
++/* Canais do ADC1 e do ADC2 -> GPIO */
++static const int adc1_gpio[8] = {36, 37, 38, 39, 32, 33, 34, 35};
++static const int adc2_gpio[10] = {4, 0, 2, 15, 13, 12, 14, 27, 25, 26};
+ 
++static uint32_t esp32_gpio_in0(Esp32GpioState *s)
++{
++    /* Output-enabled pins loop back; undriven pins reflect the external
++     * level set by pcbsim, or the pull-up state when there is none */
++    uint32_t ext = (s->ext_in & s->ext_mask) | (s->gpio_pullup & ~s->ext_mask);
++    return (s->gpio_out & s->gpio_enable) | (ext & ~s->gpio_enable);
++}
++
++static uint32_t esp32_gpio_in1(Esp32GpioState *s)
++{
++    return s->ext_in1 & s->ext_mask1;
++}
++
++static void esp32_gpio_update_irq(Esp32GpioState *s)
++{
++    if (!s->pcbsim_esp32) {
++        return;
++    }
++    bool on = false;
++    for (int pin = 0; pin < ESP_GPIO_MAX_PINS && !on; pin++) {
++        bool st = pin < 32 ? (s->status >> pin) & 1 : (s->status1 >> (pin - 32)) & 1;
++        /* bit 0: APP CPU, bit 2: PRO CPU (as NMI não se usam aqui) */
++        on = st && (PIN_INT_ENA(s->pin_regs[pin]) & 0x5);
++    }
++    qemu_set_irq(s->irq, on);
++}
++
++static void esp32_gpio_set_status(Esp32GpioState *s, int pin)
++{
++    if (pin < 32) {
++        s->status |= 1u << pin;
++    } else {
++        s->status1 |= 1u << (pin - 32);
++    }
++}
++
++/* Avalia os níveis: flancos e níveis que acendem o estado das interrupções. */
++static void esp32_gpio_eval(Esp32GpioState *s)
++{
++    if (!s->pcbsim_esp32) {
++        return;
++    }
++    uint64_t now = esp32_gpio_in0(s) | ((uint64_t)esp32_gpio_in1(s) << 32);
++    for (int pin = 0; pin < ESP_GPIO_MAX_PINS; pin++) {
++        int before = (s->last_level >> pin) & 1;
++        int level = (now >> pin) & 1;
++        switch (PIN_INT_TYPE(s->pin_regs[pin])) {
++        case 1: /* flanco ascendente */
++            if (!before && level) {
++                esp32_gpio_set_status(s, pin);
++            }
++            break;
++        case 2: /* flanco descendente */
++            if (before && !level) {
++                esp32_gpio_set_status(s, pin);
++            }
++            break;
++        case 3: /* qualquer flanco */
++            if (before != level) {
++                esp32_gpio_set_status(s, pin);
++            }
++            break;
++        case 4: /* nível baixo */
++            if (!level) {
++                esp32_gpio_set_status(s, pin);
++            }
++            break;
++        case 5: /* nível alto */
++            if (level) {
++                esp32_gpio_set_status(s, pin);
++            }
++            break;
++        default:
++            break;
++        }
++    }
++    s->last_level = now;
++    esp32_gpio_update_irq(s);
++}
++
++static uint32_t esp32_gpio_cpu_int(Esp32GpioState *s, uint32_t status, int first, int n, int ena_bit)
++{
++    uint32_t r = 0;
++    for (int i = 0; i < n; i++) {
++        if (((status >> i) & 1) && (PIN_INT_ENA(s->pin_regs[first + i]) & (1 << ena_bit))) {
++            r |= 1u << i;
++        }
++    }
++    return r;
++}
+ 
+ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+ {
+@@ -33,9 +152,21 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
      } else if (s->enable_off && addr == s->enable_off) {
          r = s->gpio_enable;
      } else if (s->in_off && addr == s->in_off) {
 -        /* Output-enabled pins loop back; undriven pins reflect pull-up state */
 -        r = (s->gpio_out & s->gpio_enable) |
 -            (s->gpio_pullup & ~s->gpio_enable);
-+        /* Output-enabled pins loop back; undriven pins reflect the external
-+         * level set by pcbsim, or the pull-up state when there is none */
-+        uint32_t ext = (s->ext_in & s->ext_mask) | (s->gpio_pullup & ~s->ext_mask);
-+        r = (s->gpio_out & s->gpio_enable) | (ext & ~s->gpio_enable);
++        r = esp32_gpio_in0(s);
 +    } else if (s->in1_off && addr == s->in1_off) {
-+        r = s->ext_in1 & s->ext_mask1;
++        r = esp32_gpio_in1(s);
++    } else if (s->pcbsim_esp32) {
++        if (addr == GPIO_STATUS) {
++            r = s->status;
++        } else if (addr == GPIO_STATUS1) {
++            r = s->status1;
++        } else if (addr >= GPIO_ACPU_INT && addr < GPIO_ACPU_INT1) {
++            r = esp32_gpio_cpu_int(s, s->status, 0, 32, (addr - GPIO_ACPU_INT) / 4);
++        } else if (addr >= GPIO_ACPU_INT1 && addr < GPIO_PIN0) {
++            r = esp32_gpio_cpu_int(s, s->status1, 32, 8, (addr - GPIO_ACPU_INT1) / 4);
++        } else if (addr >= GPIO_PIN0 && addr < GPIO_PIN0 + 4 * ESP_GPIO_MAX_PINS) {
++            r = s->pin_regs[(addr - GPIO_PIN0) / 4];
++        }
      }
  
      return r;
-@@ -124,6 +127,12 @@ static void esp32_gpio_init(Object *obj)
+@@ -58,7 +189,24 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
+         s->gpio_enable |= (uint32_t)value;
+     } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
+         s->gpio_enable &= ~(uint32_t)value;
++    } else if (s->pcbsim_esp32) {
++        switch (addr) {
++        case GPIO_STATUS:       s->status = value; break;
++        case GPIO_STATUS_W1TS:  s->status |= value; break;
++        case GPIO_STATUS_W1TC:  s->status &= ~(uint32_t)value; break;
++        case GPIO_STATUS1:      s->status1 = value & 0xff; break;
++        case GPIO_STATUS1_W1TS: s->status1 |= value & 0xff; break;
++        case GPIO_STATUS1_W1TC: s->status1 &= ~(uint32_t)value; break;
++        default:
++            if (addr >= GPIO_PIN0 && addr < GPIO_PIN0 + 4 * ESP_GPIO_MAX_PINS) {
++                s->pin_regs[(addr - GPIO_PIN0) / 4] = (uint32_t)value;
++            }
++            break;
++        }
+     }
++    /* Uma interrupção por nível que continua ativa volta logo a marcar o estado;
++     * as saídas também se leem de volta nos pinos (e podem dar flancos). */
++    esp32_gpio_eval(s);
+ }
+ 
+ static const MemoryRegionOps gpio_ops = {
+@@ -98,8 +246,143 @@ static const MemoryRegionOps iomux_ops = {
+     .endianness = DEVICE_LITTLE_ENDIAN,
+ };
+ 
++/* --- ADC por SAR (bloco SENS) ------------------------------------------------ */
++
++/* Conversão: tensão no pino -> valor do ADC, com a atenuação e a largura escolhidas. */
++static uint32_t esp32_sens_convert(Esp32GpioState *s, int adc, int ch)
++{
++    int gpio = adc == 1 ? adc1_gpio[ch] : adc2_gpio[ch];
++    uint32_t atten_reg = s->sens_regs[(adc == 1 ? SENS_SAR_ATTEN1 : SENS_SAR_ATTEN2) / 4];
++    int atten = (atten_reg >> (ch * 2)) & 3;
++    /* Fundo de escala aproximado (mV) de 0, 2,5, 6 e 11 dB */
++    static const uint32_t full_mv[4] = {1100, 1500, 2200, 3900};
++    uint32_t width = (s->sens_regs[SENS_SAR_START_FORCE / 4] >> (adc == 1 ? 0 : 2)) & 3;
++    uint32_t max = (1u << (9 + width)) - 1;
++    uint64_t v = (uint64_t)s->adc_mv[gpio] * max / full_mv[atten];
++    if (v > max) {
++        v = max;
++    }
++    /* No ESP32 o SAR dá o valor invertido; o bit DATA_INV desfaz a inversão. */
++    bool inv = adc == 1 ? (s->sens_regs[SENS_SAR_READ_CTRL / 4] >> 28) & 1
++                        : (s->sens_regs[SENS_SAR_READ_CTRL2 / 4] >> 29) & 1;
++    return inv ? (uint32_t)v : max - (uint32_t)v;
++}
++
++static uint64_t esp32_sens_read(void *opaque, hwaddr addr, unsigned int size)
++{
++    Esp32GpioState *s = ESP32_GPIO(opaque);
++    return addr < sizeof(s->sens_regs) ? s->sens_regs[addr / 4] : 0;
++}
++
++static void esp32_sens_write(void *opaque, hwaddr addr, uint64_t value, unsigned int size)
++{
++    Esp32GpioState *s = ESP32_GPIO(opaque);
++    if (addr >= sizeof(s->sens_regs)) {
++        return;
++    }
++    if (addr == SENS_SAR_MEAS_START1 || addr == SENS_SAR_MEAS_START2) {
++        int adc = addr == SENS_SAR_MEAS_START1 ? 1 : 2;
++        uint32_t old = s->sens_regs[addr / 4];
++        /* Os bits de dados e de "feito" são só de leitura. */
++        uint32_t v = ((uint32_t)value & ~0x1ffffu) | (old & 0x1ffffu);
++        bool start = (v >> 17) & 1, was = (old >> 17) & 1;
++        if (!start) {
++            v &= ~(1u << 16);
++        } else if (!was) {
++            uint32_t pads = (v >> 19) & (adc == 1 ? 0xff : 0x3ff);
++            int ch = pads ? ctz32(pads) : 0;
++            v = (v & ~0xffffu) | esp32_sens_convert(s, adc, ch) | (1u << 16);
++        }
++        s->sens_regs[addr / 4] = v;
++        return;
++    }
++    s->sens_regs[addr / 4] = (uint32_t)value;
++}
++
++static const MemoryRegionOps sens_ops = {
++    .read  = esp32_sens_read,
++    .write = esp32_sens_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++/* --- propriedades do pcbsim ---------------------------------------------------- */
++
++static uint32_t *esp32_gpio_prop_ptr(Esp32GpioState *s, const char *name)
++{
++    if (!strcmp(name, "pcbsim-in")) {
++        return &s->ext_in;
++    } else if (!strcmp(name, "pcbsim-mask")) {
++        return &s->ext_mask;
++    } else if (!strcmp(name, "pcbsim-in1")) {
++        return &s->ext_in1;
++    }
++    return &s->ext_mask1;
++}
++
++static void esp32_gpio_prop_get(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    uint32_t value = *esp32_gpio_prop_ptr(ESP32_GPIO(obj), name);
++    visit_type_uint32(v, name, &value, errp);
++}
++
++static void esp32_gpio_prop_set(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    Esp32GpioState *s = ESP32_GPIO(obj);
++    uint32_t value;
++    if (!visit_type_uint32(v, name, &value, errp)) {
++        return;
++    }
++    *esp32_gpio_prop_ptr(s, name) = value;
++    esp32_gpio_eval(s);  /* um botão premido pode dar uma interrupção */
++}
++
++/* "pcbsim-adc": "36=1650,4=3300" (GPIO=mV), mudado em execução pelo QMP */
++static char *esp32_gpio_adc_get(Object *obj, Error **errp)
++{
++    Esp32GpioState *s = ESP32_GPIO(obj);
++    GString *str = g_string_new("");
++    for (int i = 0; i < ESP_GPIO_MAX_PINS; i++) {
++        if (s->adc_mv[i]) {
++            g_string_append_printf(str, "%s%d=%u", str->len ? "," : "", i, s->adc_mv[i]);
++        }
++    }
++    return g_string_free(str, false);
++}
++
++static void esp32_gpio_adc_set(Object *obj, const char *value, Error **errp)
++{
++    Esp32GpioState *s = ESP32_GPIO(obj);
++    uint32_t mv[ESP_GPIO_MAX_PINS] = {0};
++    gchar **parts = g_strsplit(value, ",", -1);
++    for (gchar **p = parts; *p; p++) {
++        unsigned pin, v;
++        if (!**p) {
++            continue;
++        }
++        if (sscanf(*p, "%u=%u", &pin, &v) != 2 || pin >= ESP_GPIO_MAX_PINS) {
++            error_setg(errp, "pcbsim-adc: esperava GPIO=mV, não '%s'", *p);
++            g_strfreev(parts);
++            return;
++        }
++        mv[pin] = v;
++    }
++    g_strfreev(parts);
++    memcpy(s->adc_mv, mv, sizeof(mv));
++}
++
+ static void esp32_gpio_reset_hold(Object *obj, ResetType type)
+ {
++    Esp32GpioState *s = ESP32_GPIO(obj);
++    if (s->pcbsim_esp32) {
++        /* Reset do chip: as interrupções e o ADC voltam ao estado inicial
++         * (os níveis e tensões impostos de fora mantêm-se: são o mundo lá fora). */
++        memset(s->pin_regs, 0, sizeof(s->pin_regs));
++        memset(s->sens_regs, 0, sizeof(s->sens_regs));
++        s->status = s->status1 = 0;
++        s->gpio_out = s->gpio_enable = 0;
++        s->last_level = esp32_gpio_in0(s) | ((uint64_t)esp32_gpio_in1(s) << 32);
++        qemu_set_irq(s->irq, 0);
++    }
+ }
+ 
+ static void esp32_gpio_realize(DeviceState *dev, Error **errp)
+@@ -123,7 +406,18 @@ static void esp32_gpio_init(Object *obj)
+                           TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
  
++    memory_region_init_io(&s->sens, obj, &sens_ops, s,
++                          TYPE_ESP32_GPIO ".sens", 0x400);
++    sysbus_init_mmio(sbd, &s->sens);
++
      sysbus_init_irq(sbd, &s->irq);
 +
 +    /* pcbsim: alteráveis em execução por QMP (qom-set) */
-+    object_property_add_uint32_ptr(obj, "pcbsim-in", &s->ext_in, OBJ_PROP_FLAG_READWRITE);
-+    object_property_add_uint32_ptr(obj, "pcbsim-mask", &s->ext_mask, OBJ_PROP_FLAG_READWRITE);
-+    object_property_add_uint32_ptr(obj, "pcbsim-in1", &s->ext_in1, OBJ_PROP_FLAG_READWRITE);
-+    object_property_add_uint32_ptr(obj, "pcbsim-mask1", &s->ext_mask1, OBJ_PROP_FLAG_READWRITE);
++    static const char *const props[] = {"pcbsim-in", "pcbsim-mask", "pcbsim-in1", "pcbsim-mask1"};
++    for (int i = 0; i < ARRAY_SIZE(props); i++) {
++        object_property_add(obj, props[i], "uint32", esp32_gpio_prop_get, esp32_gpio_prop_set, NULL, NULL);
++    }
++    object_property_add_str(obj, "pcbsim-adc", esp32_gpio_adc_get, esp32_gpio_adc_set);
  }
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..b08012b 100644
+index c3cf32e..465452b 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
-@@ -612,6 +612,15 @@ static void esp32_soc_init(Object *obj)
+@@ -423,6 +423,15 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+ 
+     qdev_realize(DEVICE(&s->gpio), &s->periph_bus, &error_fatal);
+     esp32_soc_add_periph_device(sys_mem, &s->gpio, DR_REG_GPIO_BASE);
++    /* pcbsim: interrupção dos GPIO e bloco SENS (ADC) */
++    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gpio), 0, qdev_get_gpio_in(intmatrix_dev, ETS_GPIO_INTR_SOURCE));
++    {
++        MemoryRegion *sens = sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->gpio), 2);
++        MemoryRegion *sens_apb = g_new(MemoryRegion, 1);
++        memory_region_add_subregion_overlap(sys_mem, DR_REG_SENS_BASE, sens, 1);
++        memory_region_init_alias(sens_apb, OBJECT(&s->gpio), "pcbsim-sens-apb", sens, 0, memory_region_size(sens));
++        memory_region_add_subregion_overlap(sys_mem, DR_REG_SENS_BASE - DR_REG_DPORT_APB_BASE + APB_REG_BASE, sens_apb, 1);
++    }
+ 
+     for (int i = 0; i < ESP32_UART_COUNT; ++i) {
+         const hwaddr uart_base[] = {DR_REG_UART_BASE, DR_REG_UART1_BASE, DR_REG_UART2_BASE};
+@@ -612,6 +621,16 @@ static void esp32_soc_init(Object *obj)
      object_property_add_alias(obj, "serial2", OBJECT(&s->uart[2]), "chardev");
  
      object_initialize_child(obj, "gpio", &s->gpio, TYPE_ESP32_GPIO);
@@ -48,14 +391,15 @@ index c3cf32e..b08012b 100644
 +    s->gpio.enable_w1tc_off = 0x28;
 +    s->gpio.in_off = 0x3c;
 +    s->gpio.in1_off = 0x40;
++    s->gpio.pcbsim_esp32 = true;
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..1f8b2d1 100644
+index 39d8733..51c5880 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
-@@ -40,6 +40,14 @@ typedef struct Esp32GpioState {
+@@ -40,6 +40,24 @@ typedef struct Esp32GpioState {
      uint32_t enable_w1ts_off;
      uint32_t enable_w1tc_off;
      uint32_t in_off;        /* GPIO_IN_REG offset */
@@ -67,6 +411,16 @@ index 39d8733..1f8b2d1 100644
 +    uint32_t ext_mask;
 +    uint32_t ext_in1;
 +    uint32_t ext_mask1;
++
++    /* pcbsim, só no ESP32 clássico: interrupções de GPIO e o ADC (bloco SENS) */
++    bool pcbsim_esp32;
++    uint32_t pin_regs[ESP_GPIO_MAX_PINS];   /* GPIO_PINn_REG (tipo e destino da interrupção) */
++    uint32_t status;                        /* GPIO_STATUS_REG (GPIO0-31) */
++    uint32_t status1;                       /* GPIO_STATUS1_REG (GPIO32-39) */
++    uint64_t last_level;                    /* nível de cada pino na última avaliação */
++    MemoryRegion sens;                      /* bloco SENS (ADC por SAR) */
++    uint32_t sens_regs[0x400 / 4];
++    uint32_t adc_mv[ESP_GPIO_MAX_PINS];     /* tensão em cada pino (mV), posta pelo pcbsim */
  
      /* IO_MUX state */
      uint32_t iomux_regs[ESP_GPIO_MAX_PINS];

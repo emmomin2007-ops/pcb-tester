@@ -104,3 +104,61 @@ def test_qemu_oficial_arranca_sem_entradas(tmp_path):
         assert not r.entradas and r.set_inputs({4: 1}) is False
     finally:
         r.stop()
+
+
+POT = EX / "potenciometro" / "potenciometro.pcb_sim"
+
+
+def _amb_pot(alvo=POT):
+    from pcbsim.cli import _build, carregar_projeto
+
+    cfg, sch, pcb, _, usar = carregar_projeto(alvo)
+    amb, _, _, _ = _build(kicad.load(sch, use_kicad_cli=False), sch, usar, cfg, pcb)
+    return cfg, amb
+
+
+class _RunnerAdc(_RunnerFalso):
+    def __init__(self):
+        super().__init__()
+        self.adc, self.tensoes = True, []
+
+    def set_adc(self, t):
+        self.tensoes.append(dict(t))
+        return True
+
+
+def test_potenciometro_chega_ao_adc():
+    _, amb = _amb_pot()
+    pot = next(p for p in amb.perifericos if p.ref == "J3.1")
+    assert pot.tipo == "analogico" and pot.gpio == 34
+    assert not [a for a in amb.avisos if "J3.1" in a.mensagem]  # GPIO34 é do ADC1: sem avisos
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    sim.runner = _RunnerAdc()
+    sim._marcar_entradas()
+    m = next(m for m in sim.models if m.p.ref == "J3.1")
+    assert isinstance(m, InputModel) and m.analogico and m.card()["firmware"]
+    assert sim._tensoes() == {34: 1.65} and 34 not in sim._niveis()
+    assert sim.entrada("J3.1", 2.5) and sim.runner.tensoes[-1] == {34: 2.5}
+    assert m.card()["texto"] == "2,50 V" and m.card()["tensao_max"] == 3.3
+    sim.entrada("J3.1", 9)  # acima do máximo do cursor
+    assert m.tensao == 3.3
+    n = len(sim.runner.tensoes)
+    sim.entrada("J3.1", 3.3)  # sem mudança: não volta a mandar
+    assert len(sim.runner.tensoes) == n
+
+
+def test_analogico_num_pino_sem_adc(tmp_path):
+    from pcbsim import projeto_sim
+
+    d = tmp_path / "pot"
+    shutil.copytree(POT.parent, d, ignore=shutil.ignore_patterns(".pcbsim"))
+    cfg = projeto_sim.carregar(d / POT.name)
+    for e in cfg.externos:
+        if e["id"] == "J1.1":  # GPIO4: ADC2
+            e.update(tipo="analogico", parametros={"tensao_v": 1.0})
+    cfg.externos.append({"id": "A3", "tipo": "analogico", "conector": "J3.1", "gpio": 5, "origem": "manual"})
+    projeto_sim.guardar(cfg)
+    _, amb = _amb_pot(d / POT.name)
+    av = lambda ref: [(a.gravidade, a.mensagem) for a in amb.avisos if a.mensagem.startswith(ref + ":")]
+    assert any(g == "info" and "ADC2" in m for g, m in av("J1.1"))
+    assert any(g == "erro" and "não tem ADC" in m for g, m in av("A3"))

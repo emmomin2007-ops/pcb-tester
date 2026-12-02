@@ -656,12 +656,15 @@ const ICONS = {
   botao: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
   interruptor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="15" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
   entrada: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 12h12M10 8l4 4-4 4M17 5v14"/></svg>',
+  analogico: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 14c3-8 5-8 7 0s4 8 7 0 4-6 6-4"/></svg>',
 };
 const TITULOS = {
   fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
   botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
+  analogico: "Sinal analógico",
 };
-const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset"]);
+const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
+const volts = (x) => Number(x).toFixed(2).replace(".", ",") + " V";
 
 async function enviarEntrada(ref, valor) {
   await fetch("/entrada", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, valor }) });
@@ -681,7 +684,7 @@ function renderExternal(card) {
     // Entradas: carregar no cartão como se fosse o botão / interruptor real.
     el.addEventListener("pointerdown", () => {
       const c = states.get(el.dataset.ref);
-      if (!c || !ENTRADAS.has(c.tipo)) return;
+      if (!c || !ENTRADAS.has(c.tipo) || c.tipo === "analogico") return;
       if (c.tipo === "botao") enviarEntrada(c.ref, true);
       else enviarEntrada(c.ref, !c.aceso);
     });
@@ -721,6 +724,34 @@ function renderExternal(card) {
     const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
     v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
     v.className = "v";
+  } else if (card.tipo === "analogico") {
+    ico.innerHTML = ICONS.analogico;
+    el.title = "";
+    v.className = "v on";
+    let r = v.querySelector("input[type=range]");
+    if (!r) {
+      v.innerHTML = '<div class="analog"><input type="range" min="0" step="0.01"><span></span></div>';
+      r = v.querySelector("input");
+      // Enquanto se arrasta, manda o valor no máximo a cada 50 ms.
+      let ultimo = 0, pendente = null;
+      const manda = () => { ultimo = Date.now(); pendente = null; enviarEntrada(el.dataset.ref, Number(r.value)); };
+      r.addEventListener("input", () => {
+        v.querySelector("span").textContent = volts(r.value);
+        if (Date.now() - ultimo > 50) manda(); else if (!pendente) pendente = setTimeout(manda, 50);
+      });
+      r.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+      r.addEventListener("change", manda);
+    }
+    r.max = card.tensao_max ?? 3.3;
+    if (document.activeElement !== r) r.value = card.tensao ?? 0;
+    v.querySelector("span").textContent = volts(card.tensao ?? 0);
+    v.querySelector(".nota")?.remove();
+    if (!card.firmware) {
+      const n = document.createElement("div");
+      n.className = "nota";
+      n.textContent = "o firmware não lê este valor: falta o QEMU com entradas (pcbsim instalar-qemu --compilar) ou o GPIO não tem ADC";
+      v.appendChild(n);
+    }
   } else if (ENTRADAS.has(card.tipo)) {
     ico.innerHTML = ICONS[card.tipo];
     el.classList.add("entrada");
@@ -928,7 +959,7 @@ function linhaEditor(e, i) {
     at.onchange = () => {
       if (at.value === "auto") { e._ativo_auto = true; delete e.ativo; } else { e._ativo_auto = false; e.ativo = at.value; }
     };
-    campos.appendChild(campo("Nível ativo", at, "c2"));
+    if (e.tipo !== "analogico") campos.appendChild(campo("Nível ativo", at, "c2"));
 
     if (e.tipo === "led") {
       const p = (e.parametros ||= {});
@@ -956,6 +987,17 @@ function linhaEditor(e, i) {
       st.appendChild(opt("1", "Nível 1", !!p.nivel));
       st.onchange = () => { p.nivel = Number(st.value); };
       campos.appendChild(campo("Ao arrancar", st, "c2"));
+    } else if (e.tipo === "analogico") {
+      const p = (e.parametros ||= {});
+      const num = (chave, padrao, rotulo) => {
+        const n = document.createElement("input");
+        n.type = "number"; n.step = "0.01"; n.min = "0"; n.max = "3.9";
+        n.value = p[chave] ?? padrao;
+        n.oninput = () => { p[chave] = n.value === "" ? undefined : Number(n.value); };
+        campos.appendChild(campo(rotulo, n, "c2"));
+      };
+      num("tensao_v", 0, "Tensão ao arrancar (V)");
+      num("tensao_max_v", 3.3, "Máximo do cursor (V)");
     }
   }
 

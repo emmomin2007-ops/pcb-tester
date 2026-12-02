@@ -35,6 +35,10 @@ QEMU_TAG = "esp-develop-9.2.2-20261109"
 QEMU_HOME = Path(os.environ.get("PCBSIM_HOME", Path.home() / ".pcbsim")) / "qemu"
 QEMU_PCBSIM_HOME = QEMU_HOME.parent / "qemu-pcbsim"  # QEMU com o patch das entradas
 
+# Pinos com ADC no ESP32 clássico (ADC1 e ADC2)
+ADC1_GPIO = (36, 37, 38, 39, 32, 33, 34, 35)
+ADC2_GPIO = (4, 0, 2, 15, 13, 12, 14, 27, 25, 26)
+
 # Registos GPIO do ESP32 (offset dentro do bloco esp32.gpio, base 0x3FF44000)
 GPIO_OUT, GPIO_OUT_W1TS, GPIO_OUT_W1TC = 0x04, 0x08, 0x0C
 GPIO_OUT1, GPIO_OUT1_W1TS, GPIO_OUT1_W1TC = 0x10, 0x14, 0x18
@@ -327,7 +331,9 @@ class QemuRunner:
         self._qmp: Qmp | None = None
         self._gpio_path: str | None = None
         self.entradas = False  # True se este QEMU recebe entradas (patch do pcbsim)
+        self.adc = False  # True se este QEMU tem o ADC do pcbsim (analogRead)
         self.niveis_iniciais: dict[int, int] = {}  # GPIO -> nível, aplicado antes de o firmware arrancar
+        self.adc_inicial: dict[int, float] = {}  # GPIO -> tensão (V)
 
     def command(self) -> list[str]:
         return [
@@ -363,8 +369,11 @@ class QemuRunner:
             self._qmp = Qmp(self.qmp_socket)
             self._gpio_path = self._qmp.find_type("esp32.gpio")
             self.entradas = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-in")
+            self.adc = bool(self._gpio_path) and self._qmp.has_property(self._gpio_path, "pcbsim-adc")
             if self.entradas and self.niveis_iniciais:
                 self.set_inputs(self.niveis_iniciais)
+            if self.adc and self.adc_inicial:
+                self.set_adc(self.adc_inicial)
             self._qmp.cmd("cont")
         except (OSError, QemuError) as e:
             self.stop()
@@ -404,6 +413,14 @@ class QemuRunner:
                 v1 |= (1 << (g - 32)) if n else 0
         for prop, val in (("pcbsim-in", v), ("pcbsim-mask", m), ("pcbsim-in1", v1), ("pcbsim-mask1", m1)):
             self._qmp.cmd("qom-set", path=self._gpio_path, property=prop, value=val)
+        return True
+
+    def set_adc(self, tensoes: dict[int, float]) -> bool:
+        """Tensão (V) em cada pino com ADC; o firmware lê-a com analogRead."""
+        if not self.adc or self._qmp is None:
+            return False
+        txt = ",".join(f"{g}={max(0, round(v * 1000))}" for g, v in sorted(tensoes.items()) if 0 <= g < 40)
+        self._qmp.cmd("qom-set", path=self._gpio_path, property="pcbsim-adc", value=txt)
         return True
 
     def reset(self) -> None:

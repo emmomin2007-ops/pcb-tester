@@ -27,9 +27,11 @@ Exemplos:
 
 - `examples/reles-4-canais/`: placa real de 4 relés com ESP32 (projeto aberto de
   leomanangka, licença CERN-OHL-P, ver `ORIGEM.md`) e um firmware que liga os
-  relés em sequência.
+  relés em sequência; o botão SW2 (IO0) dispara uma interrupção que a pausa.
 - `examples/blink/`: placa mínima (ESP32-WROOM-32, LED no GPIO2 e um LED
   externo no conector J1).
+- `examples/potenciometro/`: o blink com um potenciómetro no conector J3 (GPIO34,
+  ADC1); o LED pisca mais depressa quanto maior a tensão (`analogRead`).
 
 ## Instalar no Mac
 
@@ -127,10 +129,10 @@ graphify god-nodes           # módulos mais ligados
 
 - Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
   projetos hierárquicos funcionam via `kicad-cli`).
-- Entradas digitais (botões, interruptores) só chegam ao firmware com o QEMU
-  compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`); são lidas por
-  polling (`digitalRead`), ainda sem interrupções de GPIO. Entradas analógicas
-  (ADC) ainda não.
+- Entradas (botões, interruptores, sinais analógicos) só chegam ao firmware com o
+  QEMU compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`). O ADC
+  é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S e a calibração por
+  eFuse não estão simulados, e o resultado é ideal (sem ruído nem não-linearidade).
 - Só ESP32 clássico, sem Wi-Fi nem Bluetooth.
 - A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
@@ -145,10 +147,18 @@ a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. Peç
 modelo continuam com a forma simples gerada por tipo. O STEP é lido na própria
 janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).
 
-## Entradas (botões)
+## Entradas (botões e sinais analógicos)
 
 Os botões da própria placa (ex.: SW2 no IO0) premem-se na vista 3D, e os que
 estão ligados aos conectores premem-se no painel. O nível chega ao firmware pelo
 registo GPIO_IN do ESP32, graças a um patch pequeno ao QEMU da Espressif
 (`src/pcbsim/qemu_patches/entradas-gpio.patch`). Um botão no EN faz reset ao
-chip. Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`.
+chip. As interrupções de GPIO (`attachInterrupt`: flancos e níveis) também
+funcionam.
+
+Um sinal `analogico` num conector (potenciómetro, sensor) tem um cursor no cartão
+do painel; a tensão chega ao `analogRead` pelo ADC1 (GPIO32-39) ou ADC2, com a
+atenuação e a resolução que o firmware escolher.
+
+Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`
+ou, para um analógico, `--entrada J3.1=2.5@2` (volts).
