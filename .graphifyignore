@@ -1,0 +1,5 @@
+src/pcbsim/ui/vendor/
+examples/*/lib/
+*.step
+*.wrl
+*.wasm
