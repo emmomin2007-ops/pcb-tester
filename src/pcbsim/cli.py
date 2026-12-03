@@ -130,6 +130,10 @@ def cmd_verificar(args) -> int:
         except qemu.QemuError as e:
             ok = False
             print(f"QEMU: {e}")
+        aviso = qemu.aviso_patch(exe)
+        if aviso:
+            ok = False
+            print(f"QEMU: {aviso}")
     return 0 if ok else 1
 
 
@@ -446,6 +450,10 @@ def cmd_simular(args) -> int:
     if not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))):
         raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or proj}")
     flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
+    aviso_qemu = qemu.aviso_patch(qemu.find_qemu())
+    if aviso_qemu:
+        print(f"Aviso: {aviso_qemu}")
+        amb.avisos.insert(0, board.Aviso("aviso", aviso_qemu[0].upper() + aviso_qemu[1:], [], "qemu"))
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name)
 
     ultimo_texto: dict[str, str] = {}

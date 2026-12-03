@@ -124,6 +124,51 @@ def install_qemu(log=print) -> str:
 
 QEMU_GIT = "https://github.com/espressif/qemu"
 
+# Marca do patch com que o QEMU foi compilado, ao lado do binário (<prefixo>/share/).
+# Serve para avisar quando o repositório tem um patch mais novo do que o QEMU instalado.
+MARCA_PATCH = "pcbsim-patch.sha256"
+
+
+def hash_patch() -> str:
+    """SHA-256 do patch do QEMU que vem com esta versão do pcbsim."""
+    import hashlib
+    from importlib import resources
+
+    return hashlib.sha256(resources.files("pcbsim").joinpath("qemu_patches/entradas-gpio.patch").read_bytes()).hexdigest()
+
+
+def marca_patch(exe: str | os.PathLike) -> Path:
+    """Onde fica a marca do patch para este binário do QEMU."""
+    return Path(exe).parent.parent / "share" / MARCA_PATCH
+
+
+def aviso_patch(exe: str | None) -> str | None:
+    """Mensagem a mostrar se o QEMU do pcbsim foi compilado com outro patch; None se está em dia.
+
+    Sem marca: só avisa se é o QEMU em ~/.pcbsim/qemu-pcbsim (compilado antes de haver
+    marca). O QEMU oficial e outros binários sem marca não são do pcbsim: ficam calados.
+    """
+    if not exe:
+        return None
+    marca = marca_patch(exe)
+    try:
+        gravado = marca.read_text(encoding="utf-8").strip()
+    except OSError:
+        gravado = None
+    if gravado is None:
+        try:
+            nosso = Path(exe).resolve() == (QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa").resolve()
+        except OSError:
+            nosso = False
+        if not nosso:
+            return None
+        return ("o QEMU do pcbsim foi compilado antes de haver marca de versão do patch; "
+                "pode não ter os modelos mais recentes. Corre `pcbsim instalar-qemu --compilar`.")
+    if gravado != hash_patch():
+        return ("o QEMU do pcbsim foi compilado com um patch diferente do desta versão do pcbsim; "
+                "recompila com `pcbsim instalar-qemu --compilar`.")
+    return None
+
 
 def compile_qemu(log=print, jobs: int | None = None) -> str:
     """Compila o QEMU da Espressif com o patch das entradas para ~/.pcbsim/qemu-pcbsim.
@@ -163,6 +208,9 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     exe = QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa"
     if not exe.exists():
         raise QemuError("a compilação terminou, mas não encontrei o qemu-system-xtensa")
+    marca = marca_patch(exe)
+    marca.parent.mkdir(parents=True, exist_ok=True)
+    marca.write_text(hash_patch() + "\n", encoding="utf-8")
     log(f"QEMU com entradas instalado em {exe}")
     return str(exe)
 

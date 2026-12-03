@@ -65,6 +65,12 @@ echo "== QEMU com o patch"
 mkdir -p "$R/ferramentas/qemu/bin" "$R/ferramentas/qemu/share"
 cp "$QEMU" "$R/ferramentas/qemu/bin/"
 ditto "$QEMU_DIR/share/qemu" "$R/ferramentas/qemu/share/qemu"
+# Marca do patch: a app avisa se o QEMU embutido não corresponde ao patch do código.
+PATCH_ATUAL="$(shasum -a 256 "$REPO/src/pcbsim/qemu_patches/entradas-gpio.patch" | cut -d' ' -f1)"
+if [ "$(cat "$QEMU_DIR/share/pcbsim-patch.sha256" 2>/dev/null)" != "$PATCH_ATUAL" ]; then
+  echo "Aviso: o QEMU em $QEMU_DIR não foi compilado com o patch atual; corre 'pcbsim instalar-qemu --compilar' antes de empacotar."
+fi
+[ -f "$QEMU_DIR/share/pcbsim-patch.sha256" ] && cp "$QEMU_DIR/share/pcbsim-patch.sha256" "$R/ferramentas/qemu/share/"
 "$PY" "$AQUI/relocar_dylibs.py" "$R/ferramentas/qemu/bin/qemu-system-xtensa" "$R/ferramentas/qemu/lib"
 
 echo "== arduino-cli e pio"
