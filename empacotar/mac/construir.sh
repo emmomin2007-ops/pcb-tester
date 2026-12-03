@@ -33,8 +33,12 @@ command -v uv >/dev/null || { echo "Falta o uv: brew install uv"; exit 1; }
 echo "== Python $PY_VERSAO"
 mkdir -p "$OBRA"
 UV_PYTHON_INSTALL_DIR="$OBRA/uv" uv python install --no-bin "$PY_VERSAO" >/dev/null
-PY_ORIG="$(UV_PYTHON_INSTALL_DIR="$OBRA/uv" uv python find --managed-python "$PY_VERSAO")"
+# --system: sem ele, com um venv ativo (ex.: ~/.venvs/pcb-tester) o uv devolve o Python
+# do venv, mesmo com --managed-python, e a app ficava com uma cópia do venv sem libpython.
+PY_ORIG="$(UV_PYTHON_INSTALL_DIR="$OBRA/uv" uv python find --system --managed-python "$PY_VERSAO")"
 PY_ORIG="$(cd "$(dirname "$PY_ORIG")/.." && pwd -P)"
+[ ! -f "$PY_ORIG/pyvenv.cfg" ] || { echo "O Python encontrado ($PY_ORIG) é um venv e não o Python do uv: corre 'deactivate' e tenta outra vez."; exit 1; }
+ls "$PY_ORIG"/lib/libpython3*.dylib >/dev/null 2>&1 || { echo "Falta o libpython3*.dylib em $PY_ORIG/lib: não é o Python do uv (python-build-standalone)."; exit 1; }
 
 rm -rf "$APP"
 C="$APP/Contents"
