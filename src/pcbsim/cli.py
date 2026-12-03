@@ -414,14 +414,14 @@ def cmd_simular(args) -> int:
 
     cfg, sch, pcb, fw, usar_cobre = carregar_projeto(args.projeto, args.so_esquema)
     proj = cfg.pasta
-    if cfg.caminho and cfg.caminho.exists() and not args.sem_interface:
-        _marcar_recente(cfg.caminho)
     work = proj / ".pcbsim"
     work.mkdir(exist_ok=True)
 
     nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
     amb, ver, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
     _print_ambiente(nl, amb, ver)
+    if cfg.caminho and cfg.caminho.exists() and not args.sem_interface:
+        _marcar_recente(cfg.caminho, nl, amb, ver)
     (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if amb.mcu is None:
         return 1
@@ -565,13 +565,13 @@ def cmd_simular(args) -> int:
     return 0
 
 
-def _marcar_recente(ficheiro: Path) -> None:
-    """Põe o projeto no topo da lista do Início. Nunca impede a simulação."""
+def _marcar_recente(ficheiro: Path, nl, amb, ver) -> None:
+    """Põe o projeto no topo da lista do Início, com o resumo da placa. Nunca impede a simulação."""
     from . import espaco
 
     try:
         esp = espaco.Espaco.carregar()
-        esp.marcar_aberto(ficheiro)
+        esp.marcar_aberto(ficheiro, espaco.resumo_de(nl, amb, ver))
         esp.guardar()
     except Exception as e:  # noqa: BLE001
         print(f"Aviso: não consegui atualizar a lista de projetos: {e}")

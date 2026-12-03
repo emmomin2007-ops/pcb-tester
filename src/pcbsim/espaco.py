@@ -20,6 +20,7 @@ dos projetos (por omissão `~/Documents/pcbsim-placas`); servem para os testes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -148,7 +149,7 @@ class Espaco:
         self.projetos.append(p)
         return p
 
-    def registar(self, ficheiro: str | Path) -> dict:
+    def registar(self, ficheiro: str | Path, analisar: bool = True) -> dict:
         """Acrescenta um .pcb_sim existente à lista (sem o copiar). Se já lá está, devolve-o."""
         f = Path(ficheiro).expanduser().resolve()
         if f.suffix != projeto_sim.EXTENSAO:
@@ -162,7 +163,8 @@ class Espaco:
         existente = self.por_ficheiro(f)
         if existente is not None:
             return existente
-        return self._novo(cfg.nome or f.stem, f, {**_analisar(cfg), **resumo_rapido(cfg)}, origem={"tipo": "pcb_sim"})
+        resumo = {**(_analisar(cfg) if analisar else {}), **resumo_rapido(cfg)}
+        return self._novo(cfg.nome or f.stem, f, resumo, origem={"tipo": "pcb_sim"})
 
     def importar_kicad(self, pasta: str | Path, firmware: str | Path | None = None, nome: str | None = None, analisar: bool = True) -> dict:
         """Cria o projeto a partir de uma pasta do KiCad (ou do .kicad_pro / .kicad_sch).
@@ -181,7 +183,10 @@ class Espaco:
             if not sch.exists():
                 raise ErroEspaco(f"não encontrei {sch.name} ao lado de {alvo.name}")
             pasta_kicad = alvo.parent
-            fw = None
+            try:  # o firmware procura-se na pasta, como quando se escolhe a pasta
+                _, fw = cli.find_project(pasta_kicad, exigir_firmware=False)
+            except SystemExit:
+                fw = None
         elif alvo.is_dir():
             try:
                 sch, fw = cli.find_project(alvo, exigir_firmware=False)
@@ -219,10 +224,16 @@ class Espaco:
         origem = {"tipo": "kicad", "pasta": str(pasta_kicad), "firmware": str(fw) if fw else ""}
         return self._novo(nome, f, resumo, pid=pid, origem=origem)
 
-    def marcar_aberto(self, ficheiro: str | Path) -> dict:
-        """Regista a abertura de um .pcb_sim (acrescenta-o à lista se ainda lá não está)."""
-        p = self.por_ficheiro(Path(ficheiro)) or self.registar(ficheiro)
+    def marcar_aberto(self, ficheiro: str | Path, resumo: dict | None = None) -> dict:
+        """Regista a abertura de um .pcb_sim (acrescenta-o à lista se ainda lá não está).
+        Com `resumo` (o simular já leu a placa), atualiza-o sem ler o KiCad outra vez."""
+        f = Path(ficheiro).resolve()
+        p = self.por_ficheiro(f) or self.registar(f, analisar=resumo is None)
         p["aberto"] = _agora()
+        if resumo:
+            for pl in p["placas"]:
+                if Path(pl["pcb_sim"]).resolve() == f:
+                    pl["resumo"] = {**(pl.get("resumo") or {}), **resumo}
         return p
 
     def renomear(self, pid: str, nome: str) -> dict:
@@ -301,7 +312,8 @@ def miniatura(ficheiro_pcb_sim: str | Path) -> str | None:
     pcb = cfg.pcb_path
     if pcb is None or not pcb.exists():
         return None
-    cache = casa() / "miniaturas" / f"{slug(str(Path(ficheiro_pcb_sim).resolve()))[-80:]}-{int(pcb.stat().st_mtime)}.svg"
+    chave = hashlib.sha1(str(Path(ficheiro_pcb_sim).resolve()).encode()).hexdigest()[:16]
+    cache = casa() / "miniaturas" / f"{chave}-{int(pcb.stat().st_mtime)}.svg"
     if cache.exists():
         return cache.read_text(encoding="utf-8")
     from . import kicad_pcb
@@ -311,7 +323,7 @@ def miniatura(ficheiro_pcb_sim: str | Path) -> str | None:
     except Exception:  # noqa: BLE001 — uma placa que não se lê fica sem miniatura, não parte a lista
         return None
     cache.parent.mkdir(parents=True, exist_ok=True)
-    for velho in cache.parent.glob(cache.name.rsplit("-", 1)[0] + "-*.svg"):
+    for velho in cache.parent.glob(f"{chave}-*.svg"):
         velho.unlink(missing_ok=True)
     cache.write_text(svg, encoding="utf-8")
     return svg

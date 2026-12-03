@@ -76,7 +76,10 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                     ctype = "text/javascript"
                 self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
             elif path == "/projetos":
-                self._json(200, _publico(espaco.Espaco.carregar()))
+                try:
+                    self._json(200, _publico(espaco.Espaco.carregar()))
+                except espaco.ErroEspaco as e:
+                    self._json(500, {"erro": str(e)})
             elif path.startswith("/miniatura/"):
                 pid = path.rsplit("/", 1)[1]
                 try:

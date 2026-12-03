@@ -181,3 +181,23 @@ def test_cli_projetos(ambiente, placa_ro, capsys):
     assert cli.main(["projetos", "--importar-kicad", str(placa_ro), "--nome", "R4"]) == 0
     assert "Importado: R4" in capsys.readouterr().out
     assert cli.main(["projetos", "--remover", "nada"]) == 1
+
+
+def test_importar_pelo_kicad_pro_encontra_o_firmware(ambiente, placa_ro):
+    (placa_ro / "reles-4-canais.kicad_pro").write_text("{}")
+    esp = espaco.Espaco.carregar()
+    p = esp.importar_kicad(placa_ro / "reles-4-canais.kicad_pro", analisar=False)
+    cfg = projeto_sim.carregar(p["placas"][0]["pcb_sim"])
+    assert cfg.firmware_path == (placa_ro / "firmware").resolve()
+
+
+def test_marcar_aberto_com_resumo_nao_le_o_kicad(ambiente, monkeypatch):
+    d = ambiente / "blink"
+    shutil.copytree(EX / "blink", d, ignore=shutil.ignore_patterns(".pcbsim"))
+    monkeypatch.setattr(espaco, "_analisar", lambda cfg: pytest.fail("leu o KiCad outra vez"))
+    esp = espaco.Espaco.carregar()
+    p = esp.marcar_aberto(d / "blink.pcb_sim", {"mcu": "ESP32-X", "erros": 0})
+    assert p["aberto"] and p["placas"][0]["resumo"]["mcu"] == "ESP32-X"
+    esp.marcar_aberto(d / "blink.pcb_sim", {"erros": 2})
+    assert esp.listar()[0]["placas"][0]["resumo"] == {**p["placas"][0]["resumo"], "erros": 2}
+    assert len(esp.projetos) == 1
