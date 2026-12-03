@@ -94,17 +94,27 @@ Exemplos:
 
 ## Instalar no Mac
 
-Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo.
+Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo. À mão, na pasta do
+repositório (o bloco não tem comentários `#` porque o zsh não os aceita em
+comandos colados):
 
 ```sh
-brew install libgcrypt glib pixman sdl2 libslirp   # bibliotecas do QEMU
+brew install libgcrypt glib pixman sdl2 libslirp ninja pkg-config
 python3 -m venv ~/.venvs/pcb-tester && source ~/.venvs/pcb-tester/bin/activate
-pip install -e '.[firmware,dev]'                   # pcbsim + pywebview + PlatformIO + pytest + graphify
-pcbsim instalar-qemu                               # QEMU da Espressif em ~/.pcbsim/qemu
-brew install ninja pkg-config                      # para compilar o QEMU com entradas
-pcbsim instalar-qemu --compilar                    # QEMU com entradas (botões) em ~/.pcbsim/qemu-pcbsim
+pip install -e '.[firmware,dev]'
+pcbsim instalar-qemu
+pcbsim instalar-qemu --compilar
 pcbsim verificar
 ```
+
+- `brew install …`: as bibliotecas do QEMU, e o `ninja` e o `pkg-config` para o compilar.
+- `pip install -e '.[firmware,dev]'`: pcbsim, pywebview, PlatformIO, pytest e graphify.
+- `pcbsim instalar-qemu`: o QEMU oficial da Espressif, em `~/.pcbsim/qemu`.
+- `pcbsim instalar-qemu --compilar`: o QEMU com o patch do pcbsim (entradas, ADC,
+  I2C, SPI, CAN…), em `~/.pcbsim/qemu-pcbsim`. Demora uns minutos.
+
+A app (PCBSim.app) constrói-se e instala-se a seguir, como em
+[docs/app-mac.md](docs/app-mac.md).
 
 O venv fica fora da pasta do projeto de propósito: dentro de `~/Documents` (com
 o iCloud) o macOS marca os ficheiros `.pth` como ocultos e o Python 3.13+

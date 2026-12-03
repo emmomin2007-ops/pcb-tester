@@ -4,14 +4,32 @@ App para uso interno: abre-se com duplo clique, sem venv nem Terminal.
 
 ## Construir
 
+Na pasta do repositório:
+
 ```sh
-empacotar/mac/construir.sh            # saída em dist/
 empacotar/mac/construir.sh ~/Downloads/PCB_SIM
 ```
 
-Dá `PCBSim.app` e `PCBSim-<versão>.dmg` (Apple Silicon). Precisa de `uv`, das
-Xcode Command Line Tools, do `arduino-cli` e do QEMU com o patch já compilado
-(`pcbsim instalar-qemu --compilar`). Demora cerca de um minuto.
+Dá `PCBSim.app` e `PCBSim-<versão>.dmg` (Apple Silicon) nessa pasta. Sem pasta, a
+saída vai para `dist/` dentro do repositório; fora de `~/Documents` é melhor, por
+causa do iCloud. Precisa de `uv`, das Xcode Command Line Tools, do `arduino-cli` e
+do QEMU com o patch já compilado (`pcbsim instalar-qemu --compilar`). Demora cerca
+de um minuto. Pode correr-se com o venv do pcbsim ativo: o Python que vai para
+dentro da app é sempre o do uv.
+
+## Instalar
+
+Só depois de o `construir.sh` acabar em `Pronto: …` (substitui a versão que
+estiver em Aplicações):
+
+```sh
+rm -rf /Applications/PCBSim.app && mv ~/Downloads/PCB_SIM/PCBSim.app /Applications/ && open /Applications/PCBSim.app
+```
+
+O `.dmg` serve para instalar noutro Mac: abre-se e arrasta-se a app para
+Aplicações (ver "Assinatura" abaixo). Depois de um `git pull` que mude o patch do
+QEMU, recompila-o (`pcbsim instalar-qemu --compilar`) e repete a construção e a
+instalação.
 
 ## O que vai dentro e o que fica fora
 
