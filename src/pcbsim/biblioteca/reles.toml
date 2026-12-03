@@ -1,0 +1,40 @@
+# Relés: tensão nominal da bobina, resistência, e percentagem da tensão para
+# fechar (operar) e para abrir (libertar).
+
+[[peca]]
+id = "SRD-05VDC-SL-C"
+tipo = "rele"
+descricao = "Relé Songle 5 V, 1 contacto inversor 10 A"
+prioridade = 100
+reconhecer.valor = ["SRD-0?5VDC"]
+pinos = { bobina_a = ["A1", "1"], bobina_b = ["A2", "2"], com = ["COM"], no = ["NO"], nc = ["NC"] }
+eletrico = { v_bobina_v = 5.0, r_bobina_ohm = 70, operar = 0.75, libertar = 0.10, contacto_a = 10 }
+
+[[peca]]
+id = "SRD-12VDC-SL-C"
+tipo = "rele"
+descricao = "Relé Songle 12 V, 1 contacto inversor 10 A"
+prioridade = 100
+reconhecer.valor = ["SRD-12VDC"]
+pinos = { bobina_a = ["A1", "1"], bobina_b = ["A2", "2"], com = ["COM"], no = ["NO"], nc = ["NC"] }
+eletrico = { v_bobina_v = 12.0, r_bobina_ohm = 400, operar = 0.75, libertar = 0.10, contacto_a = 10 }
+
+[[peca]]
+id = "RAS-05"
+tipo = "rele"
+descricao = "Relé Sunhold RAS 5 V (bobina 0,36 W típica: confirmar na datasheet do modelo)"
+prioridade = 100
+reconhecer.valor = ["RAS-?05"]
+pinos = { bobina_a = ["1", "A1"], bobina_b = ["2", "A2"], com = ["COM", "3"], no = ["NO", "4"], nc = ["NC", "5"] }
+eletrico = { v_bobina_v = 5.0, r_bobina_ohm = 70, operar = 0.75, libertar = 0.10, contacto_a = 10, confirmar = true }
+
+[[peca]]
+id = "rele-5v"
+tipo = "rele"
+descricao = "Relé genérico de 5 V (bobina 70 Ω)"
+prioridade = 20
+reconhecer.ref = ["^(K|RL|RY|REL)\\d"]
+reconhecer.lib = ["Relay", "Rel[eé]"]
+reconhecer.valor = ["05V|5V|5VDC"]
+pinos = { bobina_a = ["A1", "1"], bobina_b = ["A2", "2"], com = ["COM", "11"], no = ["NO", "14"], nc = ["NC", "12"] }
+eletrico = { v_bobina_v = 5.0, r_bobina_ohm = 70, operar = 0.75, libertar = 0.10, contacto_a = 10, confirmar = true }

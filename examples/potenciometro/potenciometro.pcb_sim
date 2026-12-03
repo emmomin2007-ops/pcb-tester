@@ -1,0 +1,50 @@
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Pode ser escrito pela IA ou editado na janela do pcbsim; é texto TOML.
+
+formato = "pcb_sim"
+versao = 1
+nome = "potenciometro"
+notas = "Potenciómetro no J3 (GPIO34, ADC1). Muda a tensão no cursor do cartão e o LED D1 pisca mais depressa."
+
+[placa]
+esquematico = "potenciometro.kicad_sch"
+pcb = "potenciometro.kicad_pcb"
+ligacoes = "cobre"
+
+[firmware]
+pasta = "firmware"
+
+[[externo]]
+id = "J1.1"
+tipo = "led"
+conector = "J1.1"
+nome = "LED_EXT"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+cor = "verde"
+
+[[externo]]
+id = "J2"
+tipo = "fonte"
+conector = "J2.1"
+nome = "PWR_3V3"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+tensao_v = 3.3
+corrente_max_a = 1.0
+
+[[externo]]
+id = "J3.1"
+tipo = "analogico"
+conector = "J3.1"
+nome = "Potenciómetro (cursor)"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+tensao_v = 1.65
+tensao_max_v = 3.3

@@ -1,1 +1,214 @@
 # pcb-tester
+
+Simulador de PCBs com o firmware real do MCU. Importa o esquemático, compila o
+projeto do microcontrolador, corre-o num emulador e mostra o estado de cada
+periférico numa janela própria com a PCB física em 3D. A IA só prepara o ambiente (fase 1, via MCP);
+a simulação corre sem IA.
+
+Plano completo: https://claude.ai/artifact/WwpER242BZ8ugm4CEXf3dP
+
+## Estado: fase 0 (prova técnica)
+
+Objetivo: o LED do esquemático pisca com o código real, no Mac.
+
+| Peça | Onde está | Como funciona |
+| --- | --- | --- |
+| Importação KiCad | `src/pcbsim/kicad.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma folha) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
+| Modelo interno | `src/pcbsim/netlist.py` | Componentes, pinos e nets; todos os formatos convertem para isto |
+| Análise da placa | `src/pcbsim/board.py` | Encontra o ESP32, mapeia pinos para GPIO, encontra LEDs (diretos, com resistência, via optoacoplador ou transístor), relés e os periféricos ligados aos conectores (cargas nos contactos dos relés, fontes e baterias) e gera avisos (GPIO só-entrada, pinos de strapping) |
+| Placa física | `src/pcbsim/kicad_pcb.py` | Lê o `.kicad_pcb`: contorno, furos, componentes, pads, pistas, vias, zonas e serigrafia |
+| Ligações do cobre | `src/pcbsim/cobre.py` | Calcula as ligações reais a partir do cobre (pads, pistas, vias, zonas preenchidas, desenhos em cobre), camada a camada, sem confiar nas nets do ficheiro. Compara com o esquemático (pistas em falta, curtos, peças ou pinos em falta, pinos que deviam estar soltos) e gera a netlist "como fabricada", que é a que a simulação usa |
+| Firmware | `src/pcbsim/firmware.py` | `pio run` + metadados do PlatformIO para juntar bootloader, partições e aplicação numa flash de 4 MB |
+| Emulador | `src/pcbsim/qemu.py` | QEMU da Espressif (`-machine esp32`). O estado dos GPIO é reconstruído a partir do rasto de escritas MMIO (`-trace memory_region_ops_write`), porque o modelo de GPIO do ESP32 clássico no QEMU não guarda as saídas |
+| Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria) e emite eventos |
+| App | `src/pcbsim/cli.py`, `src/pcbsim/server.py`, `src/pcbsim/ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js) e os modelos 3D do KiCad; os periféricos ligados aos conectores ficam num painel à direita, com os avisos e o monitor série. Não abre o browser |
+
+Exemplos:
+
+- `examples/reles-4-canais/`: placa real de 4 relés com ESP32 (projeto aberto de
+  leomanangka, licença CERN-OHL-P, ver `ORIGEM.md`) e um firmware que liga os
+  relés em sequência; o botão SW2 (IO0) dispara uma interrupção que a pausa.
+- `examples/blink/`: placa mínima (ESP32-WROOM-32, LED no GPIO2 e um LED
+  externo no conector J1).
+- `examples/potenciometro/`: o blink com um potenciómetro no conector J3 (GPIO34,
+  ADC1); o LED pisca mais depressa quanto maior a tensão (`analogRead`).
+- `examples/estacao/`: o mesmo com um conector I2C (J4) onde ligam um ecrã OLED
+  SSD1306 e um sensor SHT31 (bibliotecas da Adafruit); o ecrã aparece no painel e a
+  temperatura muda-se com um cursor.
+
+## Instalar no Mac
+
+Atalho: `./scripts/instalar-mac.sh` faz os passos abaixo.
+
+```sh
+brew install libgcrypt glib pixman sdl2 libslirp   # bibliotecas do QEMU
+python3 -m venv ~/.venvs/pcb-tester && source ~/.venvs/pcb-tester/bin/activate
+pip install -e '.[firmware,dev]'                   # pcbsim + pywebview + PlatformIO + pytest + graphify
+pcbsim instalar-qemu                               # QEMU da Espressif em ~/.pcbsim/qemu
+brew install ninja pkg-config                      # para compilar o QEMU com entradas
+pcbsim instalar-qemu --compilar                    # QEMU com entradas (botões) em ~/.pcbsim/qemu-pcbsim
+pcbsim verificar
+```
+
+O venv fica fora da pasta do projeto de propósito: dentro de `~/Documents` (com
+o iCloud) o macOS marca os ficheiros `.pth` como ocultos e o Python 3.13+
+ignora-os, o que dá `No module named 'pcbsim'`. Se já tiveres um `.venv` no
+projeto, corrige com `chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
+
+O KiCad 7+ é opcional: se estiver em `/Applications/KiCad`, o `kicad-cli` é
+usado automaticamente.
+
+## A simulação usa a placa como vai ser fabricada
+
+Quando há um `.kicad_pcb` ao lado do esquemático, as ligações vêm do cobre e não
+do esquemático. Se faltar uma pista, o periférico dessa pista não funciona na
+simulação; se houver um curto entre a alimentação e a massa, o ESP32 não
+arranca. Os problemas aparecem em "Verificação da placa", e um clique leva a
+vista 3D ao sítio (a linha tracejada é a ligação que falta). Com `--so-esquema`
+usa-se só o esquemático.
+
+Pontes de cobre dentro de um componente (jumper de solda fechado, resistência de
+0 Ω desenhada em cobre) contam como ligação intencional. Zonas guardadas sem
+preenchimento são aproximadas pelo contorno; preenche-as no KiCad (tecla B).
+
+## Biblioteca de peças e modelo elétrico
+
+`src/pcbsim/biblioteca/*.toml` tem uma ficha por peça: como a reconhecer (valor,
+símbolo, footprint, referência), o papel de cada pino e os valores elétricos da
+datasheet (Vf dos LEDs, hFE, CTR do opto, bobina do relé, regulador, drive do
+ESP32). Há fichas genéricas (resistência, LED, NPN, ...) e concretas (BC547,
+PC817, SRD-05VDC-SL-C, AMS1117-3.3, ...). Fichas próprias vão para
+`<projeto>/pcbsim-biblioteca/` ou `~/.pcbsim/biblioteca/` e ganham às do pcbsim.
+O formato está em `src/pcbsim/biblioteca/LEIA-ME.md`.
+
+Com as fichas, `src/pcbsim/eletrico.py`:
+
+- monta a árvore de alimentação (fonte no conector, regulador, fusível) e diz
+  que tensão tem cada rail; se o ESP32 não tiver tensão, não arranca;
+- resolve o circuito de cada GPIO com o pino a 0 e a 1 (Newton-Raphson, modelos
+  de díodo, Ebers-Moll para transístores, opto com CTR, bobina como resistência).
+  O relé só fecha se a bobina chegar à tensão de operar;
+- verifica corrente nos LEDs e nos GPIO, corrente máxima dos transístores, e o
+  pior caso (hFE e CTR mínimos da datasheet).
+
+Peças sem ficha aparecem na verificação; na fase 1 é a IA que lhes escreve a
+ficha, uma vez, e fica guardada.
+
+## Usar
+
+```sh
+pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch# ver o que foi reconhecido
+pcbsim inicio                                     # janela Início: projetos, importar do KiCad (docs/app-projetos.md)
+pcbsim simular examples/reles-4-canais             # compila, corre e abre a janela 3D
+pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
+```
+
+A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32).
+
+## Projeto de simulação `.pcb_sim`
+
+Tudo o que a simulação precisa fica num ficheiro `.pcb_sim` (texto TOML): a placa,
+o firmware, as entradas e saídas ligadas aos conectores e as fichas de peças novas.
+A IA pode gerá-lo e o pcbsim abre-o já pronto; o que se edita na janela (botão
+**Editar** no painel dos periféricos) fica guardado no mesmo ficheiro, por isso dá
+para simular sem a IA. Formato em [docs/formato-pcb_sim.md](docs/formato-pcb_sim.md).
+
+```sh
+pcbsim criar examples/reles-4-canais        # escreve reles-4-canais.pcb_sim
+pcbsim validar examples/reles-4-canais/reles-4-canais.pcb_sim
+pcbsim simular examples/reles-4-canais/reles-4-canais.pcb_sim
+```
+
+## Desenvolvimento
+
+```sh
+pytest                       # testes
+graphify update .            # grafo do código em graphify-out/ (sem IA)
+graphify god-nodes           # módulos mais ligados
+```
+
+`graphify-out/` não vai para o git; gera-se localmente.
+
+## Limitações conhecidas da fase 0
+
+- Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
+  projetos hierárquicos funcionam via `kicad-cli`).
+- Entradas (botões, interruptores, sinais analógicos) só chegam ao firmware com o
+  QEMU compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`). O ADC
+  é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S e a calibração por
+  eFuse não estão simulados, e o resultado é ideal (sem ruído nem não-linearidade).
+- ESP32 clássico e ESP32-S3, sem Wi-Fi nem Bluetooth. No ESP32-S3 há saídas e entradas digitais, ADC (com a calibração do eFuse), um AMC131M03 no SPI2 e CAN (TWAI) com um nó do pcbsim; o Serial com USB CDC on boot sai pelo USB-Serial-JTAG simulado; ainda não há interrupções de GPIO nem I2C no S3. Tudo isto precisa do QEMU recompilado (`pcbsim instalar-qemu --compilar`).
+- A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
+- O modelo elétrico é só DC (correntes e tensões em regime estável), sem
+  transitórios nem sinais analógicos.
+
+## Energia: consumos, reguladores e baterias
+
+Com as correntes que o modelo elétrico calcula para cada GPIO (a 0, a 1 ou solto),
+mais o consumo do MCU e dos módulos, o pcbsim soma o que cada rail gasta e sobe pela
+árvore de alimentação: um LDO tira da entrada a corrente da saída e perde tensão com a
+corrente (`dropout_min_v` a `dropout_v` na ficha). O `pcbsim validar` mostra o consumo
+em repouso e com as saídas todas ligadas, e avisa se a fonte (`corrente_max_a`) ou o
+regulador (`i_max_a`) não aguentam.
+
+Durante a simulação, o cartão da fonte mostra tensão e corrente em tempo real, e o
+da bateria a carga, a autonomia e um cursor para a mudar (com ×60, ×3600... para a
+descarregar mais depressa). Se o MCU ficar abaixo da tensão mínima, o chip fica em
+reset (brownout, a gastar só ~2 mA) até a tensão voltar. Sem janela: `--acelerar-bateria 3600`, `--falhar-com-brownout` (código 3) e
+`--entrada BAT1=10@5` (carga em %).
+
+## Ecrã e sensor I2C
+
+Um `ecra` (OLED SSD1306 128x64) ou `sensor` (SHT3x) ligado a um conector com SDA e
+SCL aparece no painel: o ecrã mostra o que o firmware desenha e o sensor tem cursores
+de temperatura e humidade. Os dois são modelos do patch do pcbsim ao QEMU, no I2C0
+do ESP32. Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
+terminal.
+
+## A IA a preparar a simulação (MCP)
+
+O `pcbsim mcp` é um servidor MCP: a app do Claude usa-o para ver a placa e escrever
+o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspecionar_placa`
+(MCU, conectores com o GPIO de cada pino, periféricos encontrados, peças por
+descrever), `formato`, `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e
+`escrever_pcb_sim` (valida antes de escrever e devolve os erros para a IA corrigir).
+
+```sh
+pcbsim mcp --instalar        # acrescenta-o ao Claude Desktop (guarda uma cópia da configuração)
+claude mcp add pcbsim -- "$(which python)" -m pcbsim mcp   # no Claude Code
+```
+
+Depois, na conversa: "prepara a simulação da placa em ~/projetos/minha-placa".
+
+## Modelos 3D
+
+A janela mostra os mesmos modelos 3D que o KiCad (STEP ou WRL indicados em cada
+footprint), por esta ordem: pasta do projeto (`${KIPRJMOD}`), instalação do KiCad
+(ou as variáveis `KICADn_3DMODEL_DIR`), cache em `~/.pcbsim/modelos3d` e, por fim,
+a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. Peças sem
+modelo continuam com a forma simples gerada por tipo. O STEP é lido na própria
+janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).
+
+## Entradas (botões e sinais analógicos)
+
+Os botões da própria placa (ex.: SW2 no IO0) premem-se na vista 3D, e os que
+estão ligados aos conectores premem-se no painel. O nível chega ao firmware pelo
+registo GPIO_IN do ESP32, graças a um patch pequeno ao QEMU da Espressif
+(`src/pcbsim/qemu_patches/entradas-gpio.patch`). Um botão no EN faz reset ao
+chip. As interrupções de GPIO (`attachInterrupt`: flancos e níveis) também
+funcionam.
+
+Um sinal `analogico` num conector (potenciómetro, sensor) tem um cursor no cartão
+do painel; a tensão chega ao `analogRead` pelo ADC1 (GPIO32-39) ou ADC2, com a
+atenuação e a resolução que o firmware escolher.
+
+Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`
+ou, para um analógico, `--entrada J3.1=2.5@2` (volts).
+
+## Código de terceiros
+
+- A interface usa código do [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
+  (**AGPL-3.0**) em `src/pcbsim/ui/orca/`: a lista e a licença estão em
+  `src/pcbsim/ui/orca/ORIGEM.md`. Para uso interno nada muda; quem receber a app tem de
+  receber também o código do pcbsim sob a AGPL-3.0.
+- three.js, occt-import-js e OCCT em `src/pcbsim/ui/vendor/` (licenças na mesma pasta).

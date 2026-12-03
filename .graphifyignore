@@ -1,0 +1,6 @@
+src/pcbsim/ui/vendor/
+examples/*/lib/
+*.step
+*.wrl
+*.wasm
+src/pcbsim/ui/orca/jquery-3.6.0.min.js

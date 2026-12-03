@@ -1,0 +1,178 @@
+"""Servidor interno da app: serve a interface, a geometria da placa e os eventos (SSE).
+
+Só escuta em 127.0.0.1. A janela da app (pywebview) liga-se aqui; não há browser.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from . import estaticos, modelos3d
+from .sim import Evento, Simulacao
+
+STATIC = {  # mais os de estaticos.COMUNS e os de ui/orca/
+    "/": "ui/app.html",
+    "/app.html": "ui/app.html",
+    "/app.js": "ui/app.js",
+    "/occt-worker.js": "ui/occt-worker.js",
+    "/vendor/three.module.min.js": "ui/vendor/three.module.min.js",
+    "/vendor/OrbitControls.js": "ui/vendor/OrbitControls.js",
+    "/vendor/VRMLLoader.js": "ui/vendor/VRMLLoader.js",
+    "/vendor/chevrotain.module.min.js": "ui/vendor/chevrotain.module.min.js",
+    "/vendor/occt-import-js.js": "ui/vendor/occt-import-js.js",
+    "/vendor/occt-import-js.wasm": "ui/vendor/occt-import-js.wasm",
+}
+
+
+def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -> ThreadingHTTPServer:
+    clients: list[queue.Queue] = []
+    lock = threading.Lock()
+
+    def broadcast(ev: Evento) -> None:
+        msg = json.dumps({"t": ev.t, "tipo": ev.tipo, "dados": ev.dados}, ensure_ascii=False)
+        with lock:
+            for q in clients:
+                q.put(msg)
+
+    sim.listeners.append(broadcast)
+    ficheiros = estaticos.tabela(STATIC)
+    placa_json = json.dumps(sim.placa or {}, ensure_ascii=False).encode()
+    modelos = list((sim.placa or {}).get("modelos3d", []))
+    projeto = Path((sim.placa or {}).get("fonte", ".")).resolve().parent
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # silencioso
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?", 1)[0]
+            if path in ficheiros:
+                rel = ficheiros[path]
+                corpo = estaticos.ler(rel)
+                if rel.endswith(".html"):
+                    corpo = estaticos.com_tema(corpo)
+                self._send(200, corpo, estaticos.tipo(rel))
+            elif path.startswith("/modelo/"):
+                # Só os modelos que a placa referencia (nunca um caminho qualquer).
+                try:
+                    ficheiro = modelos[int(path.rsplit("/", 1)[1])]
+                except (ValueError, IndexError):
+                    self._send(404, b"nao encontrado", "text/plain")
+                    return
+                got = modelos3d.obter(ficheiro, projeto)
+                if got is None:
+                    self._send(404, b"sem modelo", "text/plain")
+                else:
+                    data, fmt = got
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("X-Formato", fmt)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+            elif path == "/config":
+                if editor is None:
+                    self._send(404, b"sem editor", "text/plain")
+                else:
+                    self._json(200, editor.estado())
+            elif path == "/estado":
+                body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
+                self._send(200, body, "application/json; charset=utf-8")
+            elif path == "/placa":
+                self._send(200, placa_json, "application/json; charset=utf-8")
+            elif path == "/eventos":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                q: queue.Queue = queue.Queue()
+                with lock:
+                    clients.append(q)
+                try:
+                    while True:
+                        try:
+                            msg = q.get(timeout=15)
+                            self.wfile.write(f"data: {msg}\n\n".encode())
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    with lock:
+                        clients.remove(q)
+            else:
+                self._send(404, b"nao encontrado", "text/plain")
+
+        def _json(self, code: int, obj) -> None:
+            self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def do_POST(self):
+            path = self.path.split("?", 1)[0]
+            # Só pedidos JSON da própria janela (um site qualquer não consegue enviar
+            # application/json para aqui sem autorização CORS, que nunca damos).
+            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+                self._send(415, b"so JSON", "text/plain")
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(min(n, 2_000_000)) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"erro": "pedido inválido"})
+                return
+            if path == "/tema":
+                from . import espaco
+
+                try:
+                    esp = espaco.Espaco.carregar()
+                    esp.definir_tema(str(body.get("tema") or ""))
+                    esp.guardar()
+                except espaco.ErroEspaco as e:
+                    self._json(400, {"erro": str(e)})
+                    return
+                self._json(200, {"ok": True})
+            elif path == "/entrada":
+                v = body.get("valor")
+                if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
+                    v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade", "carga_pct", "acelerar") and isinstance(x, (int, float))}
+                elif isinstance(v, str) and len(v) <= 200:
+                    pass  # nó CAN ("100#01") e sistema de tração ("f2_aberto=1")
+                elif isinstance(v, list) and len(v) <= 16 and all(isinstance(x, str) and len(x) <= 40 for x in v):
+                    pass  # nó CAN: a lista das mensagens periódicas
+                elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
+                    v = bool(v)
+                ok = sim.entrada(str(body.get("ref", "")), v)
+                self._json(200 if ok else 404, {"ok": ok})
+            elif path == "/config" and editor is not None:
+                from .projeto_sim import ErroPcbSim
+
+                try:
+                    amb = editor.aplicar(body.get("externos") or [], body.get("caminho") or None, bool(body.get("guardar", True)))
+                except ErroPcbSim as e:
+                    self._json(400, {"erro": str(e)})
+                    return
+                except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
+                    self._json(500, {"erro": f"{type(e).__name__}: {e}"})
+                    return
+                sim.reconfigurar(amb)
+                self._json(200, {"ok": True, **editor.estado(), "avisos": [a.__dict__ for a in amb.avisos]})
+            else:
+                self._send(404, b"nao encontrado", "text/plain")
+
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd

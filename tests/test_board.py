@@ -1,0 +1,136 @@
+from pathlib import Path
+
+from pcbsim import board, kicad
+from pcbsim.netlist import Component, Netlist, Pin
+
+EXAMPLE = Path(__file__).parent.parent / "examples" / "blink" / "blink.kicad_sch"
+
+
+def test_gpio_por_nome():
+    assert board.esp32_gpio("IO2") == 2
+    assert board.esp32_gpio("GPIO13") == 13
+    assert board.esp32_gpio("TXD0/IO1") == 1
+    assert board.esp32_gpio("SENSOR_VP") == 36
+    assert board.esp32_gpio("EN") is None
+
+
+def test_exemplo_blink():
+    amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
+    assert amb.mcu.ref == "U1"
+    placa = [p for p in amb.perifericos if p.local == "placa"]
+    assert len(placa) == 1
+    led = placa[0]
+    assert (led.ref, led.gpio, led.ativo) == ("D1", 2, "alto")
+    assert led.detalhes["resistencia"] == {"ref": "R1", "valor": "330"}
+    assert led.detalhes["cor"] == "vermelho"
+    assert not [a for a in amb.avisos if a.gravidade == "erro"]
+
+
+def _nl(led_net_a, led_net_k, extra=()):
+    u = Component("U1", "ESP32-WROOM-32", "x:ESP32-WROOM-32")
+    u.pins["24"] = Pin("24", "IO2", "N1")
+    u.pins["10"] = Pin("10", "IO34", "N34")
+    d = Component("D1", "LED", "Device:LED")
+    d.pins["1"] = Pin("1", "K", led_net_k)
+    d.pins["2"] = Pin("2", "A", led_net_a)
+    nl = Netlist(components={"U1": u, "D1": d})
+    for c in extra:
+        nl.components[c.ref] = c
+    return nl
+
+
+def test_led_sem_resistencia_e_erro():
+    amb = board.analyse(_nl("N1", "GND"))
+    assert amb.perifericos[0].gpio == 2
+    assert any("sem resistência" in a.mensagem for a in amb.avisos)
+
+
+def test_led_ativo_baixo():
+    r = Component("R5", "1k", "Device:R", pins={"1": Pin("1", "", "+3V3"), "2": Pin("2", "", "NA")})
+    amb = board.analyse(_nl("NA", "N1", [r]))
+    p = amb.perifericos[0]
+    assert (p.gpio, p.ativo) == (2, "baixo")
+
+
+def test_gpio_so_entrada():
+    amb = board.analyse(_nl("N34", "GND"))
+    assert any("só funciona como entrada" in a.mensagem for a in amb.avisos)
+
+
+def test_periferico_externo_no_conector():
+    amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
+    ext = [p for p in amb.perifericos if p.local == "externo" and p.tipo == "led"]
+    assert len(ext) == 1
+    assert (ext[0].conector, ext[0].gpio, ext[0].tipo) == ("J1.1", 4, "led")
+
+
+def test_fonte_externa_no_conector():
+    amb = board.analyse(kicad.load(EXAMPLE, use_kicad_cli=False))
+    fontes = [p for p in amb.perifericos if p.tipo == "fonte"]
+    assert len(fontes) == 1
+    f = fontes[0]
+    assert (f.ref, f.conector, f.detalhes["tensao_v"]) == ("J2", "J2.1", 3.3)
+
+
+def test_tensao_pelo_nome():
+    assert board._supply_voltage("+3V3") == 3.3
+    assert board._supply_voltage("+5V") == 5.0
+    assert board._supply_voltage("12V") == 12.0
+    assert board._supply_voltage("VBAT") == 3.7
+    assert board._supply_voltage("/LED_EXT") is None
+
+
+def test_linhas_de_dados_usb_nao_sao_alimentacao():
+    assert board._supply_voltage("/USB_DP") is None
+    assert board._supply_voltage("/USB_DN") is None
+    assert board._supply_voltage("USB_D+") is None
+    assert board._supply_voltage("/VBUS") == 5.0
+
+
+def test_esp32_s3_e_reconhecido():
+    u = Component("U2", "ESP32-S3-WROOM-1-N8", "RF_Module:ESP32-S3-WROOM-1")
+    u.pins["37"] = Pin("37", "TXD0", "TX")
+    u.pins["31"] = Pin("31", "IO38", "LED")
+    mcu = board.find_mcu(Netlist(components={"U2": u}))
+    assert mcu.familia == "esp32s3" and mcu.gpio_por_pino == {"37": 43, "31": 38}
+
+
+def test_esp32_de_outra_familia_e_dito_pelo_nome():
+    u = Component("U2", "ESP32-C3-MINI-1", "RF_Module:ESP32-C3-MINI-1")
+    amb = board.analyse(Netlist(components={"U2": u}))
+    assert amb.mcu is None
+    assert any("U2 é um ESP32-C3" in a.mensagem for a in amb.avisos)
+
+
+def test_furo_de_fixacao_m3_nao_e_diodo():
+    from pcbsim import biblioteca
+
+    furo = Component("H1", "M3", "Mechanical:MountingHole", "MountingHole:MountingHole_3.2mm_M3")
+    diodo = Component("D1", "M7", "Device:D", "Diode_SMD:D_SMA")
+    bib = biblioteca.default()
+    assert bib.tipo(furo) == "mecanico"
+    assert bib.identificar(diodo).peca.id == "1N4007"
+
+
+def test_conector_usb_c_com_mpn_usb4105_nao_e_schottky():
+    from pcbsim import biblioteca
+
+    j = Component("J3", "USB-C", "Connector:USB_C_Receptacle_USB2.0_16P", fields={"MPN": "USB4105-GF-A"})
+    assert biblioteca.default().tipo(j) != "diodo"
+    d = Component("D2", "SB560", "Device:D_Schottky")
+    assert biblioteca.default().tipo(d) == "diodo"
+
+
+def test_divisor_ate_ao_gpio():
+    u = Component("U1", "ESP32-S3-WROOM-1", "RF_Module:ESP32-S3-WROOM-1")
+    u.pins["12"] = Pin("12", "IO8", "SENSE")
+    rt = Component("R18", "33k", "Device:R")
+    rt.pins.update({"1": Pin("1", "", "SDC"), "2": Pin("2", "", "SENSE")})
+    rb = Component("R19", "10k", "Device:R")
+    rb.pins.update({"1": Pin("1", "", "SENSE"), "2": Pin("2", "", "/GND")})
+    j = Component("J1", "Conn", "Connector:Conn_01x02")
+    j.pins["1"] = Pin("1", "", "SDC")
+    nl = Netlist(components={c.ref: c for c in (u, rt, rb, j)})
+    mcu = board.find_mcu(nl)
+    frac, texto = board.divisor(nl, mcu, "SDC", "J1")
+    assert abs(frac - 10 / 43) < 1e-9 and "R18" in texto and "R19" in texto

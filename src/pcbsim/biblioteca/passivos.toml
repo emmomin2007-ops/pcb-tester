@@ -1,0 +1,54 @@
+# Passivos genéricos. O valor vem do campo "Value" do esquemático.
+
+[[peca]]
+id = "resistencia"
+tipo = "resistencia"
+descricao = "Resistência"
+prioridade = 10
+reconhecer.ref = ["^R(?!L|Y|LY)\\d"]
+reconhecer.lib = ["(^|:)R(_|$)", "R_Small", "R_US", "Resistor"]
+reconhecer.footprint = ["^Resistor_"]
+reconhecer.valor = ["^\\d+(\\.\\d+)?\\s*[RKkMm]?\\d*\\s*(Ω|ohm)?(/|$)"]
+pinos = { a = ["1"], b = ["2"] }
+
+[[peca]]
+id = "rede-resistencias"
+tipo = "ci"
+descricao = "Rede de resistências (não simulada pino a pino)"
+prioridade = 20
+reconhecer.ref = ["^(RN|RA|RM)\\d"]
+reconhecer.lib = ["R_Pack", "RA\\d", "R_Network"]
+
+[[peca]]
+id = "condensador"
+tipo = "condensador"
+descricao = "Condensador (aberto em DC)"
+prioridade = 10
+reconhecer.ref = ["^C\\d"]
+reconhecer.lib = ["(^|:)C(_|$)", "C_Small", "CP", "C_Polarized", "Capacitor"]
+reconhecer.footprint = ["^Capacitor_"]
+reconhecer.valor = ["[pnuµ]F"]
+pinos = { a = ["1", "+"], b = ["2", "-"] }
+
+[[peca]]
+id = "bobine"
+tipo = "bobine"
+descricao = "Bobine ou ferrite (curto em DC)"
+prioridade = 10
+reconhecer.ref = ["^(L|FB)\\d"]
+reconhecer.lib = ["(^|:)L(_|$)", "L_Small", "Ferrite", "FerriteBead", "Inductor"]
+reconhecer.footprint = ["^Inductor_", "Ferrite"]
+reconhecer.valor = ["[nuµm]H", "\\d+R/\\d", "Ferrite"]
+pinos = { a = ["1"], b = ["2"] }
+eletrico = { r_ohm = 0.05 }
+
+[[peca]]
+id = "fusivel"
+tipo = "fusivel"
+descricao = "Fusível ou polyfuse"
+prioridade = 10
+reconhecer.ref = ["^F\\d"]
+reconhecer.lib = ["Fuse", "Polyfuse"]
+reconhecer.footprint = ["^Fuse"]
+pinos = { a = ["1"], b = ["2"] }
+eletrico = { r_ohm = 0.2 }

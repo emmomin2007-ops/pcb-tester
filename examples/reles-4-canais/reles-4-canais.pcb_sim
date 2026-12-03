@@ -1,0 +1,70 @@
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Pode ser escrito pela IA ou editado na janela do pcbsim; é texto TOML.
+
+formato = "pcb_sim"
+versao = 1
+nome = "reles-4-canais"
+
+[placa]
+esquematico = "reles-4-canais.kicad_sch"
+pcb = "reles-4-canais.kicad_pcb"
+ligacoes = "cobre"
+
+[firmware]
+pasta = "firmware"
+
+[[externo]]
+id = "J1"
+tipo = "carga"
+conector = "J1"
+nome = "Relay-1"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+rele = "K1"
+
+[[externo]]
+id = "J2"
+tipo = "carga"
+conector = "J2"
+nome = "Relay-2"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+rele = "K2"
+
+[[externo]]
+id = "J3"
+tipo = "carga"
+conector = "J3"
+nome = "Relay-3"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+rele = "K3"
+
+[[externo]]
+id = "J4"
+tipo = "carga"
+conector = "J4"
+nome = "Relay-4"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+rele = "K4"
+
+[[externo]]
+id = "USB1"
+tipo = "fonte"
+conector = "USB1.11"
+nome = "HRO-TYPE-C-31-M-12"
+ligado = true
+origem = "auto"
+
+[externo.parametros]
+tensao_v = 5.0
+corrente_max_a = 1.0

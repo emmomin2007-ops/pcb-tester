@@ -1,0 +1,93 @@
+"""Servidor MCP: o que a IA usa para ver a placa e escrever o .pcb_sim."""
+
+import io
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from pcbsim import servidor_mcp
+
+EX = Path(__file__).resolve().parent.parent / "examples"
+
+
+def _conversa(*pedidos):
+    entrada = io.StringIO("".join(json.dumps(p) + "\n" for p in pedidos))
+    saida = io.StringIO()
+    servidor_mcp.servir(entrada, saida)
+    return [json.loads(l) for l in saida.getvalue().splitlines()]
+
+
+def _chamar(nome, **args):
+    r = servidor_mcp.tratar({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": nome, "arguments": args}})
+    res = r["result"]
+    return res["isError"], res["content"][0]["text"]
+
+
+@pytest.fixture
+def pot(tmp_path) -> Path:
+    d = tmp_path / "pot"
+    shutil.copytree(EX / "potenciometro", d, ignore=shutil.ignore_patterns(".pcbsim", "*.pcb_sim"))
+    return d
+
+
+def test_protocolo():
+    r = _conversa(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "nao/existe"},
+    )
+    assert [x["id"] for x in r] == [1, 2, 3]  # a notificação não tem resposta
+    assert r[0]["result"]["protocolVersion"] == "2025-06-18" and r[0]["result"]["serverInfo"]["name"] == "pcbsim"
+    nomes = {t["name"] for t in r[1]["result"]["tools"]}
+    assert {"inspecionar_placa", "escrever_pcb_sim", "ler_pcb_sim", "formato"} <= nomes
+    assert r[2]["error"]["code"] == -32601
+
+
+def test_inspecionar_e_criar(pot):
+    erro, t = _chamar("inspecionar_placa", projeto=str(pot))
+    assert not erro and "GPIO34" in t and '"pcb_sim": null' in t
+    dados = json.loads(t.split("Dados (JSON):\n", 1)[1])
+    assert any(p["pino"] == "J3.1" and p["gpio"] == 34 for c in dados["conectores"] for p in c["pinos"])
+    erro, t = _chamar("criar_pcb_sim", projeto=str(pot))
+    assert not erro and (pot / "pot.pcb_sim").exists()
+    assert _chamar("criar_pcb_sim", projeto=str(pot))[0]  # já existe
+
+
+def test_escrever_valida_e_le(pot):
+    toml = (EX / "potenciometro" / "potenciometro.pcb_sim").read_text(encoding="utf-8")
+    destino = pot / "meu.pcb_sim"
+    erro, t = _chamar("escrever_pcb_sim", caminho=str(destino), conteudo=toml, apenas_validar=True)
+    assert not erro and not destino.exists() and "sem erros" in t
+    erro, t = _chamar("escrever_pcb_sim", caminho=str(destino), conteudo=toml)
+    assert not erro and destino.read_text(encoding="utf-8") == toml and "sinal analógico no GPIO34" in t
+    erro, t = _chamar("ler_pcb_sim", caminho=str(destino))
+    assert not erro and "tensao_max_v = 3.3" in t
+    # Um analógico num pino sem ADC fica escrito, mas com o erro à vista.
+    mau = toml.replace('conector = "J3.1"', 'conector = "J3.1"\ngpio = 5', 1)
+    erro, t = _chamar("escrever_pcb_sim", caminho=str(destino), conteudo=mau)
+    assert not erro and "não tem ADC" in t and "erro(s)" in t
+
+
+def test_escrever_recusa(pot):
+    assert "TOML inválido" in _chamar("escrever_pcb_sim", caminho=str(pot / "x.pcb_sim"), conteudo="isto = = não")[1]
+    assert "acabar em .pcb_sim" in _chamar("escrever_pcb_sim", caminho=str(pot / "x.txt"), conteudo="")[1]
+    erro, t = _chamar("escrever_pcb_sim", caminho=str(pot / "x.pcb_sim"), conteudo='formato = "pcb_sim"\nversao = 1\n[placa]\nesquematico = "nao.kicad_sch"\n')
+    assert erro and "não existe" in t and not (pot / "x.pcb_sim").exists()
+
+
+def test_formato():
+    erro, t = _chamar("formato")
+    assert not erro and "[[externo]]" in t and "[[peca]]" in t
+
+
+def test_instalar_no_claude_desktop(tmp_path):
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text(json.dumps({"mcpServers": {"outro": {"command": "x"}}, "tema": "escuro"}))
+    servidor_mcp.instalar(cfg)
+    doc = json.loads(cfg.read_text())
+    assert doc["tema"] == "escuro" and "outro" in doc["mcpServers"]
+    assert doc["mcpServers"]["pcbsim"]["args"] == ["-m", "pcbsim", "mcp"]
+    assert (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").exists()

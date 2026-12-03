@@ -1,0 +1,141 @@
+<!doctype html>
+<!-- Página Início do pcbsim. A estrutura (LeftBoard, MenuArea, RecentFileArea, FileList) é a de
+     resources/web/homepage/index.html do OrcaSlicer (AGPL-3.0, ver orca/ORIGEM.md), sem as contas,
+     a nuvem e os modelos em destaque; a barra de cima e os diálogos são do pcbsim. -->
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>pcbsim</title>
+<link rel="stylesheet" type="text/css" href="orca/global.css" />
+<link rel="stylesheet" type="text/css" href="orca/home.css" />
+<link rel="stylesheet" type="text/css" href="barra.css" />
+<link rel="stylesheet" type="text/css" href="inicio.css" />
+<script type="text/javascript" src="ponte.js"></script>
+<script type="text/javascript" src="orca/jquery-3.6.0.min.js"></script>
+<script type="text/javascript" src="orca/i18n.js"></script>
+<script type="text/javascript" src="orca/home.js"></script>
+</head>
+<body class="thin-scroll" onLoad="OnInit()">
+
+<div id="Barra">
+	<button class="Separador SoIcone Sel" title="Início" data-i18n-title="home"><img src="orca/icones/tab_home_active.svg" alt=""></button>
+	<button class="Separador" disabled title="Abre um projeto para simular" data-i18n-title="open_to_simulate"><img src="orca/icones/tab_preview_active.svg" alt=""><span data-i18n="simulate">Simulate</span></button>
+	<div class="Espaco"></div>
+	<div class="Lado">
+		<button class="BotaoBarra" id="BotaoTema" onclick="PcbsimMudarTema()"></button>
+	</div>
+</div>
+
+<div id="Corpo">
+<div id="LeftBoard">
+	<div id="BtnArea">
+		<div menu="recent" class="BtnItem BtnItemSelected" onClick="GotoMenu('recent')">
+			<div data-i18n="recent">Recent</div>
+			<div class="NavArrow icon16"></div>
+		</div>
+	</div>
+	<div id="EspacoTrabalho">
+		<div class="TituloLado" data-i18n="workspace">Workspace</div>
+		<div class="Caminho" id="Raiz"></div>
+		<div class="Nota" data-i18n="workspace_note">Projects imported from KiCad live here. The KiCad and firmware folders are only read, never changed.</div>
+		<div class="Versao" id="Versao"></div>
+	</div>
+</div>
+
+<div id="RightBoard">
+<div id="ContentBoard" class="thin-scroll" board="recent">
+    <div style="height: 14px;"></div>
+	<div id="MenuArea">
+		<div class="MenuItem" onClick="OnClickNewProject()">
+			<div class="MenuIcon"><img src="orca/img/i4.png"></div>
+			<div>
+				<div class="TextS1" data-i18n="new_project">New Project</div>
+				<div class="MenuDesc" data-i18n="create_new_project">Create new project</div>
+			</div>
+		</div>
+		<div class="MenuItem" onClick="OnClickOpenProject()">
+			<div class="MenuIcon"><img src="orca/img/i5.png"></div>
+			<div>
+				<div class="TextS1" data-i18n="open_project">Open Project</div>
+				<div class="MenuDesc">.pcb_sim</div>
+			</div>
+		</div>
+	</div>
+
+	<div id="RecentFileArea">
+		<div id="RecentTitleBlock">
+		    <div id="RecentTitle" class="Content-Title TextS1" data-i18n="recently_opened">Recently opened</div>
+			<div id="RecentClearAllBtn" class="ButtonStyleRegular ButtonTypeWindow" onClick="OnDeleteAllRecentFiles()" data-i18n="clear_all">Clear all</div>
+			<div class="EspacoTitulo"></div>
+			<input type="search" id="Procurar" placeholder="Search" data-i18n-placeholder="search" oninput="PcbsimFiltrar()">
+		</div>
+		<div id="SemProjetos" hidden>
+			<div class="TextS1" data-i18n="no_projects">No projects yet</div>
+			<div class="MenuDesc" data-i18n="no_projects_hint">Import a KiCad project folder, or open a .pcb_sim you already have.</div>
+		</div>
+		<div id="FileList" class="thin-scroll"></div>
+	</div>
+    <div style="height: 14px;"></div>
+</div>
+</div>
+</div>
+
+<div id="recnet_context_menu">
+	<div class="CT_Item" onClick="OnOpenRecentFile(encodeURI(RightBtnFilePath))"><div class="CT_Text" data-i18n="open">Open</div></div>
+	<div class="CT_Item" onClick="OnRenameRecentFile()"><div class="CT_Text" data-i18n="rename">Rename…</div></div>
+	<div id="CT_Folder_Bar" class="CT_Item" onClick="OnExploreRecentFile()"><div class="CT_Text" data-i18n="open_containing_folder">Show in Finder</div></div>
+	<div class="CT_Seperate"></div>
+	<div id="CT_Delete_Bar" class="CT_Item Perigo" onClick="OnDeleteRecentFile()"><div class="CT_Text" data-i18n="remove">Remove from list</div></div>
+</div>
+
+<div class="Fundo" id="DlgKicad" hidden>
+	<div class="Dialogo">
+		<div class="Titulo" data-i18n="import_kicad">Import KiCad project</div>
+		<div class="Texto" data-i18n="import_kicad_desc">pcbsim reads the schematic and the PCB copper and creates the simulation project (.pcb_sim) in the workspace.</div>
+		<div class="Campos">
+			<label><span data-i18n="kicad_folder">KiCad project folder (or the .kicad_pro)</span>
+				<span class="Linha"><input type="text" id="KPasta" placeholder="~/…/ELP_Precharge"><span class="ButtonStyleRegular ButtonTypeWindow" onclick="PcbsimEscolher('escolher_kicad', 'KPasta')" data-i18n="choose">Choose…</span></span></label>
+			<label><span data-i18n="firmware_folder">Firmware folder (optional, when it is not inside the KiCad folder)</span>
+				<span class="Linha"><input type="text" id="KFirmware" placeholder="platformio.ini / sketch .ino"><span class="ButtonStyleRegular ButtonTypeWindow" onclick="PcbsimEscolher('escolher_pasta', 'KFirmware')" data-i18n="choose">Choose…</span></span></label>
+			<label><span data-i18n="project_name">Project name (optional)</span>
+				<span class="Linha"><input type="text" id="KNome" placeholder="" data-i18n-placeholder="project_name_hint"></span></label>
+		</div>
+		<div class="Botoes"><span class="Erro" id="KErro"></span><span class="Ocupado" id="KOcupado" hidden data-i18n="reading_board">Reading the board…</span>
+			<span class="ButtonStyleRegular ButtonTypeChoice" onclick="PcbsimFechar('DlgKicad')" data-i18n="cancel">Cancel</span>
+			<span class="ButtonStyleConfirm ButtonTypeChoice" id="KOk" onclick="PcbsimImportarKicad()" data-i18n="import">Import</span></div>
+	</div>
+</div>
+
+<div class="Fundo" id="DlgPcbsim" hidden>
+	<div class="Dialogo">
+		<div class="Titulo" data-i18n="open_pcb_sim">Open .pcb_sim file</div>
+		<div class="Texto" data-i18n="open_pcb_sim_desc">The file stays where it is and is added to the project list.</div>
+		<div class="Campos"><label><span>.pcb_sim</span><span class="Linha"><input type="text" id="PFicheiro"></span></label></div>
+		<div class="Botoes"><span class="Erro" id="PErro"></span>
+			<span class="ButtonStyleRegular ButtonTypeChoice" onclick="PcbsimFechar('DlgPcbsim')" data-i18n="cancel">Cancel</span>
+			<span class="ButtonStyleConfirm ButtonTypeChoice" onclick="PcbsimAcrescentar()" data-i18n="add">Add</span></div>
+	</div>
+</div>
+
+<div class="Fundo" id="DlgNome" hidden>
+	<div class="Dialogo">
+		<div class="Titulo" data-i18n="rename_title">Rename project</div>
+		<div class="Campos"><label><span data-i18n="name">Name</span><span class="Linha"><input type="text" id="NNome"></span></label></div>
+		<div class="Botoes"><span class="Erro" id="NErro"></span>
+			<span class="ButtonStyleRegular ButtonTypeChoice" onclick="PcbsimFechar('DlgNome')" data-i18n="cancel">Cancel</span>
+			<span class="ButtonStyleConfirm ButtonTypeChoice" onclick="PcbsimRenomear()" data-i18n="save">Save</span></div>
+	</div>
+</div>
+
+<div class="Fundo" id="DlgAviso" hidden>
+	<div class="Dialogo">
+		<div class="Titulo" id="AvisoTitulo"></div>
+		<div class="Texto" id="AvisoTexto" style="padding-bottom: 14px"></div>
+		<div class="Botoes"><span class="Erro"></span>
+			<span class="ButtonStyleRegular ButtonTypeChoice" id="AvisoCancelar" onclick="PcbsimFechar('DlgAviso')" data-i18n="cancel">Cancel</span>
+			<span class="ButtonStyleConfirm ButtonTypeChoice" id="AvisoOk">OK</span></div>
+	</div>
+</div>
+</body>
+</html>

@@ -1,0 +1,46 @@
+/* Página Início do pcbsim: ajustes ao home.css do OrcaSlicer (que fica como está). */
+
+body { flex-direction: column; }
+#Corpo { flex: 1; display: flex; min-height: 0; }
+
+/* No OrcaSlicer o painel da esquerda só aparece com contas na nuvem; aqui está sempre. */
+#LeftBoard { display: flex; flex-direction: column; }
+#BtnArea { margin-top: 14px; }
+#EspacoTrabalho { margin-top: auto; padding: 16px 18px; border-top: 1px solid var(--border-color); font-size: 12px; line-height: 17px; }
+#EspacoTrabalho .TituloLado { font-weight: 700; color: var(--fg-color-text); margin-bottom: 4px; }
+#EspacoTrabalho .Caminho { font: 11px/15px ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg-color-label); word-break: break-all; user-select: text; -webkit-user-select: text; }
+#EspacoTrabalho .Nota { color: var(--fg-color-disabled); margin-top: 8px; }
+#EspacoTrabalho .Versao { color: var(--fg-color-disabled); margin-top: 10px; }
+
+#RightBoard { min-width: 0; }
+.MenuItem { cursor: pointer; }
+.MenuItem .TextS1 { font-weight: 600; }
+
+#RecentTitleBlock .EspacoTitulo { flex: 1; }
+#Procurar { width: 220px; height: 26px; padding: 0 10px; border: 1px solid var(--border-color); border-radius: 13px; font-size: 13px;
+  background: var(--bg-color); color: var(--fg-color-text); user-select: text; -webkit-user-select: text; }
+#Procurar:hover, #Procurar:focus { outline: none; border-color: var(--main-color); }
+
+#SemProjetos { margin: 18px 0; padding: 40px 20px; text-align: center; border: 1px dashed var(--border-color); border-radius: 13px; }
+#SemProjetos .TextS1 { font-weight: 700; margin-bottom: 6px; }
+
+/* Cartões: a miniatura do pcbsim é um desenho da placa (contain, não cover) */
+.FileItem { cursor: pointer; }
+.FileImg { position: relative; }
+.FileItem img { object-fit: contain; padding: 14px; box-sizing: border-box; }
+.FileItem.FileMissing .FileImg img { opacity: .35; }
+.FileItem.FileMissing .FileName { color: var(--fg-color-disabled); }
+.FileTags { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-start; pointer-events: none; }
+.FileTag { font: 600 10px/16px ui-monospace, "SF Mono", Menlo, monospace; padding: 0 6px; border-radius: 8px; color: var(--fg-color-text);
+  background: color-mix(in srgb, var(--bg-color) 85%, transparent); box-shadow: inset 0 0 0 1px var(--border-color); }
+.FileTag.err { color: #FEFEFE; background: var(--alert-color); box-shadow: none; }
+.FileTag.ok { color: #FEFEFE; background: var(--main-color-fixed); box-shadow: none; }
+.FileTag.aviso { color: #FEFEFE; background: var(--warn-color); box-shadow: none; }
+
+/* Menu de contexto: o #recnet_context_menu que o OrcaSlicer tem comentado, com as cores do global.css */
+#recnet_context_menu { position: fixed; display: none; z-index: 40; min-width: 190px; padding: 6px; border-radius: 6px;
+  background: var(--bg-color); color: var(--fg-color-text); box-shadow: var(--menu-shadow); border: 1px solid var(--border-color); font-size: 13px; }
+#recnet_context_menu .CT_Item { padding: 4px 12px; border-radius: 4px; cursor: pointer; line-height: 20px; }
+#recnet_context_menu .CT_Item:hover { background: var(--main-color-fixed); color: #FEFEFE; }
+#recnet_context_menu .CT_Item.Perigo:hover { background: var(--alert-color); }
+#recnet_context_menu .CT_Seperate { border-bottom: 1px solid var(--border-color); margin: 4px 0; }

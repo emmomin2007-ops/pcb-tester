@@ -1,0 +1,22 @@
+[[peca]]
+id = "ESP32-WROOM-32"
+tipo = "mcu"
+descricao = "Módulo ESP32 (ESP32-WROOM-32/32D/32E/32U, WROVER)"
+prioridade = 100
+reconhecer.valor = ["ESP32-WROOM", "ESP32-WROVER", "ESP-WROOM-32", "ESP32-DEVKIT"]
+reconhecer.lib = ["ESP32-WROOM", "ESP32-WROVER", "ESP-WROOM"]
+pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
+# Saídas: 3,3 V com resistência de saída equivalente ~ 25 Ω (força 2, por omissão).
+# Corrente por pino: 20 mA recomendada, 40 mA máxima (datasheet ESP32, 5.3).
+eletrico = { v_io_v = 3.3, r_saida_ohm = 25, i_rec_a = 0.02, i_max_a = 0.04, v_max_pino_v = 3.6, v_min_alim_v = 3.0, i_pico_a = 0.5, i_ativo_a = 0.05 }
+
+[[peca]]
+id = "ESP32-S3-WROOM-1"
+tipo = "mcu"
+descricao = "Módulo ESP32-S3 (ESP32-S3-WROOM-1/1U, WROOM-2, DevKitC)"
+prioridade = 100
+reconhecer.valor = ["ESP32-S3-WROOM", "ESP32-S3-DEVKIT", "ESP32-S3-MINI"]
+reconhecer.lib = ["ESP32-S3"]
+pinos = { alimentacao = ["3V3", "VDD", "VCC", "3.3V"], massa = ["GND"] }
+# Saídas com a força 2 por omissão (~20 mA); 40 mA no máximo por pino (datasheet ESP32-S3, 5.3).
+eletrico = { v_io_v = 3.3, r_saida_ohm = 25, i_rec_a = 0.02, i_max_a = 0.04, v_max_pino_v = 3.6, v_min_alim_v = 3.0, i_pico_a = 0.5, i_ativo_a = 0.1 }

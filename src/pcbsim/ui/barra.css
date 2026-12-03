@@ -1,0 +1,79 @@
+/* Barra de separadores e cores das janelas do pcbsim, no estilo do OrcaSlicer.
+   Os valores vêm do código C++ do OrcaSlicer (AGPL-3.0, ver orca/ORIGEM.md):
+   barra e separadores de src/slic3r/GUI/Notebook.cpp (fundo #3B4446 no macOS, botões de
+   132×36 px ou 40×36 px só com ícone, separador escolhido #009688, cinzento ao passar);
+   versões escuras de Widgets/StateColor.cpp; fundo da vista 3D de GLCanvas3D.cpp
+   (#E7E7E7 / #54545A); barra de ferramentas de ImGuiWrapper.cpp (#FAFAFA / #393C42).
+   --ok-color e --info-color são do pcbsim (estados dos periféricos).
+   Usa-se com orca/global.css, que tem as variáveis base (--main-color, --bg-color, ...). */
+
+:root {
+  --barra-bg: #3B4446; --barra-sel: #009688; --barra-hover: #6B6B6B; --barra-fg: #FEFEFE;
+  --vista-bg: #E7E7E7; --ferramentas-bg: #FAFAFA;
+  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #EEEEEE;
+  --ok-color: #00AE42; --info-color: #1F8EEA;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --barra-bg: #2D2D30; --barra-sel: #00675B; --barra-hover: #4D4D54;
+    --vista-bg: #54545A; --ferramentas-bg: #393C42;
+    --titulo-bg: linear-gradient(#36363C, #36363B); --separador: #4C4C55;
+    --ok-color: #4CC774; --info-color: #2778D2;
+  }
+}
+:root[data-tema="claro"] {
+  --barra-bg: #3B4446; --barra-sel: #009688; --barra-hover: #6B6B6B;
+  --vista-bg: #E7E7E7; --ferramentas-bg: #FAFAFA;
+  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #EEEEEE;
+  --ok-color: #00AE42; --info-color: #1F8EEA;
+}
+:root[data-tema="escuro"] {
+  --barra-bg: #2D2D30; --barra-sel: #00675B; --barra-hover: #4D4D54;
+  --vista-bg: #54545A; --ferramentas-bg: #393C42;
+  --titulo-bg: linear-gradient(#36363C, #36363B); --separador: #4C4C55;
+  --ok-color: #4CC774; --info-color: #2778D2;
+}
+
+#Barra {
+  flex: 0 0 36px; height: 36px; display: flex; align-items: stretch; background: var(--barra-bg); color: var(--barra-fg);
+  font: 14px/36px system-ui, -apple-system, "Helvetica Neue", sans-serif; user-select: none; -webkit-user-select: none;
+}
+#Barra .Separador {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 132px; height: 36px; padding: 0 14px;
+  background: transparent; color: var(--barra-fg); border: 0; border-radius: 0; font: inherit; cursor: pointer;
+}
+#Barra .Separador.SoIcone { min-width: 40px; padding: 0; }
+#Barra .Separador:hover:not(.Sel):not(:disabled) { background: var(--barra-hover); }
+#Barra .Separador.Sel { background: var(--barra-sel); }
+#Barra .Separador:disabled { opacity: .45; cursor: default; }
+#Barra .Separador img { width: 20px; height: 20px; display: block; }
+#Barra .Espaco { flex: 1; }
+#Barra .Lado { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 12px; color: #C9CBCC; min-width: 0; }
+#Barra .Lado .Projeto { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; color: var(--barra-fg); }
+#Barra .BotaoBarra {
+  height: 24px; line-height: 22px; padding: 0 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.25);
+  background: transparent; color: var(--barra-fg); font: 12px system-ui, -apple-system, sans-serif; cursor: pointer; white-space: nowrap;
+}
+#Barra .BotaoBarra:hover { background: var(--barra-hover); }
+
+/* Diálogos no estilo dos do OrcaSlicer (botões ButtonTypeChoice do global.css) */
+.Fundo { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 50; }
+.Fundo[hidden] { display: none; }
+.Dialogo { width: min(560px, 92vw); background: var(--bg-color); color: var(--fg-color-text); border-radius: 6px; box-shadow: var(--menu-shadow);
+  font: 14px/1.4 system-ui, -apple-system, "Helvetica Neue", sans-serif; overflow: hidden; }
+.Dialogo .Titulo { padding: 12px 20px; background: var(--titulo-bg); border-bottom: 1px solid var(--separador); font-weight: 700; }
+.Dialogo .Texto { padding: 14px 20px 0; color: var(--fg-color-label); font-size: 13px; }
+.Dialogo .Campos { padding: 14px 20px; display: flex; flex-direction: column; gap: 12px; }
+.Dialogo label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--fg-color-label); }
+.Dialogo .Linha { display: flex; gap: 8px; align-items: center; }
+.Dialogo input[type=text] { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--border-color); border-radius: 4px;
+  background: var(--bg-color); color: var(--fg-color-text); font: 13px ui-monospace, "SF Mono", Menlo, monospace; user-select: text; -webkit-user-select: text; }
+.Dialogo input[type=text]:hover, .Dialogo input[type=text]:focus { outline: none; border-color: var(--main-color); }
+.Dialogo input[type=text]:focus { background: var(--focus-bg-box); }
+.Dialogo .Botoes { height: var(--dialog-button-sizer-height); padding: 0 20px 0 0; display: flex; align-items: center; justify-content: flex-end;
+  border-top: 1px solid var(--separador); }
+.Dialogo .Botoes .Erro { flex: 1; padding-left: 20px; color: var(--alert-color); font-size: 13px; }
+.Dialogo .Botoes .Ocupado { flex: 1; padding-left: 20px; color: var(--fg-color-label); font-size: 13px; }
+.Dialogo .ButtonTypeChoice, .Dialogo .ButtonTypeWindow { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.Dialogo .ButtonStyleDisabled { pointer-events: none; }
+#Barra [hidden] { display: none !important; }
