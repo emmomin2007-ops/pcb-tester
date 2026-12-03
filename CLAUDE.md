@@ -15,6 +15,7 @@ Simulador de PCBs (uso interno, macOS primeiro). Plano: https://claude.ai/artifa
 - Energia: `src/pcbsim/energia.py` (consumo por rail a partir de `eletrico.Resultado.consumo`, reguladores com queda pela corrente, baterias com curva de lítio, brownout = `hold_reset`). Corre numa thread da `Simulacao` a cada 0,25 s.
 - Servidor MCP: `pcbsim mcp` (`src/pcbsim/servidor_mcp.py`, stdio sem dependências; `--instalar` para o Claude Desktop). É a única via da IA: inspecionar a placa, ler/validar/escrever o `.pcb_sim`.
 - App do macOS: `empacotar/mac/construir.sh` gera o PCBSim.app e o .dmg (Python, QEMU com o patch e arduino-cli lá dentro; toolchains fora); arranque em `src/pcbsim/app_mac.py`, ver `docs/app-mac.md`.
+- Projetos: janela Início (`pcbsim inicio`, `src/pcbsim/inicio.py` + `ui/inicio.*`, tema em `ui/tema.css`) e espaço de trabalho em `src/pcbsim/espaco.py` (índice `~/.pcbsim/espaco.json`; projetos importados do KiCad em `~/Documents/pcbsim-placas/<id>/`, nunca escreve na pasta do KiCad nem do firmware; `placas` em lista para o multi-placa). Ver `docs/app-projetos.md`.
 - Projeto de simulação: ficheiro `.pcb_sim` (TOML, `src/pcbsim/projeto_sim.py`, formato em `docs/formato-pcb_sim.md`). A IA escreve-o; o utilizador edita as entradas/saídas na janela e guarda no mesmo ficheiro. Os `[[externo]]` nunca mudam as pistas: GPIO/nível só ficam no ficheiro quando mudados à mão.
 
 ## graphify

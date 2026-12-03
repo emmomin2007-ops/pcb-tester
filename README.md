@@ -98,6 +98,7 @@ ficha, uma vez, e fica guardada.
 
 ```sh
 pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch# ver o que foi reconhecido
+pcbsim inicio                                     # janela Início: projetos, importar do KiCad (docs/app-projetos.md)
 pcbsim simular examples/reles-4-canais             # compila, corre e abre a janela 3D
 pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
 ```
