@@ -6,18 +6,15 @@ Só escuta em 127.0.0.1. A janela da app (pywebview) liga-se aqui; não há brow
 from __future__ import annotations
 
 import json
-import mimetypes
 import queue
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
-
 from pathlib import Path
 
-from . import modelos3d
+from . import estaticos, modelos3d
 from .sim import Evento, Simulacao
 
-STATIC = {
+STATIC = {  # mais os de estaticos.COMUNS e os de ui/orca/
     "/": "ui/app.html",
     "/app.html": "ui/app.html",
     "/app.js": "ui/app.js",
@@ -42,7 +39,7 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 q.put(msg)
 
     sim.listeners.append(broadcast)
-    pkg = resources.files("pcbsim")
+    ficheiros = estaticos.tabela(STATIC)
     placa_json = json.dumps(sim.placa or {}, ensure_ascii=False).encode()
     modelos = list((sim.placa or {}).get("modelos3d", []))
     projeto = Path((sim.placa or {}).get("fonte", ".")).resolve().parent
@@ -61,15 +58,12 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
-            if path in STATIC:
-                rel = STATIC[path]
-                ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
-                if ctype in ("text/javascript", "application/javascript"):
-                    ctype = "text/javascript"
-                if rel.endswith(".wasm"):
-                    self._send(200, pkg.joinpath(rel).read_bytes(), "application/wasm")
-                else:
-                    self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
+            if path in ficheiros:
+                rel = ficheiros[path]
+                corpo = estaticos.ler(rel)
+                if rel.endswith(".html"):
+                    corpo = estaticos.com_tema(corpo)
+                self._send(200, corpo, estaticos.tipo(rel))
             elif path.startswith("/modelo/"):
                 # Só os modelos que a placa referencia (nunca um caminho qualquer).
                 try:
@@ -139,7 +133,18 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
             except (ValueError, json.JSONDecodeError):
                 self._json(400, {"erro": "pedido inválido"})
                 return
-            if path == "/entrada":
+            if path == "/tema":
+                from . import espaco
+
+                try:
+                    esp = espaco.Espaco.carregar()
+                    esp.definir_tema(str(body.get("tema") or ""))
+                    esp.guardar()
+                except espaco.ErroEspaco as e:
+                    self._json(400, {"erro": str(e)})
+                    return
+                self._json(200, {"ok": True})
+            elif path == "/entrada":
                 v = body.get("valor")
                 if isinstance(v, dict):  # sensor: {"temperatura_c": .., "humidade": ..}
                     v = {k: float(x) for k, x in v.items() if k in ("temperatura_c", "humidade", "carga_pct", "acelerar") and isinstance(x, (int, float))}

@@ -330,6 +330,8 @@ def miniatura(ficheiro_pcb_sim: str | Path) -> str | None:
 
 
 def svg_placa(placa: dict) -> str:
+    """Placa vista de cima, com cores fixas (a miniatura vai num <img>, sem o CSS da página):
+    máscara, cobre e pistas, pads, corpos dos componentes de cima, furos recortados."""
     x0, y0, x1, y1 = placa.get("limites") or (0, 0, 100, 100)
     m = max(x1 - x0, y1 - y0) * 0.04
     vb = f"{x0 - m:.2f} {y0 - m:.2f} {x1 - x0 + 2 * m:.2f} {y1 - y0 + 2 * m:.2f}"
@@ -337,27 +339,44 @@ def svg_placa(placa: dict) -> str:
     def caminho(pts) -> str:
         return "M" + " L".join(f"{x:.2f},{y:.2f}" for x, y in pts) + " Z" if pts else ""
 
+    def rect(x, y, w, h, rot, extra) -> str:
+        return (
+            f'<rect x="{-w / 2:.2f}" y="{-h / 2:.2f}" width="{w:.2f}" height="{h:.2f}" '
+            f'transform="translate({x:.2f},{y:.2f}) rotate({-float(rot or 0):.1f})" {extra}/>'
+        )
+
     d = caminho(placa.get("contorno") or [])
     d += "".join(" " + caminho(r) for r in placa.get("recortes") or [])
+    furos = [(h["x"], h["y"], min(h["w"], h["h"]) / 2) for h in placa.get("furos") or [] if min(h["w"], h["h"]) / 2 >= 0.15]
+    furos += [(v["x"], v["y"], v["furo"] / 2) for v in placa.get("vias") or [] if v.get("furo")]
     partes = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" preserveAspectRatio="xMidYMid meet">']
-    partes.append(f'<path class="placa" d="{d}" fill-rule="evenodd"/>')
-    cobre = [z for z in placa.get("zonas") or [] if z.get("camada") == "F.Cu"]
-    for z in cobre:
-        partes.append(f'<path class="cobre" d="{caminho(z["pontos"])}"/>')
-    if placa.get("pistas"):
-        segs = "".join(f'M{t["x1"]:.2f},{t["y1"]:.2f} L{t["x2"]:.2f},{t["y2"]:.2f} ' for t in placa["pistas"] if t.get("camada") == "F.Cu")
-        if segs:
-            partes.append(f'<path class="pista" d="{segs}" stroke-width="0.4" fill="none" stroke-linecap="round"/>')
+    partes.append(f'<mask id="furos" maskUnits="userSpaceOnUse" x="{x0 - m:.2f}" y="{y0 - m:.2f}" width="{x1 - x0 + 2 * m:.2f}" height="{y1 - y0 + 2 * m:.2f}">')
+    partes.append(f'<rect x="{x0 - m:.2f}" y="{y0 - m:.2f}" width="{x1 - x0 + 2 * m:.2f}" height="{y1 - y0 + 2 * m:.2f}" fill="#fff"/>')
+    partes += [f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{r:.2f}" fill="#000"/>' for x, y, r in furos]
+    partes.append('</mask><g mask="url(#furos)">')
+    partes.append(f'<path d="{d}" fill="#1d5e36" fill-rule="evenodd"/>')
+    for z in placa.get("zonas") or []:
+        if z.get("camada") == "F.Cu":
+            partes.append(f'<path d="{caminho(z["pontos"])}" fill="#2a7a45"/>')
+    segs = "".join(f'M{t["x1"]:.2f},{t["y1"]:.2f} L{t["x2"]:.2f},{t["y2"]:.2f} ' for t in placa.get("pistas") or [] if t.get("camada") == "F.Cu")
+    if segs:
+        partes.append(f'<path d="{segs}" stroke="#2f8a4f" stroke-width="0.4" fill="none" stroke-linecap="round"/>')
     for c in placa.get("componentes") or []:
+        for p in c.get("pads") or []:
+            if not any(l in ("F.Cu", "*.Cu") for l in p.get("camadas") or []):
+                continue
+            if p.get("forma") == "circle":
+                partes.append(f'<circle cx="{p["x"]:.2f}" cy="{p["y"]:.2f}" r="{p["w"] / 2:.2f}" fill="#d8b25a"/>')
+            else:
+                partes.append(rect(p["x"], p["y"], p["w"], p["h"], p.get("rot"), 'fill="#d8b25a"'))
+    for c in placa.get("componentes") or []:
+        if c.get("lado", "F") != "F":
+            continue
         a, b, c2, d2 = c.get("caixa") or (-1, -1, 1, 1)
-        classe = "comp" if c.get("lado", "F") == "F" else "comp baixo"
         partes.append(
-            f'<rect class="{classe}" x="{a:.2f}" y="{b:.2f}" width="{c2 - a:.2f}" height="{d2 - b:.2f}" '
-            f'transform="translate({c["x"]:.2f},{c["y"]:.2f}) rotate({-float(c.get("rot") or 0):.1f})"/>'
+            f'<rect x="{a:.2f}" y="{b:.2f}" width="{c2 - a:.2f}" height="{d2 - b:.2f}" rx="0.3" '
+            f'transform="translate({c["x"]:.2f},{c["y"]:.2f}) rotate({-float(c.get("rot") or 0):.1f})" '
+            'fill="#e8e8e4" fill-opacity="0.55" stroke="#f4f4f0" stroke-opacity="0.8" stroke-width="0.15"/>'
         )
-    for h in placa.get("furos") or []:
-        r = min(h["w"], h["h"]) / 2
-        if r >= 0.15:
-            partes.append(f'<circle class="furo" cx="{h["x"]:.2f}" cy="{h["y"]:.2f}" r="{r:.2f}"/>')
-    partes.append("</svg>")
+    partes.append("</g></svg>")
     return "".join(partes)
