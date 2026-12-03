@@ -1,0 +1,97 @@
+# App: projetos e janela Início
+
+A app deixa de abrir só um ficheiro de cada vez: tem uma janela **Início** com a
+lista dos projetos, importa projetos do KiCad e ficheiros `.pcb_sim`, e passa daí à
+simulação de sempre. Continua a ser uma janela nativa (pywebview), nunca o browser.
+
+```sh
+pcbsim inicio                                   # janela Início
+pcbsim projetos                                 # lista no terminal
+pcbsim projetos --importar-kicad PASTA [--firmware PASTA_FW] [--nome NOME]
+pcbsim projetos --importar FICHEIRO.pcb_sim
+pcbsim projetos --remover ID                    # só tira da lista
+```
+
+O PCBSim.app aberto sem ficheiro mostra o Início (antes perguntava qual abrir).
+Uma pasta do KiCad arrastada para o ícone é importada para o espaço de trabalho
+antes de compilar. Na janela da simulação, **‹ Início** volta à lista.
+
+## Onde ficam as coisas
+
+| O quê | Onde |
+|---|---|
+| Índice dos projetos e preferências (tema) | `~/.pcbsim/espaco.json` |
+| Miniaturas das placas (cache) | `~/.pcbsim/miniaturas/` |
+| Projeto importado do KiCad | `~/Documents/pcbsim-placas/<id>/<id>.pcb_sim` |
+| Builds desse projeto | `~/Documents/pcbsim-placas/<id>/.pcbsim/` |
+| `.pcb_sim` acrescentado com "Abrir ficheiro" | onde já estava (não é copiado) |
+
+Importar do KiCad **nunca escreve na pasta do KiCad nem na do firmware**: o
+`.pcb_sim` aponta para lá com caminhos relativos e os builds ficam ao lado dele.
+O firmware pode estar fora da pasta do KiCad (caso da ELP: `…/Projetos_Placas/ELP_Precharge`
+e `…/Firmware`). Tirar um projeto da lista não apaga ficheiros.
+
+`PCBSIM_CASA` e `PCBSIM_ESPACO` mudam estas duas pastas (os testes usam-nas).
+
+## Formato do índice (`espaco.json`, versão 1)
+
+```json
+{
+  "formato": "pcbsim-espaco", "versao": 1,
+  "preferencias": { "tema": "escuro" },
+  "projetos": [
+    {
+      "id": "elp-precharge", "nome": "ELP Precharge",
+      "criado": "2026-12-03T19:50:00", "aberto": "2026-12-03T20:10:00",
+      "origem": { "tipo": "kicad", "pasta": "…/ELP_Precharge", "firmware": "…/Firmware" },
+      "placas": [
+        { "id": "principal", "nome": "ELP Precharge", "pcb_sim": "/Users/…/elp-precharge.pcb_sim",
+          "resumo": { "mcu": "ESP32-S3-WROOM-1", "componentes": 120, "erros": 0, "avisos": 3, "firmware": true } }
+      ]
+    }
+  ]
+}
+```
+
+**Multi-placa.** Um projeto já tem uma lista de `placas`; hoje tem sempre uma. Para
+projetos com várias placas falta (fase seguinte): acrescentar placas a um projeto,
+as ligações entre elas (cabos entre conectores de placas diferentes, num ficheiro
+do projeto ao lado dos `.pcb_sim`) e correr vários QEMU numa só simulação. Nada
+disto obriga a mudar o índice nem o `.pcb_sim`.
+
+## Interface
+
+Linguagem visual inspirada nos slicers de impressão 3D (como o Orca Slicer): barra
+de separadores em cima, painel lateral à esquerda com as ações, área grande ao
+centro com os cartões dos projetos (miniatura da placa gerada do `.kicad_pcb`, MCU,
+número de componentes, erros do cobre), tema escuro e claro (`ui/tema.css`).
+
+**Licenças.** O Orca Slicer é AGPL-3.0. Do repositório do Orca **não foi copiado
+código, ícones, imagens nem folhas de estilo**: só a ideia geral da disposição. As
+cores, o CSS e o JavaScript são do pcbsim.
+
+## Próximas fatias (proposta)
+
+1. **Separadores Preparar / Simular na mesma janela.** Hoje o Início e a simulação
+   são processos seguidos (execv). Juntar numa só janela: *Preparar* mostra a placa
+   em 3D, a verificação do cobre e o editor dos periféricos sem arrancar o QEMU;
+   *Simular* corre o firmware. Tema claro também na janela da simulação.
+2. **Painel lateral em árvore** (como a lista de objetos de um slicer): placas do
+   projeto, componentes por tipo, periféricos externos; seleção ligada à vista 3D.
+3. **Multi-placa** (ver acima).
+4. **Bibliotecas** (separador próprio):
+   - *Peças*: navegar/procurar as fichas TOML (`biblioteca/` + as do utilizador).
+   - *Modelos 3D*: hoje usa os do KiCad (projeto, instalação, cache). Para peças
+     sem modelo, avaliar fontes com licença clara (biblioteca oficial do KiCad,
+     modelos da LCSC/EasyEDA via `easyeda2kicad`) — por decidir.
+   - *Datasheets e dados*: guardar o PDF e os dados por peça (`~/.pcbsim/datasheets/`),
+     ligados às fichas. Pesquisa de peças por MPN via API (Octopart/Nexar ou
+     outra) precisa de conta e chave: decisão do Rafael antes de implementar.
+   - *Periféricos*: catálogo dos tipos de `[[externo]]` com parâmetros e exemplos.
+5. **Instrumentos e térmico (mais tarde, a pedido)**: osciloscópio, multímetro e
+   câmara térmica como painéis de instrumentos; modelos térmicos por componente.
+   A interface fica aberta para isso (painéis independentes ao lado da vista 3D).
+   No modelo, `eletrico.Resultado` hoje guarda as tensões dos rails, o estado de
+   cada periférico e os consumos por rail; para os instrumentos falta guardar a
+   tensão de cada nó e a potência de cada componente, que o Newton-Raphson já
+   calcula por dentro.

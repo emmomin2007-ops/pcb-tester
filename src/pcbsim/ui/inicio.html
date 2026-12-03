@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pcbsim</title>
+<link rel="stylesheet" href="/tema.css">
+<style>
+  .app { display: grid; grid-template-rows: 46px 1fr; height: 100vh; }
+  .corpo { display: grid; grid-template-columns: 260px 1fr; min-height: 0; }
+
+  nav.lado { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 14px; display: flex; flex-direction: column; gap: 18px; overflow: auto; }
+  nav.lado .acoes { display: flex; flex-direction: column; gap: 8px; }
+  nav.lado .acoes .btn { justify-content: flex-start; padding: 9px 12px; }
+  nav.lado h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+  nav.lado .caminho { font: 11px var(--mono); color: var(--muted); word-break: break-all; }
+  nav.lado .nota { color: var(--muted); font-size: 12px; }
+  nav.lado .rodape { margin-top: auto; color: var(--faint); font-size: 11px; }
+
+  main { min-height: 0; overflow: auto; padding: 20px 26px 30px; }
+  .cabeca { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .cabeca h2 { margin: 0; font-size: 17px; }
+  .cabeca .n { color: var(--muted); }
+  .cabeca .espaco { flex: 1; }
+  .cabeca input { width: 240px; }
+
+  .grelha { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+  .cartao { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column;
+    transition: border-color .12s, transform .12s, box-shadow .12s; position: relative; }
+  .cartao:hover { border-color: var(--accent); box-shadow: var(--sombra); transform: translateY(-1px); }
+  .cartao.falta { opacity: .6; }
+  .mini { position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: radial-gradient(ellipse at 50% 40%, var(--panel3), var(--panel2));
+    display: grid; place-items: center; }
+  .mini svg { position: absolute; inset: 10px; width: calc(100% - 20px); height: calc(100% - 20px); }
+  .mini svg .placa { fill: var(--placa); }
+  .mini svg .cobre { fill: var(--placa-cobre); }
+  .mini svg .pista { stroke: var(--placa-pista); }
+  .mini svg .comp { fill: var(--placa-comp); opacity: .9; }
+  .mini svg .comp.baixo { opacity: .25; }
+  .mini svg .furo { fill: var(--placa-furo); }
+  .mini .vazio { color: var(--faint); font-size: 12px; }
+  .info { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .info .nome { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .info .s { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .etiquetas { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .etq { font: 10.5px var(--mono); padding: 1px 6px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
+  .etq.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
+  .etq.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+  .cartao .menu-btn { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--panel); }
+  .cartao:hover .menu-btn { opacity: 1; }
+
+  .vazio-grande { border: 1px dashed var(--line); border-radius: 12px; padding: 50px 20px; text-align: center; color: var(--muted); }
+  .vazio-grande h3 { color: var(--ink); margin: 0 0 6px; }
+  .vazio-grande .btns { display: flex; gap: 10px; justify-content: center; margin-top: 16px; }
+
+  .menu { position: fixed; z-index: 20; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--sombra); padding: 4px; min-width: 190px; }
+  .menu[hidden] { display: none; }
+  .menu button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--ink); font: inherit; padding: 6px 10px; border-radius: 5px; cursor: pointer; }
+  .menu button:hover { background: var(--accent-soft); }
+  .menu button.perigo { color: var(--err); }
+
+  .fundo { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 30; }
+  .fundo[hidden] { display: none; }
+  .dialogo { width: min(560px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--sombra); }
+  .dialogo header { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+  .dialogo header h3 { margin: 0; font-size: 14px; }
+  .dialogo header p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+  .dialogo .campos { padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .dialogo label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .dialogo .linha { display: flex; gap: 6px; }
+  .dialogo .linha input { flex: 1; font: 12px var(--mono); }
+  .dialogo footer { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+  .dialogo footer .erro { color: var(--err); font-size: 12px; flex: 1; }
+  .ocupado { color: var(--muted); font-size: 12px; flex: 1; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="topo">
+    <div class="marca"><i></i>pcbsim</div>
+    <div class="separadores">
+      <button class="sel" id="sep-inicio">Início</button>
+    </div>
+    <div class="espaco"></div>
+    <div class="dir">
+      <button class="btn icone" id="tema" title="Mudar entre tema escuro e claro">Tema claro</button>
+    </div>
+  </div>
+  <div class="corpo">
+    <nav class="lado">
+      <div class="acoes">
+        <button class="btn prim" id="importar-kicad">＋ Importar projeto KiCad…</button>
+        <button class="btn" id="importar-pcbsim">Abrir ficheiro .pcb_sim…</button>
+      </div>
+      <div>
+        <h3>Espaço de trabalho</h3>
+        <div class="caminho" id="raiz"></div>
+        <p class="nota">Os projetos importados do KiCad ficam aqui. As pastas do KiCad e do firmware só são lidas, nunca alteradas.</p>
+      </div>
+      <div class="rodape" id="versao"></div>
+    </nav>
+    <main>
+      <div class="cabeca">
+        <h2>Projetos</h2><span class="n" id="n"></span>
+        <span class="espaco"></span>
+        <input type="search" id="procurar" placeholder="Procurar projetos">
+      </div>
+      <div class="grelha" id="grelha"></div>
+    </main>
+  </div>
+</div>
+
+<div class="menu" id="menu" hidden>
+  <button data-a="abrir">Abrir</button>
+  <button data-a="renomear">Mudar o nome…</button>
+  <button data-a="mostrar">Mostrar no Finder</button>
+  <button data-a="remover" class="perigo">Tirar da lista</button>
+</div>
+
+<div class="fundo" id="dlg-kicad" hidden>
+  <div class="dialogo">
+    <header><h3>Importar projeto KiCad</h3>
+      <p>O pcbsim lê o esquemático e o cobre da PCB e cria o projeto de simulação (.pcb_sim) no espaço de trabalho.</p></header>
+    <div class="campos">
+      <label>Pasta do projeto KiCad (ou o .kicad_pro)
+        <span class="linha"><input type="text" id="k-pasta" placeholder="~/…/ELP_Precharge"><button class="btn" id="k-pasta-esc">Escolher…</button></span></label>
+      <label>Pasta do firmware (opcional, se não estiver dentro da do KiCad)
+        <span class="linha"><input type="text" id="k-fw" placeholder="pasta com o platformio.ini ou o sketch .ino"><button class="btn" id="k-fw-esc">Escolher…</button></span></label>
+      <label>Nome do projeto (opcional)
+        <input type="text" id="k-nome" placeholder="por omissão, o nome do esquemático"></label>
+    </div>
+    <footer><span class="erro" id="k-erro"></span><span class="ocupado" id="k-ocupado" hidden>A ler a placa…</span>
+      <button class="btn" data-fechar>Cancelar</button><button class="btn prim" id="k-ok">Importar</button></footer>
+  </div>
+</div>
+
+<div class="fundo" id="dlg-pcbsim" hidden>
+  <div class="dialogo">
+    <header><h3>Abrir ficheiro .pcb_sim</h3>
+      <p>O ficheiro fica onde está e passa a aparecer na lista de projetos.</p></header>
+    <div class="campos">
+      <label>Ficheiro .pcb_sim
+        <span class="linha"><input type="text" id="p-ficheiro"><button class="btn" id="p-esc">Escolher…</button></span></label>
+    </div>
+    <footer><span class="erro" id="p-erro"></span><button class="btn" data-fechar>Cancelar</button><button class="btn prim" id="p-ok">Acrescentar</button></footer>
+  </div>
+</div>
+
+<div class="fundo" id="dlg-nome" hidden>
+  <div class="dialogo">
+    <header><h3>Mudar o nome do projeto</h3></header>
+    <div class="campos"><label>Nome<input type="text" id="n-nome"></label></div>
+    <footer><span class="erro" id="n-erro"></span><button class="btn" data-fechar>Cancelar</button><button class="btn prim" id="n-ok">Guardar</button></footer>
+  </div>
+</div>
+<script src="/inicio.js"></script>
+</body>
+</html>

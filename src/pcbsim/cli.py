@@ -9,6 +9,8 @@
     pcbsim simular projeto.pcb_sim        tudo junto, com a PCB em 3D numa janela própria
                                           (também aceita a pasta do projeto)
     pcbsim mcp [--instalar]               servidor MCP para a IA escrever o .pcb_sim
+    pcbsim inicio                         janela Início: lista de projetos, importar do KiCad
+    pcbsim projetos [--importar-kicad P]  lista ou acrescenta projetos do espaço de trabalho
 """
 
 from __future__ import annotations
@@ -273,12 +275,21 @@ def cmd_compilar(args) -> int:
     return 0
 
 
+INICIO = "::inicio"  # Janela.reabrir: voltar à lista de projetos
+
+
 class Janela:
     """Funções da janela chamadas pelo JavaScript (pywebview js_api): diálogos de ficheiros."""
 
     def __init__(self, editor: "Editor", sim):
         self._editor, self._sim, self._win = editor, sim, None
         self.reabrir: str | None = None
+
+    def inicio(self) -> bool:
+        """Volta à janela Início (lista de projetos), num processo novo."""
+        self.reabrir = INICIO
+        self._win.destroy()
+        return True
 
     def guardar_como(self) -> str:
         import webview
@@ -403,6 +414,8 @@ def cmd_simular(args) -> int:
 
     cfg, sch, pcb, fw, usar_cobre = carregar_projeto(args.projeto, args.so_esquema)
     proj = cfg.pasta
+    if cfg.caminho and cfg.caminho.exists() and not args.sem_interface:
+        _marcar_recente(cfg.caminho)
     work = proj / ".pcbsim"
     work.mkdir(exist_ok=True)
 
@@ -516,6 +529,8 @@ def cmd_simular(args) -> int:
         # "Abrir…" na janela: recomeça com o outro projeto, num processo novo.
         import os
 
+        if janela_api.reabrir == INICIO:
+            os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "inicio"])
         os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "simular", janela_api.reabrir])
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
@@ -547,6 +562,53 @@ def cmd_simular(args) -> int:
                 porque = f" (não funciona: {m.p.detalhes['avaria']})" if m.p.detalhes.get("avaria") else ""
                 print(f"  {m.p.ref}: {m.transicoes} mudança(s){porque}")
             return 2
+    return 0
+
+
+def _marcar_recente(ficheiro: Path) -> None:
+    """Põe o projeto no topo da lista do Início. Nunca impede a simulação."""
+    from . import espaco
+
+    try:
+        esp = espaco.Espaco.carregar()
+        esp.marcar_aberto(ficheiro)
+        esp.guardar()
+    except Exception as e:  # noqa: BLE001
+        print(f"Aviso: não consegui atualizar a lista de projetos: {e}")
+
+
+def cmd_inicio(args) -> int:
+    from . import inicio
+
+    return inicio.main()
+
+
+def cmd_projetos(args) -> int:
+    from . import espaco
+
+    esp = espaco.Espaco.carregar()
+    try:
+        if args.importar_kicad:
+            p = esp.importar_kicad(args.importar_kicad, args.firmware, args.nome)
+            esp.guardar()
+            print(f"Importado: {p['nome']} -> {p['placas'][0]['pcb_sim']}")
+        elif args.importar:
+            p = esp.registar(args.importar)
+            esp.guardar()
+            print(f"Na lista: {p['nome']} ({p['placas'][0]['pcb_sim']})")
+        elif args.remover:
+            esp.remover(args.remover)
+            esp.guardar()
+            print(f"Tirado da lista: {args.remover} (os ficheiros ficam no disco)")
+    except espaco.ErroEspaco as e:
+        print(f"Erro: {e}", file=sys.stderr)
+        return 1
+    projetos = esp.listar()
+    if not projetos:
+        print(f"Ainda não há projetos (espaço de trabalho: {espaco.raiz()}).")
+    for p in projetos:
+        falta = "" if p["existe"] else "  [ficheiro em falta]"
+        print(f"{p['id']:<24} {p['nome']:<28} {p['placas'][0]['pcb_sim']}{falta}")
     return 0
 
 
@@ -615,6 +677,18 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
     s.add_argument("--instalar", action="store_true", help="acrescenta o pcbsim à configuração do Claude Desktop")
     s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("inicio", help="abre a janela Início (lista de projetos)")
+    s.set_defaults(fn=cmd_inicio)
+
+    s = sub.add_parser("projetos", help="lista os projetos do espaço de trabalho (ou acrescenta um)")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--importar-kicad", metavar="PASTA", help="importa a pasta (ou o .kicad_pro) de um projeto KiCad")
+    g.add_argument("--importar", metavar="FICHEIRO", help="acrescenta um .pcb_sim existente à lista")
+    g.add_argument("--remover", metavar="ID", help="tira o projeto da lista (sem apagar ficheiros)")
+    s.add_argument("--firmware", help="com --importar-kicad: pasta do firmware, se estiver fora da do KiCad")
+    s.add_argument("--nome", help="com --importar-kicad: nome do projeto")
+    s.set_defaults(fn=cmd_projetos)
 
     args = ap.parse_args(argv)
     try:

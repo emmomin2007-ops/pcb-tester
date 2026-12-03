@@ -7,7 +7,7 @@
 O que faz, por esta ordem:
 
 1. recebe o .pcb_sim do Finder (duplo clique ou arrastar para o ícone); aberta
-   sem ficheiro, pergunta qual (um .pcb_sim ou uma pasta de projeto);
+   sem ficheiro, mostra a janela Início (lista de projetos, importar do KiCad);
 2. mostra uma janela de progresso enquanto lê a placa e compila o firmware (a
    primeira compilação pode descarregar a toolchain do PlatformIO ou o core
    esp32 do arduino-cli);
@@ -140,6 +140,64 @@ def compilar(alvo: str) -> str | None:
     return str(cli._build_flash(fw, cfg.env or None, work, amb.mcu.familia))
 
 
+def _no_espaco(alvo: str) -> str:
+    """Uma pasta do KiCad sem .pcb_sim arrastada para o ícone é importada para o espaço
+    de trabalho (a pasta da placa só é lida; os builds ficam em ~/Documents/pcbsim-placas)."""
+    from . import espaco, projeto_sim
+
+    p = Path(alvo)
+    if not (p.is_dir() or p.suffix == ".kicad_pro") or (p.is_dir() and projeto_sim.encontrar(p)):
+        return alvo
+    esp = espaco.Espaco.carregar()
+    novo = esp.importar_kicad(p)
+    esp.guardar()
+    print(f"Projeto importado para {novo['placas'][0]['pcb_sim']}")
+    return novo["placas"][0]["pcb_sim"]
+
+
+def _ganchos_pywebview() -> None:
+    """Liga as janelas do pywebview (Início e simulação) ao .app.
+
+    - um .pcb_sim aberto no Finder com uma janela aberta: como o "Abrir…" da janela;
+    - os recomeços por execv (Abrir…, Início, escolher um projeto) voltam a passar
+      por aqui, para ter a janela de progresso da compilação.
+    """
+    import objc
+    import AppKit
+    from webview.platforms import cocoa
+
+    from . import cli, inicio
+
+    janelas: list = []
+    for classe in (cli.Janela, inicio.Api):
+        original = classe.__init__
+
+        def init(self, *a, _original=original, **k):
+            _original(self, *a, **k)
+            janelas.append(self)
+
+        classe.__init__ = init
+
+    def abrir_outro(self, _app, nomes):
+        _app.replyToOpenOrPrint_(AppKit.NSApplicationDelegateReplySuccess)
+        if janelas and janelas[-1]._win is not None:
+            janelas[-1].reabrir = str(nomes[0])
+            janelas[-1]._win.destroy()
+
+    objc.classAddMethods(cocoa.BrowserView.AppDelegate, [objc.selector(abrir_outro, selector=b"application:openFiles:", signature=b"v@:@@")])
+
+    os_execv = os.execv
+
+    def execv(exe, args):
+        if list(args[1:4]) == ["-m", "pcbsim", "simular"]:
+            args = [exe, "-m", "pcbsim.app_mac", *args[4:]]
+        elif list(args[1:4]) == ["-m", "pcbsim", "inicio"]:
+            args = [exe, "-m", "pcbsim.app_mac"]
+        os_execv(exe, args)
+
+    os.execv = execv
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     preparar_ambiente()
@@ -195,17 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             if estado["ficheiros"]:
                 parar()
                 return
-            painel = AppKit.NSOpenPanel.openPanel()
-            painel.setTitle_("Abrir projeto do pcbsim")
-            painel.setMessage_("Escolhe um ficheiro .pcb_sim ou a pasta de um projeto KiCad com firmware.")
-            painel.setCanChooseFiles_(True)
-            painel.setCanChooseDirectories_(True)
-            painel.setAllowsMultipleSelection_(False)
-            painel.setPrompt_("Abrir")
-            app.activateIgnoringOtherApps_(True)
-            if painel.runModal() == AppKit.NSModalResponseOK:
-                estado["ficheiros"].append(str(painel.URLs()[0].path()))
-            parar()
+            parar()  # sem ficheiro: a janela Início (lista de projetos) escolhe
 
         def applicationShouldTerminate_(self, _app):
             return AppKit.NSTerminateNow
@@ -214,9 +262,17 @@ def main(argv: list[str] | None = None) -> int:
     app.setDelegate_(delegado)
     menu()
     app.run()
+    _ganchos_pywebview()
     if not estado["ficheiros"]:
-        return 0
+        from . import inicio
+
+        return inicio.main()  # escolhido um projeto, recomeça (execv) com esse ficheiro
     alvo = estado["ficheiros"][-1]
+    try:
+        alvo = _no_espaco(alvo)
+    except Exception as e:  # noqa: BLE001
+        alerta("O pcbsim não conseguiu importar o projeto", f"{type(e).__name__}: {e}")
+        return 1
 
     # --- 2. janela de progresso e compilação ----------------------------------
     janela = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
@@ -284,36 +340,6 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- 3. a simulação, com a janela 3D do pywebview --------------------------
     from . import cli
-
-    janelas: list = []
-    original_init = cli.Janela.__init__
-
-    def init(self, *a, **k):
-        original_init(self, *a, **k)
-        janelas.append(self)
-
-    cli.Janela.__init__ = init
-
-    # Abrir outro .pcb_sim no Finder com a simulação a correr: como o "Abrir…" da janela.
-    def abrir_outro(self, _app, nomes):
-        _app.replyToOpenOrPrint_(AppKit.NSApplicationDelegateReplySuccess)
-        if janelas and janelas[-1]._win is not None:
-            janelas[-1].reabrir = str(nomes[0])
-            janelas[-1]._win.destroy()
-
-    from webview.platforms import cocoa
-
-    objc.classAddMethods(cocoa.BrowserView.AppDelegate, [objc.selector(abrir_outro, selector=b"application:openFiles:", signature=b"v@:@@")])
-
-    # O "Abrir…" recomeça num processo novo: que seja outra vez o .app, com o progresso.
-    os_execv = os.execv
-
-    def execv(exe, args):
-        if list(args[1:4]) == ["-m", "pcbsim", "simular"]:
-            args = [exe, "-m", "pcbsim.app_mac", *args[4:]]
-        os_execv(exe, args)
-
-    os.execv = execv
 
     pedido = ["simular", alvo] + (["--flash", estado["flash"]] if estado["flash"] else [])
     try:

@@ -1304,7 +1304,8 @@ $("ed-como").addEventListener("click", async () => {
   if (f) guardarEditor(f);
 });
 $("abrir").addEventListener("click", () => window.pywebview.api.abrir());
-window.addEventListener("pywebviewready", () => { $("abrir").hidden = false; });
+$("inicio").addEventListener("click", () => window.pywebview.api.inicio());
+window.addEventListener("pywebviewready", () => { $("abrir").hidden = false; $("inicio").hidden = false; });
 
 // ---------------------------------------------------------------------------
 // Câmara
@@ -1535,7 +1536,7 @@ async function init() {
   if (s.alimentacao) setUnpowered(s.alimentacao);
   s.serie.forEach(addSerial);
   carregarConfig().catch(() => {});
-  if (temApi()) $("abrir").hidden = false;
+  if (temApi()) { $("abrir").hidden = false; $("inicio").hidden = false; }
 
   const es = new EventSource("/eventos");
   es.onmessage = (m) => {
