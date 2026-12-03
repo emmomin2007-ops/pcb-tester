@@ -1,0 +1,27 @@
+# Testes do pcbsim que não precisam do QEMU nem do kicad-cli (esses são saltados
+# aqui e correm no Mac, com PCBSIM_QEMU_ENTRADAS=~/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa).
+name: testes
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Instalar o pcbsim
+        run: python -m pip install -e . pytest
+      - name: pytest
+        run: python -m pytest -q -rs

@@ -1,27 +1,83 @@
 # pcb-tester
 
-Simulador de PCBs com o firmware real do MCU. Importa o esquemático, compila o
-projeto do microcontrolador, corre-o num emulador e mostra o estado de cada
-periférico numa janela própria com a PCB física em 3D. A IA só prepara o ambiente (fase 1, via MCP);
-a simulação corre sem IA.
+Simulador de PCBs com o firmware real do MCU, para verificar uma placa antes de a
+encomendar. Importa o projeto KiCad, compila o projeto do microcontrolador, corre-o
+no QEMU da Espressif e mostra a placa física em 3D numa janela própria, com os
+periféricos externos num painel. As ligações vêm do cobre da PCB e cada componente
+tem um modelo elétrico DC: uma pista em falta ou um valor errado fazem a placa
+falhar. A IA só prepara o ambiente (via MCP); a simulação corre sem IA.
 
 Plano completo: https://claude.ai/artifact/WwpER242BZ8ugm4CEXf3dP
 
-## Estado: fase 0 (prova técnica)
+## Estado
 
-Objetivo: o LED do esquemático pisca com o código real, no Mac.
+Ferramenta interna, só macOS (Apple Silicon). Simula placas com **ESP32** e
+**ESP32-S3** e já corre o firmware real da placa de pré-carga ELP Precharge
+(EV02). A IA só prepara o `.pcb_sim` pelo servidor MCP; a simulação corre sem ela.
+
+| No firmware | ESP32 | ESP32-S3 |
+| --- | --- | --- |
+| Saídas GPIO | sim | sim |
+| Entradas GPIO (botões, interruptores, reset) | sim¹ | sim¹ |
+| Interrupções de GPIO (`attachInterrupt`) | sim¹ | ainda não |
+| ADC (`analogRead`, modo RTC) | sim¹ | sim¹, com a calibração do eFuse |
+| I2C: ecrã SSD1306 e sensor SHT3x | sim¹ | ainda não |
+| SPI: ADC isolado AMC131M03 no GP-SPI2 | não | sim¹ |
+| CAN (TWAI) com um nó do pcbsim | não | sim¹ |
+| `Serial` pelo USB-Serial-JTAG (USB CDC on boot) | não se aplica | sim¹ |
+| Wi-Fi, Bluetooth | não | não |
+
+¹ Precisa do QEMU com o patch do pcbsim (`pcbsim instalar-qemu --compilar`).
+
+## A app
+
+O **PCBSim.app** abre-se com duplo clique e não precisa de venv nem de Terminal
+(construção em [docs/app-mac.md](docs/app-mac.md)). Sem ficheiro, abre a janela
+**Início**:
+
+- lista dos projetos do espaço de trabalho, com uma miniatura e o resumo de cada placa
+  (MCU, componentes, erros e avisos da verificação);
+- **importar do KiCad**: escolhe-se a pasta do projeto KiCad e, se estiver noutro
+  sítio, a do firmware. O `.pcb_sim` e os builds ficam em
+  `~/Documents/pcbsim-placas/<id>/`; o pcbsim **nunca escreve** na pasta do KiCad nem
+  na do firmware;
+- **abrir ficheiro**: acrescenta um `.pcb_sim` que já exista, sem o copiar;
+- daí passa-se à janela da simulação (PCB em 3D, painel dos periféricos, monitor
+  série), e **‹ Início** volta à lista.
+
+Uma pasta do KiCad arrastada para o ícone da app é importada antes de compilar, e
+um `.pcb_sim` abre-se com duplo clique. Pormenores em
+[docs/app-projetos.md](docs/app-projetos.md).
+
+Na linha de comandos, o mesmo:
+
+```sh
+pcbsim inicio                                     # janela Início
+pcbsim projetos                                   # lista no terminal
+pcbsim projetos --importar-kicad PASTA [--firmware PASTA_FW] [--nome NOME]
+pcbsim projetos --importar FICHEIRO.pcb_sim
+pcbsim projetos --remover ID                      # só tira da lista, não apaga ficheiros
+```
+
+## Arquitetura
 
 | Peça | Onde está | Como funciona |
 | --- | --- | --- |
-| Importação KiCad | `src/pcbsim/kicad.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma folha) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
+| Importação KiCad | `src/pcbsim/kicad.py`, `sexpr.py` | Usa o `kicad-cli` se o KiCad estiver instalado; senão, um leitor próprio do `.kicad_sch` (uma folha) calcula as nets a partir de fios, etiquetas e símbolos de alimentação |
 | Modelo interno | `src/pcbsim/netlist.py` | Componentes, pinos e nets; todos os formatos convertem para isto |
-| Análise da placa | `src/pcbsim/board.py` | Encontra o ESP32, mapeia pinos para GPIO, encontra LEDs (diretos, com resistência, via optoacoplador ou transístor), relés e os periféricos ligados aos conectores (cargas nos contactos dos relés, fontes e baterias) e gera avisos (GPIO só-entrada, pinos de strapping) |
 | Placa física | `src/pcbsim/kicad_pcb.py` | Lê o `.kicad_pcb`: contorno, furos, componentes, pads, pistas, vias, zonas e serigrafia |
 | Ligações do cobre | `src/pcbsim/cobre.py` | Calcula as ligações reais a partir do cobre (pads, pistas, vias, zonas preenchidas, desenhos em cobre), camada a camada, sem confiar nas nets do ficheiro. Compara com o esquemático (pistas em falta, curtos, peças ou pinos em falta, pinos que deviam estar soltos) e gera a netlist "como fabricada", que é a que a simulação usa |
-| Firmware | `src/pcbsim/firmware.py` | `pio run` + metadados do PlatformIO para juntar bootloader, partições e aplicação numa flash de 4 MB |
-| Emulador | `src/pcbsim/qemu.py` | QEMU da Espressif (`-machine esp32`). O estado dos GPIO é reconstruído a partir do rasto de escritas MMIO (`-trace memory_region_ops_write`), porque o modelo de GPIO do ESP32 clássico no QEMU não guarda as saídas |
-| Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria) e emite eventos |
-| App | `src/pcbsim/cli.py`, `src/pcbsim/server.py`, `src/pcbsim/ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js) e os modelos 3D do KiCad; os periféricos ligados aos conectores ficam num painel à direita, com os avisos e o monitor série. Não abre o browser |
+| Análise da placa | `src/pcbsim/board.py` | Encontra o MCU (família em `board.FAMILIAS`), mapeia pinos para GPIO, encontra LEDs (diretos, com resistência, via optoacoplador ou transístor), relés, drivers low-side e os periféricos ligados aos conectores, e gera avisos (GPIO só-entrada, pinos de strapping) |
+| Peças e modelo elétrico | `src/pcbsim/biblioteca/`, `biblioteca.py`, `eletrico.py` | Fichas TOML por peça e modelo DC (ver abaixo) |
+| Energia | `src/pcbsim/energia.py` | Consumo por rail, quedas nos reguladores, baterias, brownout |
+| Firmware | `src/pcbsim/firmware.py` | PlatformIO (`pio run`) ou, para sketches do Arduino, arduino-cli; junta bootloader, partições e aplicação numa flash de 4 MB (ESP32) ou 8 MB (ESP32-S3) |
+| Emulador | `src/pcbsim/qemu.py`, `qemu_patches/` | QEMU da Espressif (`-machine esp32` / `esp32s3`) com o patch do pcbsim. No ESP32 clássico as saídas GPIO vêm do rasto de escritas MMIO (`-trace memory_region_ops_write`); as entradas, o ADC e os periféricos simulados mudam-se por QMP |
+| Sistema de tração | `src/pcbsim/precarga.py` | Acumulador, relés de pré-carga, AIR+ e AIR− com contactos auxiliares, condensador do inversor e divisores do ADC isolado |
+| Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria, I2C, CAN, tração) e emite eventos |
+| Projeto de simulação | `src/pcbsim/projeto_sim.py` | Ficheiro `.pcb_sim` (ver abaixo) |
+| IA (MCP) | `src/pcbsim/servidor_mcp.py` | `pcbsim mcp`: a única via da IA (ver abaixo) |
+| Janelas | `src/pcbsim/cli.py`, `server.py`, `inicio.py`, `espaco.py`, `ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js) e os modelos 3D do KiCad; periféricos externos só no painel lateral; janela Início e espaço de trabalho (`~/.pcbsim/espaco.json`). Não abre o browser |
+| App do macOS | `src/pcbsim/app_mac.py`, `empacotar/mac/` | PCBSim.app e .dmg com Python, QEMU com o patch e arduino-cli lá dentro |
 
 Exemplos:
 
@@ -57,6 +113,12 @@ projeto, corrige com `chflags nohidden .venv/lib/python3*/site-packages/*.pth`.
 
 O KiCad 7+ é opcional: se estiver em `/Applications/KiCad`, o `kicad-cli` é
 usado automaticamente.
+
+**Depois de um `git pull`**, se o patch do QEMU (`src/pcbsim/qemu_patches/`) mudou,
+recompila com `pcbsim instalar-qemu --compilar`. O pcbsim grava o SHA-256 do patch ao
+lado do QEMU compilado (`~/.pcbsim/qemu-pcbsim/share/pcbsim-patch.sha256`) e o
+`pcbsim verificar` e o `pcbsim simular` avisam quando o QEMU não corresponde ao
+patch desta versão.
 
 ## A simulação usa a placa como vai ser fabricada
 
@@ -97,8 +159,7 @@ ficha, uma vez, e fica guardada.
 ## Usar
 
 ```sh
-pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch# ver o que foi reconhecido
-pcbsim inicio                                     # janela Início: projetos, importar do KiCad (docs/app-projetos.md)
+pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch   # ver o que foi reconhecido
 pcbsim simular examples/reles-4-canais             # compila, corre e abre a janela 3D
 pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
 ```
@@ -129,18 +190,28 @@ graphify god-nodes           # módulos mais ligados
 
 `graphify-out/` não vai para o git; gera-se localmente.
 
-## Limitações conhecidas da fase 0
+Os testes de QEMU e do `kicad-cli` são saltados quando as ferramentas não existem;
+para correr os do patch: `PCBSIM_QEMU_ENTRADAS=~/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa pytest`.
+O GitHub Actions (`.github/workflows/testes.yml`) corre os outros em cada push e
+pull request, em Linux, com Python 3.11 e 3.14.
+
+## Limitações conhecidas
 
 - Leitor próprio de KiCad: só esquemáticos de uma folha (com o KiCad instalado,
   projetos hierárquicos funcionam via `kicad-cli`).
-- Entradas (botões, interruptores, sinais analógicos) só chegam ao firmware com o
-  QEMU compilado com o patch do pcbsim (`pcbsim instalar-qemu --compilar`). O ADC
-  é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S e a calibração por
-  eFuse não estão simulados, e o resultado é ideal (sem ruído nem não-linearidade).
-- ESP32 clássico e ESP32-S3, sem Wi-Fi nem Bluetooth. No ESP32-S3 há saídas e entradas digitais, ADC (com a calibração do eFuse), um AMC131M03 no SPI2 e CAN (TWAI) com um nó do pcbsim; o Serial com USB CDC on boot sai pelo USB-Serial-JTAG simulado; ainda não há interrupções de GPIO nem I2C no S3. Tudo isto precisa do QEMU recompilado (`pcbsim instalar-qemu --compilar`).
-- A janela usa o pywebview (WebKit do macOS); ainda não é uma `.app` empacotada.
+- Entradas, ADC e periféricos simulados só chegam ao firmware com o QEMU compilado
+  com o patch do pcbsim (`pcbsim instalar-qemu --compilar`); com o QEMU oficial as
+  entradas ficam só na janela.
+- O ADC é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S não está
+  simulado e o resultado é ideal (sem ruído nem não-linearidade). A calibração por
+  eFuse só existe no ESP32-S3.
+- No ESP32-S3 ainda não há interrupções de GPIO nem I2C.
+- O tempo dos modelos externos (sistema de tração, nó CAN, energia) segue o relógio
+  do Mac, não o relógio virtual do QEMU: tempos com pouca margem podem variar entre
+  corridas.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
+- Só macOS (Apple Silicon); a app é assinada ad hoc (ver [docs/app-mac.md](docs/app-mac.md)).
 
 ## Energia: consumos, reguladores e baterias
 
@@ -162,7 +233,7 @@ reset (brownout, a gastar só ~2 mA) até a tensão voltar. Sem janela: `--acele
 Um `ecra` (OLED SSD1306 128x64) ou `sensor` (SHT3x) ligado a um conector com SDA e
 SCL aparece no painel: o ecrã mostra o que o firmware desenha e o sensor tem cursores
 de temperatura e humidade. Os dois são modelos do patch do pcbsim ao QEMU, no I2C0
-do ESP32. Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
+do ESP32 clássico (no ESP32-S3 ainda não). Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
 terminal.
 
 ## A IA a preparar a simulação (MCP)
@@ -193,14 +264,15 @@ janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).
 
 Os botões da própria placa (ex.: SW2 no IO0) premem-se na vista 3D, e os que
 estão ligados aos conectores premem-se no painel. O nível chega ao firmware pelo
-registo GPIO_IN do ESP32, graças a um patch pequeno ao QEMU da Espressif
+registo GPIO_IN do ESP32, graças a um patch ao QEMU da Espressif
 (`src/pcbsim/qemu_patches/entradas-gpio.patch`). Um botão no EN faz reset ao
-chip. As interrupções de GPIO (`attachInterrupt`: flancos e níveis) também
-funcionam.
+chip. No ESP32 clássico as interrupções de GPIO (`attachInterrupt`: flancos e
+níveis) também funcionam; no ESP32-S3 ainda não.
 
 Um sinal `analogico` num conector (potenciómetro, sensor) tem um cursor no cartão
-do painel; a tensão chega ao `analogRead` pelo ADC1 (GPIO32-39) ou ADC2, com a
-atenuação e a resolução que o firmware escolher.
+do painel; a tensão chega ao `analogRead` pelo ADC1 ou ADC2 (ESP32: GPIO32-39 e
+outros 10 pinos; ESP32-S3: GPIO1-20), com a atenuação e a resolução que o firmware
+escolher.
 
 Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`
 ou, para um analógico, `--entrada J3.1=2.5@2` (volts).
