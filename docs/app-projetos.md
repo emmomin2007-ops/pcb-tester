@@ -91,7 +91,7 @@ sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
 1. **Separadores Preparar / Simular na mesma janela.** Hoje o Início e a simulação
    são processos seguidos (execv). Juntar numa só janela: *Preparar* mostra a placa
    em 3D, a verificação do cobre e o editor dos periféricos sem arrancar o QEMU;
-   *Simular* corre o firmware. Tema claro também na janela da simulação.
+   *Simular* corre o firmware.
 2. **Painel lateral em árvore** (como a lista de objetos de um slicer): placas do
    projeto, componentes por tipo, periféricos externos; seleção ligada à vista 3D.
 3. **Multi-placa** (ver acima).
