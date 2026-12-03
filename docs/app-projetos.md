@@ -61,14 +61,30 @@ disto obriga a mudar o índice nem o `.pcb_sim`.
 
 ## Interface
 
-Linguagem visual inspirada nos slicers de impressão 3D (como o Orca Slicer): barra
-de separadores em cima, painel lateral à esquerda com as ações, área grande ao
-centro com os cartões dos projetos (miniatura da placa gerada do `.kicad_pcb`, MCU,
-número de componentes, erros do cobre), tema escuro e claro (`ui/tema.css`).
+A interface usa o código do **OrcaSlicer** (a pedido do Rafael), em `src/pcbsim/ui/orca/`:
 
-**Licenças.** O Orca Slicer é AGPL-3.0. Do repositório do Orca **não foi copiado
-código, ícones, imagens nem folhas de estilo**: só a ideia geral da disposição. As
-cores, o CSS e o JavaScript são do pcbsim.
+- **Início**: é a página inicial do OrcaSlicer (`resources/web/homepage`: HTML, `home.css`,
+  `home.js`, `global.css`, `i18n.js`, jQuery e os ícones de "Novo projeto" e "Abrir
+  projeto"). No OrcaSlicer essa página fala com o C++ por `SendWXMessage()`; aqui
+  `ui/ponte.js` recebe as mesmas mensagens e manda-as ao servidor do Início
+  (`inicio.py`) e aos diálogos da janela (pywebview). Os textos em português estão
+  em `ponte.js` (`ORCA_UI_STRINGS`, que o `i18n.js` do OrcaSlicer usa).
+- **Barra de separadores** (Início / Simular) e **cores das janelas**: `ui/barra.css`,
+  com os valores do C++ do OrcaSlicer (barra `#3B4446`, separador escolhido `#009688`,
+  fundo da vista 3D `#E7E7E7` / `#54545A`, títulos do painel lateral).
+- **Janela da simulação**: painel lateral à esquerda como no OrcaSlicer, com as barras
+  de título dele, os botões do `global.css` e os botões de vista (3D / Topo / Baixo) por
+  cima da vista 3D, como a barra de ferramentas do OrcaSlicer.
+- **Tema escuro e claro** nas duas janelas: o botão na barra muda-o e fica guardado em
+  `espaco.json` (`preferencias.tema`); o servidor põe o tema no `<html>` antes de a
+  página aparecer.
+- As partes do OrcaSlicer que são C++/wxWidgets (vista 3D, painel de parâmetros) não
+  se podem usar numa janela web: copiaram-se as cores e as medidas, não o código.
+
+**Licença.** O OrcaSlicer é **AGPL-3.0**. A lista do que foi copiado ou adaptado, com o
+commit de origem, está em `src/pcbsim/ui/orca/ORIGEM.md` (com o `LICENSE`). Para uso
+interno nada muda; se a app for dada a outra pessoa, tem de ir com o código do pcbsim
+sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
 
 ## Próximas fatias (proposta)
 

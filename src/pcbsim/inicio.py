@@ -1,5 +1,8 @@
 """Página Início da app: a lista dos projetos, importar do KiCad e abrir um .pcb_sim.
 
+A página é a página inicial do OrcaSlicer (ui/orca/, AGPL-3.0) ligada ao pcbsim por
+ui/ponte.js: as mensagens que lá iam para o C++ vêm para este servidor.
+
 `pcbsim inicio` abre esta janela (pywebview). Escolhido um projeto, a janela fecha e
 o processo passa ao `pcbsim simular <ficheiro>` (num processo novo, como o
 "Abrir…" da janela da simulação). O botão Início da simulação faz o caminho
@@ -12,22 +15,20 @@ consegue enviar application/json para aqui sem CORS, que nunca damos).
 from __future__ import annotations
 
 import json
-import mimetypes
 import os
 import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
 from pathlib import Path
 
-from . import __version__, espaco
+from . import __version__, espaco, estaticos
 
 ESTATICOS = {
     "/": "ui/inicio.html",
     "/inicio.html": "ui/inicio.html",
-    "/inicio.js": "ui/inicio.js",
-    "/tema.css": "ui/tema.css",
+    "/inicio.css": "ui/inicio.css",
+    "/ponte.js": "ui/ponte.js",
 }
 
 
@@ -50,7 +51,7 @@ def _publico(esp: espaco.Espaco) -> dict:
 
 
 def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
-    pkg = resources.files("pcbsim")
+    ficheiros = estaticos.tabela(ESTATICOS)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # silencioso
@@ -69,12 +70,12 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
-            if path in ESTATICOS:
-                rel = ESTATICOS[path]
-                ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
-                if rel.endswith(".js"):
-                    ctype = "text/javascript"
-                self._send(200, pkg.joinpath(rel).read_bytes(), f"{ctype}; charset=utf-8")
+            if path in ficheiros:
+                rel = ficheiros[path]
+                corpo = estaticos.ler(rel)
+                if rel.endswith(".html"):
+                    corpo = estaticos.com_tema(corpo)
+                self._send(200, corpo, estaticos.tipo(rel))
             elif path == "/projetos":
                 try:
                     self._json(200, _publico(espaco.Espaco.carregar()))
@@ -140,6 +141,9 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             if path == "/remover":
                 esp.remover(texto("id"))
                 return {}
+            if path == "/limpar":
+                esp.projetos = []  # só a lista: os ficheiros ficam no disco
+                return {}
             if path == "/tema":
                 esp.definir_tema(texto("tema"))
                 return {}
@@ -203,7 +207,7 @@ def abrir_janela(url: str, api: Api, tema: str) -> bool:
         import webview  # pywebview
     except ImportError:
         return False
-    fundo = "#f3f4f6" if tema == "claro" else "#1b1c1f"
+    fundo = "#FFFFFF" if tema == "claro" else "#242428"  # --bg-color-sidebar do OrcaSlicer
     win = webview.create_window("pcbsim", url, width=1280, height=820, min_size=(900, 600), background_color=fundo, js_api=api)
     api._win = win
     api._estado.ao_abrir = lambda: threading.Timer(0.05, win.destroy).start()

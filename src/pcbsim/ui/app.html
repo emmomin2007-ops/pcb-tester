@@ -4,59 +4,67 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pcbsim</title>
+<!-- Cores, botões e barra de separadores do OrcaSlicer (ver orca/ORIGEM.md e barra.css). -->
+<link rel="stylesheet" href="/orca/global.css">
+<link rel="stylesheet" href="/barra.css">
 <script type="importmap">
 { "imports": { "three": "/vendor/three.module.min.js", "three/addons/OrbitControls.js": "/vendor/OrbitControls.js", "three/addons/VRMLLoader.js": "/vendor/VRMLLoader.js" } }
 </script>
 <style>
   :root {
-    --bg: #111214; --panel: #17191c; --panel2: #1e2125; --line: #2a2e33; --ink: #e9e7e2; --muted: #8e8b84;
-    --ok: #5fcf8a; --warn: #e6b04a; --err: #f07a6e; --accent: #7fb2ff;
+    /* nomes antigos da janela, agora com as cores do OrcaSlicer (orca/global.css + barra.css) */
+    --bg: var(--vista-bg); --panel: var(--bg-color); --panel2: var(--bg-color-secondary); --line: var(--border-color);
+    --ink: var(--fg-color-text); --muted: var(--fg-color-label);
+    --ok: var(--ok-color); --warn: var(--warn-color); --err: var(--alert-color); --accent: var(--main-color-fixed);
     --mono: ui-monospace, "SF Mono", Menlo, monospace;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body { margin: 0; background: var(--bg); color: var(--ink); overflow: hidden;
     font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-user-select: none; user-select: none; }
-  .app { display: grid; grid-template-rows: 44px 1fr; grid-template-columns: 1fr 340px; height: 100vh; }
-  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 14px;
-    border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 13px; font-weight: 600; margin: 0; }
+  /* Disposição do OrcaSlicer: barra de separadores em cima, painel lateral à esquerda, vista 3D */
+  .app { display: grid; grid-template-rows: 36px 1fr; grid-template-columns: 340px 1fr; grid-template-areas: "barra barra" "lado vista"; height: 100vh; }
+  #Barra { grid-area: barra; }
+  #Barra .Projeto { font-weight: 600; font-size: 13px; }
   .pill { font: 11px var(--mono); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-  .pill.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
-  .pill.off { color: var(--err); border-color: color-mix(in srgb, var(--err) 50%, transparent); }
+  #Barra .pill { line-height: 16px; color: #C9CBCC; border-color: rgba(255,255,255,.22); }
+  .pill.on, #Barra .pill.on { color: #7BE0A0; border-color: color-mix(in srgb, #7BE0A0 50%, transparent); }
+  .pill.off, #Barra .pill.off { color: #FF9A8F; border-color: color-mix(in srgb, #FF9A8F 50%, transparent); }
   .spacer { flex: 1; }
-  .seg { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
-  .seg button { background: transparent; color: var(--muted); border: 0; padding: 4px 10px; font: inherit; cursor: pointer; }
-  .seg button + button { border-left: 1px solid var(--line); }
-  .seg button:hover { color: var(--ink); background: var(--panel2); }
-  .seg button.sel { color: var(--ink); background: var(--panel2); }
+  /* Botões de vista por cima da vista 3D, como a barra de ferramentas do OrcaSlicer */
+  .seg { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; gap: 2px; padding: 3px;
+    background: var(--ferramentas-bg); border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+  .seg button { background: transparent; color: var(--fg-color-label); border: 0; border-radius: 4px; padding: 3px 12px; font: 12px system-ui, -apple-system, sans-serif; cursor: pointer; }
+  .seg button:hover { color: var(--fg-color-text); background: var(--focus-bg-box); }
+  .seg button.sel { color: var(--button-fg-light); background: var(--main-color); }
 
-  #view { position: relative; min-width: 0; min-height: 0;
-    background: radial-gradient(ellipse at 50% 35%, #2a2d33 0%, #16181b 60%, #0e0f11 100%); }
+  #view { grid-area: vista; position: relative; min-width: 0; min-height: 0; background: var(--vista-bg); }
   #view canvas { display: block; width: 100%; height: 100%; }
-  #tip { position: absolute; pointer-events: none; background: rgba(20,22,25,.92); border: 1px solid var(--line);
+  #tip { position: absolute; pointer-events: none; background: color-mix(in srgb, var(--bg-color) 94%, transparent); color: var(--fg-color-text); border: 1px solid var(--line);
     border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; max-width: 260px; }
   #tip b { font-family: var(--mono); }
   #tip .st { color: var(--accent); }
-  #hint { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
-  #modelos { position: absolute; right: 12px; bottom: 10px; color: var(--muted); font-size: 11px; }
+  #hint { position: absolute; left: 12px; bottom: 10px; color: var(--fg-color-label); font-size: 11px; }
+  #modelos { position: absolute; right: 12px; bottom: 10px; color: var(--fg-color-label); font-size: 11px; }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 
-  aside { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-  aside section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  aside { grid-area: lado; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  aside section { padding: 0 12px 12px; border-bottom: 1px solid var(--separador); }
   aside section.grow { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600;
-    display: flex; justify-content: space-between; }
+  /* Barras de título do painel lateral do OrcaSlicer (Impressora / Filamento / Processo) */
+  h2 { font-size: 14px; color: var(--fg-color-text); margin: 0 -12px 10px; padding: 8px 12px; font-weight: 700; background: var(--titulo-bg);
+    border-bottom: 1px solid var(--separador); display: flex; justify-content: space-between; align-items: center; }
+  h2 > span:last-child { font-size: 12px; font-weight: 400; color: var(--fg-color-label); }
   .cards { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; }
   .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid;
     grid-template-columns: 34px 1fr; gap: 10px; align-items: center; cursor: default; transition: border-color .15s; }
   .card:hover, .card.hl { border-color: var(--accent); }
-  .card .ico { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; background: #0f1113; }
+  .card .ico { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; background: var(--bg-color-alt); }
   .card .t { font-weight: 600; }
   .card .s { color: var(--muted); font-size: 12px; }
   .card .v { font-family: var(--mono); font-size: 12px; }
   .card .v.on { color: var(--ok); }
-  .lamp { width: 16px; height: 16px; border-radius: 50%; background: #333; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  .lamp { width: 16px; height: 16px; border-radius: 50%; background: var(--button-bg-normal); box-shadow: inset 0 0 0 1px rgba(127,127,127,.25); }
   .lamp.on { background: var(--c); box-shadow: 0 0 8px 2px var(--c); }
   .sw { display: flex; gap: 4px; margin-top: 4px; }
   .sw span { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
@@ -64,10 +72,10 @@
   .empty { color: var(--muted); font-size: 12px; }
   ul.avisos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 26vh; overflow: auto; }
   ul.avisos li { border-radius: 0 6px 6px 0; }
-  ul.avisos li { border-left: 3px solid var(--muted); padding: 2px 0 2px 8px; font-size: 12px; color: #cfccc5; }
+  ul.avisos li { border-left: 3px solid var(--muted); padding: 2px 0 2px 8px; font-size: 12px; color: var(--fg-color-label); }
   ul.avisos li.erro { border-left-color: var(--err); }
   ul.avisos li.aviso { border-left-color: var(--warn); }
-  ul.avisos li.info { border-left-color: var(--accent); }
+  ul.avisos li.info { border-left-color: var(--info-color); }
   ul.avisos li.loc { cursor: pointer; }
   ul.avisos li.loc:hover, ul.avisos li.sel { background: var(--panel2); color: var(--ink); }
   ul.avisos li .onde { color: var(--muted); font-size: 11px; display: block; }
@@ -79,11 +87,12 @@
   .card .v.err { color: var(--err); }
   #banner { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: 80%; display: none;
     background: rgba(60,18,16,.92); border: 1px solid var(--err); color: #ffd9d4; border-radius: 8px; padding: 8px 12px; font-size: 12px; }
-  .mini { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 8px;
-    font: 11px -apple-system, BlinkMacSystemFont, sans-serif; text-transform: none; letter-spacing: 0; cursor: pointer; }
-  .mini:hover { color: var(--ink); border-color: var(--muted); }
-  .mini.prim { color: #0e1a12; background: var(--ok); border-color: var(--ok); font-weight: 600; }
-  .mini.prim:hover { filter: brightness(1.1); }
+  /* Botões ButtonTypeWindow / ButtonStyleRegular|Confirm do OrcaSlicer (global.css) */
+  .mini { background: var(--button-bg-normal); color: var(--button-fg-text); border: 0; border-radius: 12px; height: 24px; line-height: 24px; padding: 0 11px;
+    font: 12px -apple-system, BlinkMacSystemFont, sans-serif; text-transform: none; letter-spacing: 0; cursor: pointer; }
+  .mini:hover { background: var(--button-bg-hover); }
+  .mini.prim { color: var(--button-fg-light); background: var(--main-color); font-weight: 600; }
+  .mini.prim:hover { background: var(--main-color-hover); }
   .mini:disabled { opacity: .5; cursor: default; }
   #ficheiro { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
   .card.entrada { cursor: pointer; }
@@ -95,16 +104,16 @@
   .card .analog { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
   .card .analog input { flex: 1; min-width: 0; accent-color: #c9a7ff; }
   .card .analog span { font-variant-numeric: tabular-nums; min-width: 52px; text-align: right; }
-  .card .bat { height: 6px; border-radius: 3px; background: #1d2733; margin: 5px 0 3px; overflow: hidden; }
-  .card .bat .nivel { height: 100%; background: #5fcf8a; }
-  .card .bat-ctl select { background: #111820; color: inherit; border: 1px solid #2a3542; border-radius: 4px; font-size: 11px; }
+  .card .bat { height: 6px; border-radius: 3px; background: var(--button-bg-normal); margin: 5px 0 3px; overflow: hidden; }
+  .card .bat .nivel { height: 100%; background: var(--ok); }
+  .card .bat-ctl select { background: var(--bg-color); color: inherit; border: 1px solid var(--border-color); border-radius: 4px; font-size: 11px; }
   .card .nota.err, .card .v.err .nota { color: #ff8a7a; }
   .card canvas.oled { display: block; width: 100%; max-width: 256px; aspect-ratio: 2 / 1; image-rendering: pixelated; border-radius: 3px; background: #06090c; border: 1px solid #1d2733; margin: 4px 0 2px; }
 
   #editor { position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel);
-    border-left: 1px solid var(--line); display: flex; flex-direction: column; box-shadow: -12px 0 30px rgba(0,0,0,.35); z-index: 5; }
+    border-left: 1px solid var(--line); display: flex; flex-direction: column; box-shadow: var(--menu-shadow); z-index: 5; }
   #editor[hidden] { display: none; }
-  #editor .topo { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  #editor .topo { padding: 12px 14px; border-bottom: 1px solid var(--separador); background: var(--titulo-bg); }
   #editor .topo h3 { margin: 0 0 2px; font-size: 13px; }
   #editor .topo .s { color: var(--muted); font-size: 12px; }
   #editor .lista { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
@@ -119,7 +128,7 @@
   .ext .campos { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px 8px; }
   .ext label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; min-width: 0; }
   .ext label.c2 { grid-column: span 2; } .ext label.c3 { grid-column: span 3; } .ext label.c6 { grid-column: span 6; }
-  .ext input, .ext select { background: #0f1113; color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px;
+  .ext input, .ext select { background: var(--bg-color); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px;
     font: 12px -apple-system, BlinkMacSystemFont, sans-serif; min-width: 0; width: 100%; -webkit-user-select: text; user-select: text; }
   .ext input:focus, .ext select:focus { outline: none; border-color: var(--accent); }
   .ext .acoes { display: flex; flex-direction: column; gap: 4px; }
@@ -132,20 +141,23 @@
 </head>
 <body>
 <div class="app">
-  <header>
-    <button class="mini" id="inicio" hidden title="Voltar à lista de projetos (para a simulação)">‹ Início</button>
-    <h1 id="nome">pcbsim</h1>
-    <span class="pill" id="mcu">MCU</span>
-    <span class="spacer"></span>
+  <div id="Barra">
+    <button class="Separador SoIcone" id="inicio" hidden title="Início: voltar à lista de projetos (para a simulação)"><img src="/orca/icones/tab_home_active.svg" alt=""></button>
+    <button class="Separador Sel" title="Simulação a correr"><img src="/orca/icones/tab_preview_active.svg" alt=""><span>Simular</span></button>
+    <div class="Lado"><span class="Projeto" id="nome">pcbsim</span><span class="pill" id="mcu">MCU</span></div>
+    <div class="Espaco"></div>
+    <div class="Lado">
+      <span class="pill" id="ficheiro" title="">sem ficheiro .pcb_sim</span>
+      <button class="BotaoBarra" id="abrir" hidden>Abrir…</button>
+      <span class="pill" id="tempo">0,0 s</span>
+      <span class="pill" id="estado">a ligar</span>
+      <button class="BotaoBarra" id="BotaoTema" title="Mudar entre tema escuro e claro"></button>
+    </div>
+  </div>
+  <main id="view">
     <div class="seg" id="vistas">
       <button data-v="iso" class="sel">3D</button><button data-v="topo">Topo</button><button data-v="baixo">Baixo</button>
     </div>
-    <span class="pill" id="ficheiro" title="">sem ficheiro .pcb_sim</span>
-    <button class="mini" id="abrir" hidden>Abrir…</button>
-    <span class="pill" id="tempo">0,0 s</span>
-    <span class="pill" id="estado">a ligar</span>
-  </header>
-  <main id="view">
     <div id="loading">A carregar a placa…</div>
     <div id="tip"></div>
     <div id="banner"></div>

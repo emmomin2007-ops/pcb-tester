@@ -204,3 +204,11 @@ atenuação e a resolução que o firmware escolher.
 
 Sem janela, para testes: `pcbsim simular pasta --sem-interface --entrada SW2=1@3 --entrada SW2=0@5`
 ou, para um analógico, `--entrada J3.1=2.5@2` (volts).
+
+## Código de terceiros
+
+- A interface usa código do [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
+  (**AGPL-3.0**) em `src/pcbsim/ui/orca/`: a lista e a licença estão em
+  `src/pcbsim/ui/orca/ORIGEM.md`. Para uso interno nada muda; quem receber a app tem de
+  receber também o código do pcbsim sob a AGPL-3.0.
+- three.js, occt-import-js e OCCT em `src/pcbsim/ui/vendor/` (licenças na mesma pasta).

@@ -321,7 +321,10 @@ def open_window(url: str, title: str, on_closed, api: "Janela | None" = None) ->
         import webview  # pywebview
     except ImportError:
         return False
-    win = webview.create_window(title, url, width=1440, height=900, min_size=(960, 620), background_color="#111214", js_api=api)
+    from . import estaticos
+
+    fundo = "#E7E7E7" if estaticos.tema() == "claro" else "#54545A"  # fundo da vista 3D do OrcaSlicer
+    win = webview.create_window(title, url, width=1440, height=900, min_size=(960, 620), background_color=fundo, js_api=api)
     if api is not None:
         api._win = win
     win.events.closed += on_closed

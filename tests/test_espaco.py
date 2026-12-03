@@ -125,7 +125,7 @@ def test_registar_pcb_sim_e_recentes(ambiente):
 
 def test_miniatura(ambiente):
     svg = espaco.miniatura(EX / "reles-4-canais" / "reles-4-canais.pcb_sim")
-    assert svg.startswith("<svg") and 'class="placa"' in svg and 'class="comp' in svg
+    assert svg.startswith("<svg") and 'mask id="furos"' in svg and 'fill="#1d5e36"' in svg and 'fill="#d8b25a"' in svg
     assert list((ambiente / "casa" / "miniaturas").glob("*.svg"))
     assert espaco.miniatura(ambiente / "nada.pcb_sim") is None
 
@@ -150,9 +150,17 @@ def test_servidor_inicio(ambiente, placa_ro):
     url = f"http://127.0.0.1:{httpd.server_address[1]}"
     try:
         st, html = _pedido(url, "/")
-        assert st == 200 and b"Importar projeto KiCad" in html
-        for f in ("/inicio.js", "/tema.css"):
-            assert _pedido(url, f)[0] == 200
+        assert st == 200 and b'id="FileList"' in html and b'data-tema="escuro"' in html
+        # A página do OrcaSlicer e o que ela usa (ui/orca/) são servidos; nada fora da lista.
+        for f in ("/orca/global.css", "/orca/home.css", "/orca/home.js", "/orca/i18n.js", "/orca/jquery-3.6.0.min.js",
+                  "/orca/img/i4.png", "/orca/icones/tab_home_active.svg", "/ponte.js", "/inicio.css", "/barra.css", "/sem-placa.svg"):
+            assert _pedido(url, f)[0] == 200, f
+        with urllib.request.urlopen(url + "/orca/img/i4.png") as r:
+            assert r.headers["Content-Type"] == "image/png"
+        for mau in ("/orca/LICENSE/..", "/orca/../espaco.py", "/../pyproject.toml", "/orca/nada.js"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(url + mau)
+            assert e.value.code == 404, mau
         st, j = _pedido(url, "/importar-kicad", {"pasta": str(placa_ro), "nome": "Placa A"})
         assert st == 200 and j["projeto"] == "placa-a" and j["projetos"][0]["nome"] == "Placa A"
         st, j = _pedido(url, "/importar-kicad", {"pasta": str(ambiente / "nada")})
@@ -166,6 +174,9 @@ def test_servidor_inicio(ambiente, placa_ro):
         assert j["projetos"][0]["aberto"]
         st, j = _pedido(url, "/remover", {"id": "placa-a"})
         assert j["projetos"] == []
+        _pedido(url, "/importar-kicad", {"pasta": str(placa_ro), "nome": "B"})
+        st, j = _pedido(url, "/limpar", {})
+        assert st == 200 and j["projetos"] == [] and list((ambiente / "placas").glob("*/*.pcb_sim"))  # ficheiros ficam
         # Só JSON: um formulário de um site qualquer não passa.
         req = urllib.request.Request(url + "/remover", b"id=x", {"Content-Type": "application/x-www-form-urlencoded"})
         with pytest.raises(urllib.error.HTTPError) as e:
@@ -201,3 +212,29 @@ def test_marcar_aberto_com_resumo_nao_le_o_kicad(ambiente, monkeypatch):
     esp.marcar_aberto(d / "blink.pcb_sim", {"erros": 2})
     assert esp.listar()[0]["placas"][0]["resumo"] == {**p["placas"][0]["resumo"], "erros": 2}
     assert len(esp.projetos) == 1
+
+
+def test_janela_da_simulacao_com_o_estilo_do_orca(ambiente):
+    from pcbsim import kicad_pcb
+    from pcbsim.board import Ambiente
+    from pcbsim.server import serve
+    from pcbsim.sim import Simulacao
+
+    esp = espaco.Espaco.carregar()
+    esp.definir_tema("claro")
+    esp.guardar()
+    placa = kicad_pcb.parse_pcb(EX / "blink" / "blink.kicad_pcb")
+    sim = Simulacao(Ambiente(None, [], []), Path("/nao/existe.bin"), qemu="/bin/true", placa=placa, nome="t")
+    httpd = serve(sim, port=0)
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        st, html = _pedido(url, "/")
+        assert st == 200 and b'data-tema="claro"' in html and b'id="Barra"' in html and b"/orca/global.css" in html
+        for f in ("/orca/global.css", "/barra.css", "/orca/icones/tab_home_active.svg", "/orca/icones/tab_preview_active.svg", "/app.js"):
+            assert _pedido(url, f)[0] == 200, f
+        st, j = _pedido(url, "/tema", {"tema": "escuro"})
+        assert st == 200 and espaco.Espaco.carregar().preferencias["tema"] == "escuro"
+        st, j = _pedido(url, "/tema", {"tema": "roxo"})
+        assert st == 400
+    finally:
+        httpd.shutdown()

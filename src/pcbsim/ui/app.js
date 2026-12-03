@@ -1304,6 +1304,18 @@ $("ed-como").addEventListener("click", async () => {
   if (f) guardarEditor(f);
 });
 $("abrir").addEventListener("click", () => window.pywebview.api.abrir());
+// Tema escuro/claro (o mesmo do Início, guardado no espaço de trabalho)
+function aplicarTema(t) {
+  const claro = t === "claro";
+  document.documentElement.dataset.tema = claro ? "claro" : "escuro";
+  $("BotaoTema").textContent = claro ? "Tema escuro" : "Tema claro";
+}
+aplicarTema(document.documentElement.dataset.tema);
+$("BotaoTema").addEventListener("click", () => {
+  const novo = document.documentElement.dataset.tema === "claro" ? "escuro" : "claro";
+  aplicarTema(novo);
+  fetch("/tema", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tema: novo }) }).catch(() => {});
+});
 $("inicio").addEventListener("click", () => window.pywebview.api.inicio());
 window.addEventListener("pywebviewready", () => { $("abrir").hidden = false; $("inicio").hidden = false; });
 
