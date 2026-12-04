@@ -6,13 +6,14 @@
 
 O que faz, por esta ordem:
 
-1. recebe o .pcb_sim do Finder (duplo clique ou arrastar para o ícone); aberta
-   sem ficheiro, mostra a janela Início (lista de projetos, importar do KiCad);
-2. mostra uma janela de progresso enquanto lê a placa e compila o firmware (a
-   primeira compilação pode descarregar a toolchain do PlatformIO ou o core
-   esp32 do arduino-cli);
-3. passa ao `pcbsim simular` de sempre, com a janela 3D;
-4. um erro aparece num alerta, e tudo o que o pcbsim escreve fica em
+1. recebe o .pcb_sim do Finder (duplo clique ou arrastar para o ícone); uma pasta
+   do KiCad sem .pcb_sim é primeiro importada para o espaço de trabalho;
+2. abre a janela única (janela.py): no Preparar desse projeto ou, aberta sem
+   ficheiro, no Início (lista de projetos, importar do KiCad). O separador Simular
+   compila o firmware (a primeira vez pode descarregar a toolchain do PlatformIO ou
+   o core esp32 do arduino-cli) e mostra a saída no Monitor série da própria janela;
+3. um .pcb_sim aberto no Finder com a janela aberta abre-se nela, no Preparar;
+4. um erro aparece num alerta ou na janela, e tudo o que o pcbsim escreve fica em
    ~/Library/Logs/pcbsim/pcbsim.log.
 
 Também corre fora do .app (`python -m pcbsim.app_mac [ficheiro]`), com as
@@ -29,7 +30,6 @@ import traceback
 from pathlib import Path
 
 REGISTO = Path.home() / "Library" / "Logs" / "pcbsim" / "pcbsim.log"
-URL_CORE_ESP32 = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 
 
 def recursos() -> Path | None:
@@ -62,16 +62,14 @@ def preparar_ambiente() -> None:
 
 
 class _Saida:
-    """stdout/stderr para o ficheiro de registo e, se houver, para a janela de progresso."""
+    """stdout/stderr para o ficheiro de registo (e para o Terminal, se houver)."""
 
     def __init__(self, ficheiro, original=None):
-        self.f, self.original, self.ouvinte = ficheiro, original, None
+        self.f, self.original = ficheiro, original
 
     def write(self, s):
         self.f.write(s)
         self.f.flush()
-        if self.ouvinte is not None and s:
-            self.ouvinte(s)
         if self.original is not None:
             try:
                 self.original.write(s)
@@ -98,48 +96,6 @@ def _redirecionar() -> list[_Saida]:
     return saidas
 
 
-def _correr(cmd: list[str], log) -> int:
-    """Corre um comando e passa a saída, linha a linha, ao `log`."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    for linha in p.stdout:
-        log(linha.rstrip())
-    return p.wait()
-
-
-def garantir_core_arduino(log=print) -> None:
-    """Instala o core esp32 do arduino-cli se faltar (só na primeira vez, uns minutos)."""
-    from . import firmware
-
-    cli = firmware.find_arduino_cli()
-    r = subprocess.run([cli, "core", "list"], capture_output=True, text=True)
-    if any(linha.split()[:1] == ["esp32:esp32"] for linha in r.stdout.splitlines()):
-        return
-    log("A instalar o core esp32 do Arduino (só da primeira vez; pode demorar alguns minutos)...")
-    for passo in (["core", "update-index"], ["core", "install", "esp32:esp32"]):
-        if _correr([cli, *passo, "--additional-urls", URL_CORE_ESP32], log) != 0:
-            raise firmware.FirmwareError("não consegui instalar o core esp32 do arduino-cli (ver o registo)")
-
-
-def compilar(alvo: str) -> str | None:
-    """Lê o projeto e compila o firmware. Devolve a imagem de flash, ou None se o
-    `simular` a deve tratar sozinho (já há flash no .pcb_sim, ou não há MCU)."""
-    from . import cli, firmware, kicad
-
-    cfg, sch, pcb, fw, usar_cobre = cli.carregar_projeto(alvo)
-    print(f"Projeto: {cfg.caminho or cfg.pasta}")
-    if cfg.flash and cfg.flash_path and cfg.flash_path.exists():
-        return None
-    nl = kicad.load(sch)
-    amb, _, _, _ = cli._build(nl, sch, usar_cobre, cfg, pcb)
-    if amb.mcu is None or fw is None:
-        return None  # o `simular` explica o que falta
-    if firmware.e_sketch(fw) and not (fw / "platformio.ini").exists():
-        garantir_core_arduino()
-    work = cfg.pasta / ".pcbsim"
-    work.mkdir(exist_ok=True)
-    return str(cli._build_flash(fw, cfg.env or None, work, amb.mcu.familia))
-
-
 def _no_espaco(alvo: str) -> str:
     """Uma pasta do KiCad sem .pcb_sim arrastada para o ícone é importada para o espaço
     de trabalho (a pasta da placa só é lida; os builds ficam em ~/Documents/pcbsim-placas)."""
@@ -156,61 +112,43 @@ def _no_espaco(alvo: str) -> str:
 
 
 def _ganchos_pywebview() -> None:
-    """Liga as janelas do pywebview (Início e simulação) ao .app.
-
-    - um .pcb_sim aberto no Finder com uma janela aberta: como o "Abrir…" da janela;
-    - os recomeços por execv (Abrir…, Início, escolher um projeto) voltam a passar
-      por aqui, para ter a janela de progresso da compilação.
-    """
+    """Um .pcb_sim aberto no Finder com a janela aberta abre-se nela (no Preparar)."""
     import objc
     import AppKit
     from webview.platforms import cocoa
 
-    from . import cli, inicio
-
-    janelas: list = []
-    for classe in (cli.Janela, inicio.Api):
-        original = classe.__init__
-
-        def init(self, *a, _original=original, **k):
-            _original(self, *a, **k)
-            janelas.append(self)
-
-        classe.__init__ = init
+    from . import inicio, janela
 
     def abrir_outro(self, _app, nomes):
         _app.replyToOpenOrPrint_(AppKit.NSApplicationDelegateReplySuccess)
-        if janelas and janelas[-1]._win is not None:
-            janelas[-1].reabrir = str(nomes[0])
-            janelas[-1]._win.destroy()
+        api = janela.api_atual
+        if api is None or api._win is None or not nomes:
+            return
+        alvo = str(nomes[0])
+
+        def trabalho():  # ler a placa demora: fora da thread do Cocoa
+            try:
+                api._abrir_ficheiro(_no_espaco(alvo))
+            except Exception as e:  # noqa: BLE001 — aparece na janela e no registo
+                traceback.print_exc()
+                api._mostrar_erro(inicio._mensagem(e))
+
+        threading.Thread(target=trabalho, daemon=True).start()
 
     objc.classAddMethods(cocoa.BrowserView.AppDelegate, [objc.selector(abrir_outro, selector=b"application:openFiles:", signature=b"v@:@@")])
-
-    os_execv = os.execv
-
-    def execv(exe, args):
-        if list(args[1:4]) == ["-m", "pcbsim", "simular"]:
-            args = [exe, "-m", "pcbsim.app_mac", *args[4:]]
-        elif list(args[1:4]) == ["-m", "pcbsim", "inicio"]:
-            args = [exe, "-m", "pcbsim.app_mac"]
-        os_execv(exe, args)
-
-    os.execv = execv
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     preparar_ambiente()
-    saidas = _redirecionar()
+    _redirecionar()
 
     import AppKit
     import Foundation
-    import objc
-    from PyObjCTools import AppHelper
 
     app = AppKit.NSApplication.sharedApplication()
     app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyRegular)
-    estado = {"ficheiros": [a for a in argv if not a.startswith("-psn_")], "flash": None, "erro": None, "fase": 1, "lancada": False, "feito": False}
+    estado = {"ficheiros": [a for a in argv if not a.startswith("-psn_")], "lancada": False}
 
     def parar():
         app.stop_(None)
@@ -239,21 +177,18 @@ def main(argv: list[str] | None = None) -> int:
         item.setSubmenu_(sub)
         app.setMainMenu_(barra)
 
-    # --- 1. que projeto abrir -------------------------------------------------
+    # --- 1. que projeto abrir (o Finder manda-o logo a seguir ao arranque) ------
     class Delegado(AppKit.NSObject):
         def application_openFiles_(self, _app, nomes):
             estado["ficheiros"] += [str(n) for n in nomes]
             _app.replyToOpenOrPrint_(AppKit.NSApplicationDelegateReplySuccess)
-            if estado["lancada"] and estado["fase"] == 1:  # ao arrancar, o applicationDidFinishLaunching_ é que pára
+            if estado["lancada"]:
                 parar()
 
         def applicationDidFinishLaunching_(self, _n):
             # Com um ficheiro do Finder, o application:openFiles: chega antes disto.
             estado["lancada"] = True
-            if estado["ficheiros"]:
-                parar()
-                return
-            parar()  # sem ficheiro: a janela Início (lista de projetos) escolhe
+            parar()
 
         def applicationShouldTerminate_(self, _app):
             return AppKit.NSTerminateNow
@@ -263,103 +198,24 @@ def main(argv: list[str] | None = None) -> int:
     menu()
     app.run()
     _ganchos_pywebview()
-    if not estado["ficheiros"]:
-        from . import inicio
-
-        return inicio.main()  # escolhido um projeto, recomeça (execv) com esse ficheiro
-    alvo = estado["ficheiros"][-1]
-    try:
-        alvo = _no_espaco(alvo)
-    except Exception as e:  # noqa: BLE001
-        alerta("O pcbsim não conseguiu importar o projeto", f"{type(e).__name__}: {e}")
-        return 1
-
-    # --- 2. janela de progresso e compilação ----------------------------------
-    janela = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-        Foundation.NSMakeRect(0, 0, 620, 360),
-        AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskMiniaturizable,
-        AppKit.NSBackingStoreBuffered,
-        False,
-    )
-    janela.setTitle_(f"pcbsim — {Path(alvo).stem}")
-    janela.center()
-    vista = janela.contentView()
-    rotulo = AppKit.NSTextField.labelWithString_(f"A preparar {Path(alvo).name}: ler a placa e compilar o firmware…")
-    rotulo.setFrame_(Foundation.NSMakeRect(20, 318, 580, 22))
-    vista.addSubview_(rotulo)
-    barra = AppKit.NSProgressIndicator.alloc().initWithFrame_(Foundation.NSMakeRect(20, 294, 580, 16))
-    barra.setIndeterminate_(True)
-    barra.startAnimation_(None)
-    vista.addSubview_(barra)
-    rolar = AppKit.NSScrollView.alloc().initWithFrame_(Foundation.NSMakeRect(20, 20, 580, 264))
-    rolar.setHasVerticalScroller_(True)
-    rolar.setBorderType_(AppKit.NSBezelBorder)
-    texto = AppKit.NSTextView.alloc().initWithFrame_(Foundation.NSMakeRect(0, 0, 580, 264))
-    texto.setEditable_(False)
-    texto.setFont_(AppKit.NSFont.monospacedSystemFontOfSize_weight_(11, 0))
-    rolar.setDocumentView_(texto)
-    vista.addSubview_(rolar)
-
-    def acrescentar(s: str):
-        def _f():
-            texto.textStorage().appendAttributedString_(
-                Foundation.NSAttributedString.alloc().initWithString_attributes_(s, {AppKit.NSFontAttributeName: texto.font()})
-            )
-            texto.scrollRangeToVisible_((texto.string().length(), 0))
-
-        AppHelper.callAfter(_f)
-
-    for s in saidas:
-        s.ouvinte = acrescentar
-
-    def trabalho():
+    alvo = estado["ficheiros"][-1] if estado["ficheiros"] else None
+    if alvo is not None:
         try:
-            estado["flash"] = compilar(alvo)
-        except SystemExit as e:
-            estado["erro"] = str(e.code) if e.code not in (None, 0) else None
-        except Exception as e:  # noqa: BLE001 — tudo vai para o alerta e para o registo
+            alvo = _no_espaco(alvo)
+        except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            estado["erro"] = f"{type(e).__name__}: {e}"
-        estado["feito"] = True
-        # Um stop_ que chegasse depois desta fase parava o ciclo do pywebview e fechava a simulação.
-        AppHelper.callAfter(lambda: estado["fase"] == 2 and parar())
+            alerta("O pcbsim não conseguiu importar o projeto", f"{type(e).__name__}: {e}")
+            alvo = None
 
-    janela.makeKeyAndOrderFront_(None)
-    app.activateIgnoringOtherApps_(True)
-    estado["fase"] = 2
-    threading.Thread(target=trabalho, daemon=True).start()
-    while not estado["feito"]:
-        app.run()
-    estado["fase"] = 3
-    for s in saidas:
-        s.ouvinte = None
-    janela.orderOut_(None)
-    if estado["erro"]:
-        alerta("O pcbsim não conseguiu preparar a simulação", estado["erro"])
-        return 1
+    # --- 2. a janela única (Início, Preparar, Simular) ---------------------------
+    from . import janela
 
-    # --- 3. a simulação, com a janela 3D do pywebview --------------------------
-    from . import cli
-
-    pedido = ["simular", alvo] + (["--flash", estado["flash"]] if estado["flash"] else [])
     try:
-        codigo = cli.main(pedido)
-    except SystemExit as e:
-        codigo = e.code if isinstance(e.code, int) else 1
-        if not isinstance(e.code, int) and e.code:
-            alerta("O pcbsim não conseguiu abrir a simulação", str(e.code))
-            return 1
+        return janela.main(alvo, inicio_se_falhar=True) or 0
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         alerta("O pcbsim parou com um erro", f"{type(e).__name__}: {e}")
         return 1
-    if codigo not in (0, None):
-        try:
-            cauda = "\n".join(REGISTO.read_text(encoding="utf-8").splitlines()[-15:])
-        except OSError:
-            cauda = ""
-        alerta("A simulação terminou com erro", cauda)
-    return codigo or 0
 
 
 if __name__ == "__main__":

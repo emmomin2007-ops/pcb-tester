@@ -1,20 +1,48 @@
-# App: projetos e janela Início
+# App: projetos e janela única (Início · Preparar · Simular)
 
-A app deixa de abrir só um ficheiro de cada vez: tem uma janela **Início** com a
-lista dos projetos, importa projetos do KiCad e ficheiros `.pcb_sim`, e passa daí à
-simulação de sempre. Continua a ser uma janela nativa (pywebview), nunca o browser.
+A app é uma janela só (pywebview, nunca o browser) com três separadores, como no
+OrcaSlicer:
+
+- **Início**: a lista dos projetos; importa projetos do KiCad e ficheiros `.pcb_sim`.
+  Escolher um projeto lê-o (KiCad, cobre, placa 3D) e passa ao Preparar.
+- **Preparar**: a placa em 3D, a verificação do cobre e os periféricos, **sem
+  compilar nem arrancar o QEMU**. Editam-se os periféricos externos (**Editar**),
+  importam-se modelos 3D e escolhe-se o estado das entradas no arranque: o que se
+  muda nos cartões (interruptores, potenciómetros, carga da bateria, sensores,
+  tensões e falhas do sistema de tração, mensagens do nó CAN) passa à simulação
+  antes de o firmware arrancar. A energia mostrada é a do instante 0.
+- **Simular**: compila o firmware (a saída aparece no Monitor série; a compilação
+  usa `.pcbsim/pio` na pasta do projeto, nunca a do firmware) e corre-o no QEMU.
+  Um erro de compilação, ou o QEMU em falta, volta ao Preparar com a mensagem. Voltar
+  ao **Preparar** para a simulação (ou deixa para trás a compilação em curso).
+
+Ir ao Início não fecha o projeto nem para a simulação: os separadores Preparar e
+Simular do Início voltam a ele sem o ler outra vez. Abrir outro projeto (na lista,
+com **Abrir…** ou no Finder) fecha o anterior; abrir o mesmo da lista volta a lê-lo
+(por exemplo, depois de mudar a placa no KiCad).
 
 ```sh
-pcbsim inicio                                   # janela Início
+pcbsim inicio                                   # a janela, no Início
+pcbsim simular PROJETO --preparar               # a janela, no Preparar do projeto
+pcbsim simular PROJETO                          # a janela, já a compilar e a simular
 pcbsim projetos                                 # lista no terminal
 pcbsim projetos --importar-kicad PASTA [--firmware PASTA_FW] [--nome NOME]
 pcbsim projetos --importar FICHEIRO.pcb_sim
 pcbsim projetos --remover ID                    # só tira da lista
 ```
 
-O PCBSim.app aberto sem ficheiro mostra o Início (antes perguntava qual abrir).
-Uma pasta do KiCad arrastada para o ícone é importada para o espaço de trabalho
-antes de compilar. Na janela da simulação, **‹ Início** volta à lista.
+O PCBSim.app aberto sem ficheiro mostra o Início; com um `.pcb_sim` (duplo clique),
+o Preparar desse projeto. Uma pasta do KiCad arrastada para o ícone é importada para
+o espaço de trabalho primeiro.
+
+**Por dentro** (`src/pcbsim/janela.py`): um processo e dois servidores locais (só
+127.0.0.1), o do Início (`inicio.py`) e o do projeto aberto (`server.py`), e a
+janela passa de uma página à outra. A `Aplicacao` guarda o projeto aberto e a fase
+("preparar", "a compilar", "simular"); no Preparar a simulação "atual" é uma
+`sim.Preparacao` (os mesmos modelos da `Simulacao`, sem QEMU) e o servidor segue a
+que estiver ativa. Cada simulação tem uma cópia do ambiente, por isso uma bateria
+descarregada numa corrida não passa à seguinte. Eventos para a página: `fase` e
+`compilacao`, além dos de sempre; `POST /fase {"fase": "preparar"|"simular"}`.
 
 ## Onde ficam as coisas
 
@@ -23,7 +51,7 @@ antes de compilar. Na janela da simulação, **‹ Início** volta à lista.
 | Índice dos projetos e preferências (tema) | `~/.pcbsim/espaco.json` |
 | Miniaturas das placas (cache) | `~/.pcbsim/miniaturas/` |
 | Projeto importado do KiCad | `~/Documents/pcbsim-placas/<id>/<id>.pcb_sim` |
-| Builds desse projeto | `~/Documents/pcbsim-placas/<id>/.pcbsim/` |
+| Builds desse projeto (e o espaço de trabalho do PlatformIO, `pio/`) | `~/Documents/pcbsim-placas/<id>/.pcbsim/` |
 | `.pcb_sim` acrescentado com "Abrir ficheiro" | onde já estava (não é copiado) |
 
 Importar do KiCad **nunca escreve na pasta do KiCad nem na do firmware**: o
@@ -69,7 +97,8 @@ A interface usa o código do **OrcaSlicer** (a pedido do Rafael), em `src/pcbsim
   `ui/ponte.js` recebe as mesmas mensagens e manda-as ao servidor do Início
   (`inicio.py`) e aos diálogos da janela (pywebview). Os textos em português estão
   em `ponte.js` (`ORCA_UI_STRINGS`, que o `i18n.js` do OrcaSlicer usa).
-- **Barra de separadores** (Início / Simular) e **cores das janelas**: `ui/barra.css`,
+- **Barra de separadores** (Início / Preparar / Simular, com os ícones do OrcaSlicer) e
+  **cores das janelas**: `ui/barra.css`,
   com os valores do C++ do OrcaSlicer (barra `#3B4446`, separador escolhido `#009688`,
   fundo da vista 3D `#E7E7E7` / `#54545A`, títulos do painel lateral).
 - **Janela da simulação**: painel lateral à esquerda como no OrcaSlicer, com as barras
@@ -88,10 +117,7 @@ sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
 
 ## Próximas fatias (proposta)
 
-1. **Separadores Preparar / Simular na mesma janela.** Hoje o Início e a simulação
-   são processos seguidos (execv). Juntar numa só janela: *Preparar* mostra a placa
-   em 3D, a verificação do cobre e o editor dos periféricos sem arrancar o QEMU;
-   *Simular* corre o firmware.
+1. ~~Separadores Preparar / Simular na mesma janela~~: feito (ver acima).
 2. **Painel lateral em árvore** (como a lista de objetos de um slicer): placas do
    projeto, componentes por tipo, periféricos externos; seleção ligada à vista 3D.
 3. **Multi-placa** (ver acima).

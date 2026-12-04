@@ -1468,7 +1468,78 @@ async function recarregarEstado() {
   renderAvisos(s);
   markers.clear();
   buildMarkers(s.avisos);
+  return s;
 }
+
+// ---------------------------------------------------------------------------
+// Separadores da janela única: Início · Preparar · Simular (janela.py)
+//
+// Preparar: a placa, o cobre e os periféricos sem o QEMU; as entradas mudadas aqui
+// são o estado no arranque. Simular: compila (a saída aparece no Monitor série) e
+// corre. O servidor diz a fase em /estado e avisa as mudanças (evento "fase").
+
+let fase = "simular"; // "preparar" | "a compilar" | "simular"
+let comFases = false; // false: uma simulação só (serve(sim)), sem Início nem Preparar
+let urlInicio = "";
+
+const primeiraLinha = (t) => String(t).split("\n")[0];
+
+function mostrarErro(texto) {
+  const b = $("banner");
+  if (texto) {
+    b.textContent = "Não deu para simular: " + primeiraLinha(texto);
+    b.dataset.tipo = "erro";
+    b.style.display = "block";
+  } else if (b.dataset.tipo === "erro") {
+    b.style.display = "none";
+    b.dataset.tipo = "";
+  }
+}
+window.pcbsimErro = (texto) => { mostrarErro(texto); addSerial("Erro: " + texto); };
+
+function mostrarFase(f, erro) {
+  fase = f;
+  const preparar = f === "preparar";
+  $("sep-preparar").classList.toggle("Sel", preparar);
+  $("sep-simular").classList.toggle("Sel", !preparar);
+  $("sep-simular").title = preparar ? "Simular: compila o firmware e corre-o no QEMU" : "A simular (Preparar para parar)";
+  $("dica-preparar").hidden = !preparar;
+  $("tempo").hidden = f !== "simular";
+  $("serie").dataset.vazio = preparar ? "O firmware ainda não corre. Carrega em Simular para o compilar e arrancar."
+    : f === "a compilar" ? "A compilar o firmware…" : "";
+  const e = $("estado");
+  if (preparar) { e.textContent = "a preparar"; e.className = "pill preparar"; }
+  else if (f === "a compilar") { e.textContent = "a compilar…"; e.className = "pill ocupado"; }
+  mostrarErro(erro || "");
+}
+
+async function aoMudarFase(d) {
+  const antes = fase;
+  if (d.fase === "a compilar") $("serie").textContent = "";
+  mostrarFase(d.fase, d.erro);
+  if (d.erro) addSerial("Erro: " + d.erro);
+  if (d.fase === "a compilar" || (d.fase === antes && !d.erro)) return;
+  // Preparar novo ou simulação nova: outros cartões, outros avisos.
+  const s = await recarregarEstado();
+  if (fase === "simular") {
+    addSerial("── firmware a correr ──");
+    setRunning(s.a_correr);
+    if (s.alimentacao) setUnpowered(s.alimentacao);
+  }
+}
+
+async function pedirFase(f) {
+  try {
+    const r = await fetch("/fase", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fase: f }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.erro) mostrarErro(j.erro || `erro ${r.status}`);
+  } catch (err) {
+    mostrarErro(String(err));
+  }
+}
+
+$("sep-preparar").addEventListener("click", () => { if (comFases && fase !== "preparar") pedirFase("preparar"); });
+$("sep-simular").addEventListener("click", () => { if (comFases && fase === "preparar") pedirFase("simular"); });
 
 $("editar").addEventListener("click", abrirEditor);
 $("sm-fechar").addEventListener("click", () => ($("sem-modelo").hidden = true));
@@ -1484,7 +1555,11 @@ $("ed-como").addEventListener("click", async () => {
   const f = await window.pywebview.api.guardar_como();
   if (f) guardarEditor(f);
 });
-$("abrir").addEventListener("click", () => window.pywebview.api.abrir());
+$("abrir").addEventListener("click", async () => {
+  const r = await window.pywebview.api.abrir();
+  if (r && r.ir) location.href = r.ir; // o projeto novo já está no Preparar
+  else if (r && r.erro) window.pcbsimErro(r.erro);
+});
 // Tema escuro/claro (o mesmo do Início, guardado no espaço de trabalho)
 function aplicarTema(t) {
   const claro = t === "claro";
@@ -1497,8 +1572,13 @@ $("BotaoTema").addEventListener("click", () => {
   aplicarTema(novo);
   fetch("/tema", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tema: novo }) }).catch(() => {});
 });
-$("inicio").addEventListener("click", () => window.pywebview.api.inicio());
-window.addEventListener("pywebviewready", () => { $("abrir").hidden = false; $("inicio").hidden = false; });
+$("inicio").addEventListener("click", () => { if (urlInicio) location.href = urlInicio; });
+function ligarApi() {
+  $("abrir").hidden = !temApi();
+  const api = temApi() && window.pywebview.api;
+  if (api && typeof api.titulo === "function") api.titulo(document.title);
+}
+window.addEventListener("pywebviewready", ligarApi);
 
 // ---------------------------------------------------------------------------
 // Câmara
@@ -1590,9 +1670,10 @@ function setRunning(on, texto) {
 }
 
 function setUnpowered(motivo) {
-  setRunning(false, "sem alimentação");
+  if (fase === "simular") setRunning(false, "sem alimentação");
   const b = $("banner");
   b.textContent = "A placa não arranca: " + motivo;
+  b.dataset.tipo = "energia";
   b.style.display = "block";
 }
 
@@ -1700,11 +1781,19 @@ function renderAvisos(s) {
 }
 
 async function init() {
+  const pedido = new URLSearchParams(location.search).get("fase"); // vindo do Início: ?fase=simular
+  if (pedido) history.replaceState(null, "", location.pathname);
   const [pcb, s] = await Promise.all([fetch("/placa").then((r) => r.json()), fetch("/estado").then((r) => r.json())]);
+  comFases = !!s.fase;
+  urlInicio = s.inicio || "";
+  if (s.fase === "inicio" && urlInicio) { location.href = urlInicio; return; } // nenhum projeto aberto
   $("nome").textContent = s.nome || "pcbsim";
   $("mcu").textContent = s.mcu ? `${s.mcu_ref} · ${s.mcu}` : "sem MCU";
   document.title = s.nome ? `${s.nome} — pcbsim` : "pcbsim";
-  setRunning(s.a_correr);
+  $("sep-preparar").hidden = !comFases;
+  $("inicio").hidden = !urlInicio;
+  if (comFases) mostrarFase(s.fase, s.erro);
+  else setRunning(s.a_correr);
 
   if (pcb && pcb.contorno) {
     buildBoard(pcb);
@@ -1728,24 +1817,30 @@ async function init() {
   if (pcb && pcb.contorno) buildMarkers(s.avisos);
   if (pcb && pcb.componentes) loadModels(pcb);
   if (s.alimentacao) setUnpowered(s.alimentacao);
+  if (comFases && s.fase !== "simular") (s.registo || []).forEach(addSerial); // a compilação (ou a última, se falhou)
+  if (s.erro) addSerial("Erro: " + s.erro);
   s.serie.forEach(addSerial);
   carregarConfig().catch(() => {});
-  if (temApi()) { $("abrir").hidden = false; $("inicio").hidden = false; }
+  ligarApi();
 
   const es = new EventSource("/eventos");
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
-    $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
+    if (ev.tipo === "fase") { aoMudarFase(ev.dados); return; }
+    if (ev.tipo === "compilacao") { addSerial(ev.dados.linha); return; }
+    if (fase === "simular") $("tempo").textContent = ev.t.toFixed(1).replace(".", ",") + " s";
     if (ev.tipo === "periferico") applyCard(ev.dados);
     else if (ev.tipo === "serie") addSerial(ev.dados.linha);
     else if (ev.tipo === "config") recarregarEstado();
-    else if (ev.tipo === "sistema") {
+    else if (ev.tipo === "sistema" && fase === "simular") {
       if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
       else if (ev.dados.estado === "brownout") setRunning(false, "brownout");
       else setRunning(ev.dados.estado === "a correr");
     }
   };
-  es.onerror = () => { if (!s.alimentacao) setRunning(false); };
+  es.onerror = () => { if (!s.alimentacao && fase === "simular") setRunning(false); };
+  if (comFases && pedido === "simular" && s.fase === "preparar") pedirFase("simular");
+  else if (comFases && pedido === "preparar" && s.fase !== "preparar") pedirFase("preparar");
   window.__pcbsimReady = true;
 }
 

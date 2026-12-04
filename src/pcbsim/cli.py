@@ -204,7 +204,7 @@ class Editor:
     def __init__(self, cfg, nl, sch: Path, pcb: Path | None, usar_cobre: bool, usada, amb):
         self.cfg, self.nl, self.sch, self.pcb, self.usar_cobre = cfg, nl, sch, pcb, usar_cobre
         self.usada, self.amb = usada, amb
-        self.lock = __import__("threading").Lock()
+        self.lock = threading.Lock()
 
     def estado(self) -> dict:
         from . import perifericos, projeto_sim
@@ -256,102 +256,35 @@ def cmd_importar(args) -> int:
     return 0
 
 
-def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "esp32") -> Path:
+def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "esp32", log=print, saida=None) -> Path:
+    """Compila o firmware e devolve a imagem de flash. Tudo o que se gera fica em `out_dir`
+    (o PlatformIO trabalha em `out_dir/pio`): a pasta do firmware só é lida.
+    `saida` recebe a saída do compilador linha a linha (a janela mostra-a)."""
     if firmware.e_sketch(fw_dir) and not (fw_dir / "platformio.ini").exists():
         from . import qemu
 
         fqbn, notas = firmware.fqbn_para_simular(env, familia, usb=familia == "esp32s3" and qemu.tem_usbjtag(qemu.find_qemu()))
         for n in notas:
-            print(f"Nota: {n}")
-        flash = firmware.build_arduino(fw_dir, fqbn, out_dir / "arduino")
-        print(f"Imagem de flash: {flash}")
+            log(f"Nota: {n}")
+        flash = firmware.build_arduino(fw_dir, fqbn, out_dir / "arduino", log=log, saida=saida)
+        log(f"Imagem de flash: {flash}")
         return flash
-    b = firmware.build(fw_dir, env)
+    b = firmware.build(fw_dir, env, log=log, saida=saida, pasta=out_dir / "pio")
     out_dir.mkdir(parents=True, exist_ok=True)
     flash = firmware.merge_flash(b.images, out_dir / "flash.bin")
-    print(f"Firmware: {b.elf}")
-    print(f"Imagem de flash: {flash}")
+    log(f"Firmware: {b.elf}")
+    log(f"Imagem de flash: {flash}")
     return flash
 
 
 def cmd_compilar(args) -> int:
-    fw = Path(args.firmware)
-    _build_flash(fw, args.env, fw / ".pcbsim")
+    from . import espaco
+
+    fw = Path(args.firmware).resolve()
+    # Como na simulação, nada se escreve na pasta do firmware.
+    saida = Path(args.saida) if args.saida else espaco.casa() / "compilar" / fw.name
+    _build_flash(fw, args.env, saida.resolve())
     return 0
-
-
-INICIO = "::inicio"  # Janela.reabrir: voltar à lista de projetos
-
-
-class Janela:
-    """Funções da janela chamadas pelo JavaScript (pywebview js_api): diálogos de ficheiros."""
-
-    def __init__(self, editor: "Editor", sim):
-        self._editor, self._sim, self._win = editor, sim, None
-        self.reabrir: str | None = None
-
-    def inicio(self) -> bool:
-        """Volta à janela Início (lista de projetos), num processo novo."""
-        self.reabrir = INICIO
-        self._win.destroy()
-        return True
-
-    def guardar_como(self) -> str:
-        import webview
-
-        cfg = self._editor.cfg
-        r = self._win.create_file_dialog(
-            webview.SAVE_DIALOG, directory=str(cfg.pasta), save_filename=f"{cfg.nome or 'projeto'}.pcb_sim", file_types=("Projeto pcbsim (*.pcb_sim)",)
-        )
-        if not r:
-            return ""
-        return r if isinstance(r, str) else r[0]
-
-    def abrir(self) -> str:
-        import webview
-
-        r = self._win.create_file_dialog(
-            webview.OPEN_DIALOG, directory=str(self._editor.cfg.pasta), file_types=("Projeto pcbsim (*.pcb_sim)", "Todos os ficheiros (*.*)")
-        )
-        if not r:
-            return ""
-        self.reabrir = r if isinstance(r, str) else r[0]
-        self._win.destroy()
-        return self.reabrir
-
-    def importar_modelo3d(self, ref: str) -> dict:
-        """Escolhe um modelo STEP ou VRML para o componente `ref` e guarda-o na biblioteca
-        do utilizador, associado ao footprint (vale para todas as placas com esse
-        footprint). Devolve os modelos dos componentes que mudaram, para a janela os pôr."""
-        import webview
-
-        from . import modelos3d
-
-        placa = self._sim.placa or {}
-        fp = next((c for c in placa.get("componentes", []) if c.get("ref") == ref), None)
-        if fp is None:
-            return {"erro": f"não há {ref} na placa"}
-        r = self._win.create_file_dialog(webview.OPEN_DIALOG, file_types=("Modelos 3D (*.step;*.stp;*.wrl)", "Todos os ficheiros (*.*)"))
-        if not r:
-            return {}
-        origem = r if isinstance(r, str) else r[0]
-        cfg = self._editor.cfg
-        try:
-            if fp.get("lib"):
-                a = modelos3d.importar(origem, footprint=fp["lib"], substituir=True)
-            elif cfg.caminho and cfg.caminho.exists():
-                a = modelos3d.importar(origem, ref=ref, pasta_projeto=cfg.pasta, substituir=True)
-            else:
-                return {"erro": f"o {ref} não tem footprint: guarda primeiro o projeto (.pcb_sim) para associar o modelo à referência"}
-        except modelos3d.ErroModelo as e:
-            return {"erro": str(e)}
-        mudaram = _modelos_associados(placa, cfg, self._editor.nl, self._editor.sch, mostrar=False)
-        print(f"Modelo 3D importado: {a.descrever()}")
-        res = {"associacao": a.descrever(), "componentes": {c["ref"]: c["modelos"] for c in placa["componentes"] if c["ref"] in mudaram}}
-        if (fp.get("modelos") or [{}])[0].get("ficheiro") != str(a.caminho):
-            res["aviso"] = (f"o modelo ficou na tua biblioteca, mas o {ref} usa outro, associado na biblioteca do projeto "
-                            f"({modelos3d.dir_projeto(cfg.pasta) / modelos3d.TOML})")
-        return res
 
 
 def _modelos_associados(placa: dict, cfg, nl, sch: Path, mostrar: bool = True) -> list[str]:
@@ -364,23 +297,6 @@ def _modelos_associados(placa: dict, cfg, nl, sch: Path, mostrar: bool = True) -
         for e in ass.erros:
             print(f"Aviso: modelos 3D: {e}")
     return modelos3d.aplicar(placa, cfg.pasta, modelos3d.mpns(nl, sch.parent), ass)
-
-
-def open_window(url: str, title: str, on_closed, api: "Janela | None" = None) -> bool:
-    """Abre a janela da app (pywebview). Devolve False se o pywebview não estiver instalado."""
-    try:
-        import webview  # pywebview
-    except ImportError:
-        return False
-    from . import estaticos
-
-    fundo = "#E7E7E7" if estaticos.tema() == "claro" else "#54545A"  # fundo da vista 3D do OrcaSlicer
-    win = webview.create_window(title, url, width=1440, height=900, min_size=(960, 620), background_color=fundo, js_api=api)
-    if api is not None:
-        api._win = win
-    win.events.closed += on_closed
-    webview.start()  # bloqueia até a janela fechar (tem de correr na thread principal no macOS)
-    return True
 
 
 def carregar_projeto(alvo: str | Path, so_esquema: bool = False):
@@ -480,88 +396,9 @@ def passo_automatico_ms(amb) -> float:
     return 1.0 if any(p.tipo in rapidos for p in amb.perifericos) else 5.0
 
 
-def cmd_simular(args) -> int:
-    from .sim import Simulacao
-
-    cfg, sch, pcb, fw, usar_cobre = carregar_projeto(args.projeto, args.so_esquema)
-    proj = cfg.pasta
-    work = proj / ".pcbsim"
-    work.mkdir(exist_ok=True)
-
-    nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
-    amb, ver, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
-    _print_ambiente(nl, amb, ver)
-    _indexar(nl, sch, amb)
-    if cfg.caminho and cfg.caminho.exists() and not args.sem_interface:
-        _marcar_recente(cfg.caminho, nl, amb, ver)
-    (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if amb.mcu is None:
-        return 1
-    editor = Editor(cfg, nl, sch, pcb, usar_cobre, usada, amb)
-
-    placa = None
-    pcb = pcb or find_pcb(sch)
-    if pcb:
-        from . import kicad_pcb
-
-        placa = kicad_pcb.parse_pcb(pcb)
-        print(f"Placa: {pcb.name} ({len(placa['componentes'])} componentes)")
-        assoc = _modelos_associados(placa, cfg, nl, sch)
-        if assoc:
-            print(f"Modelos 3D associados à mão: {len(assoc)} componente(s)")
-    elif not args.sem_interface:
-        print("Aviso: não há .kicad_pcb ao lado do esquemático; a vista 3D fica vazia.")
-
-    if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
-        args.flash = str(cfg.flash_path)
-    args.env = args.env or cfg.env or None
-    if not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))):
-        raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or proj}")
-    flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
-    aviso_qemu = qemu.aviso_patch(qemu.find_qemu())
-    if aviso_qemu:
-        print(f"Aviso: {aviso_qemu}")
-        amb.avisos.insert(0, board.Aviso("aviso", aviso_qemu[0].upper() + aviso_qemu[1:], [], "qemu"))
-    passo_s = None
-    if not args.tempo_real:
-        if qemu.tem_relogio(qemu.find_qemu()):
-            passo_s = (args.passo_ms or passo_automatico_ms(amb)) / 1000
-    if args.deterministico and passo_s is None:
-        print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
-    sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
-                    icount=bool(args.deterministico and passo_s), ritmo_real=not args.sem_interface)
-
-    ultimo_texto: dict[str, str] = {}
-
-    def show(ev):
-        if ev.tipo == "periferico":
-            d = ev.dados
-            if d.get("i2c") and ultimo_texto.get(d["ref"]) == d["texto"]:
-                return  # o ecrã muda de imagem a toda a hora: só se mostram as mudanças de estado
-            ultimo_texto[d["ref"]] = d["texto"]
-            print(f"[{ev.t:7.3f}s] {d['ref']} {d['texto']}")
-        elif ev.tipo == "sistema" and ev.dados.get("estado") == "brownout":
-            print(f"[{ev.t:7.3f}s] BROWNOUT: {ev.dados.get('motivo', '')}")
-        elif ev.tipo == "serie" and args.serie:
-            print(f"[{ev.t:7.3f}s] série: {ev.dados['linha']}")
-
-    sim.listeners.append(show)
-    httpd = None
-    janela_api = None
-    import signal
-
-    def _terminar(*_):  # kill <pid>: arrumar como no Ctrl+C (o QEMU não pode ficar a correr)
-        raise KeyboardInterrupt
-
-    # Com a janela, a thread principal fica no ciclo do Cocoa e um handler em Python
-    # nunca corria: aí deixa-se o SIGTERM terminar o processo e a vigia do QEMU
-    # (qemu.QemuRunner._vigia) para o QEMU logo a seguir.
-    if args.sem_interface:
-        signal.signal(signal.SIGTERM, _terminar)
-    if args.acelerar_bateria and getattr(amb, "energia", None) is not None:
-        amb.energia.acelerar = args.acelerar_bateria
-    for txt in args.entrada or []:
-        # --entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)
+def agendar_entradas(sim, entradas: list[str]) -> None:
+    """--entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)."""
+    for txt in entradas or []:
         try:
             ref, resto = txt.split("=", 1)
             valor, quando = resto.rsplit("@", 1)
@@ -583,25 +420,98 @@ def cmd_simular(args) -> int:
         else:
             val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
         sim.agendar(atraso, ref, val)
-    sim.start()
+
+
+def avisos_do_arranque(sim, tempo_real: bool = False) -> None:
+    """O que o terminal mostra depois de o QEMU arrancar."""
     if sim.runner.proc is not None:
-        sem_relogio = not args.tempo_real and not sim.runner.passos
+        sem_relogio = not tempo_real and not sim.runner.passos
         print(f"Relógio: {sim.relogio()}" + (" (este QEMU não tem o relógio do pcbsim; corre `pcbsim instalar-qemu --compilar`)" if sem_relogio else ""))
     if not sim.runner.entradas and any(hasattr(m, "nivel") for m in sim.models) and sim.runner.proc is not None:
         print("Aviso: este QEMU não recebe entradas; o firmware não vê os botões. Corre `pcbsim instalar-qemu --compilar`.")
-    try:
-        if not args.sem_interface:
-            from .server import serve
 
-            httpd = serve(sim, port=args.porta, editor=editor)
-            url = f"http://127.0.0.1:{httpd.server_address[1]}/"
-            janela_api = Janela(editor, sim)
-            if not open_window(url, f"{cfg.nome or proj.name} — pcbsim", lambda: sim.stop(), janela_api):
-                print("A janela precisa do pywebview: pip install pywebview", file=sys.stderr)
-                print(f"(Enquanto isso, a interface está em {url})")
-                while sim.runner.running():
-                    time.sleep(0.2)
-        elif args.duracao:
+
+def mostrar_eventos(serie: bool = False):
+    """Ouvinte que escreve no terminal as mudanças dos periféricos (e a porta série, com `serie`)."""
+    ultimo_texto: dict[str, str] = {}
+
+    def show(ev):
+        if ev.tipo == "periferico":
+            d = ev.dados
+            if d.get("i2c") and ultimo_texto.get(d["ref"]) == d["texto"]:
+                return  # o ecrã muda de imagem a toda a hora: só se mostram as mudanças de estado
+            ultimo_texto[d["ref"]] = d["texto"]
+            print(f"[{ev.t:7.3f}s] {d['ref']} {d['texto']}")
+        elif ev.tipo == "sistema" and ev.dados.get("estado") == "brownout":
+            print(f"[{ev.t:7.3f}s] BROWNOUT: {ev.dados.get('motivo', '')}")
+        elif ev.tipo == "serie" and serie:
+            print(f"[{ev.t:7.3f}s] série: {ev.dados['linha']}")
+
+    return show
+
+
+def cmd_simular(args) -> int:
+    if not args.sem_interface:
+        # Com a janela: Início, Preparar e Simular na mesma janela (janela.py).
+        from . import janela
+
+        return janela.main(args.projeto, simular=not args.preparar, opcoes=janela.Opcoes.de_args(args), flash=args.flash,
+                           env=args.env, entradas=args.entrada or [], so_esquema=args.so_esquema)
+    from .sim import Simulacao
+
+    cfg, sch, pcb, fw, usar_cobre = carregar_projeto(args.projeto, args.so_esquema)
+    proj = cfg.pasta
+    work = proj / ".pcbsim"
+    work.mkdir(exist_ok=True)
+
+    nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
+    amb, ver, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
+    _print_ambiente(nl, amb, ver)
+    _indexar(nl, sch, amb)
+    (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if amb.mcu is None:
+        return 1
+
+    placa = None
+    pcb = pcb or find_pcb(sch)
+    if pcb:
+        from . import kicad_pcb
+
+        placa = kicad_pcb.parse_pcb(pcb)
+        print(f"Placa: {pcb.name} ({len(placa['componentes'])} componentes)")
+
+    if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
+        args.flash = str(cfg.flash_path)
+    args.env = args.env or cfg.env or None
+    if not args.flash and (fw is None or not ((fw / "platformio.ini").exists() or firmware.e_sketch(fw))):
+        raise SystemExit(f"Não encontrei o firmware (platformio.ini ou sketch do Arduino) em {fw or proj}")
+    flash = Path(args.flash) if args.flash else _build_flash(fw, args.env, work, amb.mcu.familia if amb.mcu else "esp32")
+    aviso_qemu = qemu.aviso_patch(qemu.find_qemu())
+    if aviso_qemu:
+        print(f"Aviso: {aviso_qemu}")
+        amb.avisos.insert(0, board.Aviso("aviso", aviso_qemu[0].upper() + aviso_qemu[1:], [], "qemu"))
+    passo_s = None
+    if not args.tempo_real:
+        if qemu.tem_relogio(qemu.find_qemu()):
+            passo_s = (args.passo_ms or passo_automatico_ms(amb)) / 1000
+    if args.deterministico and passo_s is None:
+        print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
+    sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
+                    icount=bool(args.deterministico and passo_s), ritmo_real=False)
+    sim.listeners.append(mostrar_eventos(args.serie))
+    import signal
+
+    def _terminar(*_):  # kill <pid>: arrumar como no Ctrl+C (o QEMU não pode ficar a correr)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _terminar)
+    if args.acelerar_bateria and getattr(amb, "energia", None) is not None:
+        amb.energia.acelerar = args.acelerar_bateria
+    agendar_entradas(sim, args.entrada)
+    sim.start()
+    avisos_do_arranque(sim, args.tempo_real)
+    try:
+        if args.duracao:
             sim.wait(args.duracao)
         else:
             while sim.runner.running():
@@ -610,15 +520,6 @@ def cmd_simular(args) -> int:
         pass
     finally:
         sim.stop()
-        if httpd:
-            httpd.shutdown()
-    if janela_api is not None and janela_api.reabrir:
-        # "Abrir…" na janela: recomeça com o outro projeto, num processo novo.
-        import os
-
-        if janela_api.reabrir == INICIO:
-            os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "inicio"])
-        os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "simular", janela_api.reabrir])
     if sim.erro:
         print(f"Erro: {sim.erro}", file=sys.stderr)
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
@@ -813,9 +714,9 @@ def _valor_toml(k: str, v) -> str:
 
 
 def cmd_inicio(args) -> int:
-    from . import inicio
+    from . import janela
 
-    return inicio.main()
+    return janela.main()
 
 
 def cmd_projetos(args) -> int:
@@ -875,9 +776,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.set_defaults(fn=cmd_importar)
 
-    s = sub.add_parser("compilar", help="compila o firmware com o PlatformIO")
+    s = sub.add_parser("compilar", help="compila o firmware com o PlatformIO (a pasta do firmware só é lida)")
     s.add_argument("firmware")
     s.add_argument("-e", "--env")
+    s.add_argument("-o", "--saida", help="pasta da compilação (por omissão, ~/.pcbsim/compilar/<pasta do firmware>)")
     s.set_defaults(fn=cmd_compilar)
 
     s = sub.add_parser("criar", help="escreve o ficheiro .pcb_sim de uma pasta de projeto")
@@ -893,12 +795,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.set_defaults(fn=cmd_validar)
 
-    s = sub.add_parser("simular", help="importa, compila e corre a placa")
+    s = sub.add_parser("simular", help="abre a placa na janela, compila e corre (sem janela com --sem-interface)")
     s.add_argument("projeto", help="ficheiro .pcb_sim ou pasta com o .kicad_sch e o firmware")
     s.add_argument("-e", "--env")
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
     s.add_argument("--duracao", type=float, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
+    s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
     s.add_argument("--porta", type=int, default=0, help="porta interna da interface (0 = livre)")
     s.add_argument("--sem-kicad-cli", action="store_true")

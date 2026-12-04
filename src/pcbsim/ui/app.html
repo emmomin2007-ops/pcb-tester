@@ -30,6 +30,8 @@
   #Barra .pill { line-height: 16px; color: #C9CBCC; border-color: rgba(255,255,255,.22); }
   .pill.on, #Barra .pill.on { color: #7BE0A0; border-color: color-mix(in srgb, #7BE0A0 50%, transparent); }
   .pill.off, #Barra .pill.off { color: #FF9A8F; border-color: color-mix(in srgb, #FF9A8F 50%, transparent); }
+  .pill.ocupado, #Barra .pill.ocupado { color: #F2C66D; border-color: color-mix(in srgb, #F2C66D 50%, transparent); }
+  #Barra .pill.preparar { color: #C9CBCC; }
   .spacer { flex: 1; }
   /* Botões de vista por cima da vista 3D, como a barra de ferramentas do OrcaSlicer */
   .seg { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; gap: 2px; padding: 3px;
@@ -86,6 +88,8 @@
   .sw span { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
   .sw span.on { color: #111; background: var(--ok); border-color: var(--ok); }
   .empty { color: var(--muted); font-size: 12px; }
+  .dica { color: var(--muted); font-size: 11px; margin: -4px 0 8px; }
+  .dica[hidden] { display: none; }
   ul.avisos { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 26vh; overflow: auto; }
   ul.avisos li { border-radius: 0 6px 6px 0; }
   ul.avisos li { border-left: 3px solid var(--muted); padding: 2px 0 2px 8px; font-size: 12px; color: var(--fg-color-label); }
@@ -155,13 +159,16 @@
   .ext .tag.novo { color: var(--warn); }
   pre#serie { margin: 0; flex: 1; min-height: 80px; background: #0c0d0f; color: #cfe3c8; font: 11px/1.5 var(--mono);
     border-radius: 8px; padding: 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+  pre#serie:empty::before { content: attr(data-vazio); color: #8a9184; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  #banner.info { background: color-mix(in srgb, var(--bg-color) 94%, transparent); border-color: var(--line); color: var(--fg-color-text); }
 </style>
 </head>
 <body>
 <div class="app">
   <div id="Barra">
-    <button class="Separador SoIcone" id="inicio" hidden title="Início: voltar à lista de projetos (para a simulação)"><img src="/orca/icones/tab_home_active.svg" alt=""></button>
-    <button class="Separador Sel" title="Simulação a correr"><img src="/orca/icones/tab_preview_active.svg" alt=""><span>Simular</span></button>
+    <button class="Separador SoIcone" id="inicio" hidden title="Início: a lista de projetos (este fica aberto)"><img src="/orca/icones/tab_home_active.svg" alt=""></button>
+    <button class="Separador" id="sep-preparar" hidden title="Preparar: a placa, o cobre e os periféricos, sem arrancar o QEMU"><img src="/orca/icones/tab_3d_active.svg" alt=""><span>Preparar</span></button>
+    <button class="Separador Sel" id="sep-simular" title="Simular: compila o firmware e corre-o no QEMU"><img src="/orca/icones/tab_preview_active.svg" alt=""><span>Simular</span></button>
     <div class="Lado"><span class="Projeto" id="nome">pcbsim</span><span class="pill" id="mcu">MCU</span></div>
     <div class="Espaco"></div>
     <div class="Lado">
@@ -204,6 +211,7 @@
   <aside>
     <section>
       <h2><span>Periféricos ligados à placa</span><span><button class="mini" id="editar" hidden>Editar</button> <span id="nperif"></span></span></h2>
+      <div class="dica" id="dica-preparar" hidden>O firmware ainda não corre: o que mudares aqui é o estado no arranque da simulação.</div>
       <div class="cards" id="externos"></div>
     </section>
     <section>
@@ -213,7 +221,7 @@
     </section>
     <section class="grow">
       <h2>Monitor série</h2>
-      <pre id="serie"></pre>
+      <pre id="serie" data-vazio=""></pre>
     </section>
   </aside>
 </div>

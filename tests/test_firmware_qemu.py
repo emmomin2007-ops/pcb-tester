@@ -111,3 +111,86 @@ def test_sketch_do_arduino_e_placa_para_simular(tmp_path):
     assert "CDCOnBoot=cdc" in fqbn and not notas
     fqbn, notas = firmware.fqbn_para_simular("esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=8M", "esp32s3", usb=False)
     assert "CDCOnBoot=default" in fqbn and notas
+
+
+# --- compilação fora da pasta do firmware (PlatformIO falso) ---------------------------
+
+PIO_FALSO = r"""#!/bin/sh
+# pio falso: compila para $PLATFORMIO_WORKSPACE_DIR (por omissão <projeto>/.pio, como o verdadeiro)
+proj=""; prev=""
+for a in "$@"; do [ "$prev" = "-d" ] && proj="$a"; prev="$a"; done
+b="${PLATFORMIO_WORKSPACE_DIR:-$proj/.pio}/build/esp32dev"
+case "$1" in
+  run)
+    echo "Processing esp32dev"
+    if [ -n "$PIO_FALHAR" ]; then echo "src/main.cpp:3: erro: falta um ;" >&2; exit 1; fi
+    mkdir -p "$b"
+    printf elf > "$b/firmware.elf"; printf app > "$b/firmware.bin"
+    printf boot > "$b/bootloader.bin"; printf part > "$b/partitions.bin"
+    echo "[SUCCESS]" >&2
+    ;;
+  project)
+    echo "aviso antes do JSON"
+    printf '{"esp32dev": {"prog_path": "%s/firmware.elf", "extra": {"flash_images": [{"offset": "0x1000", "path": "%s/bootloader.bin"}, {"offset": "0x8000", "path": "%s/partitions.bin"}], "application_offset": "0x10000"}}}\n' "$b" "$b" "$b"
+    ;;
+esac
+"""
+
+
+@pytest.fixture
+def pio_falso(tmp_path, monkeypatch):
+    fw = tmp_path / "firmware"
+    fw.mkdir()
+    (fw / "platformio.ini").write_text("[env:esp32dev]\nplatform = espressif32\nframework = arduino\n")
+    pio = tmp_path / "bin" / "pio"
+    pio.parent.mkdir()
+    pio.write_text(PIO_FALSO)
+    pio.chmod(0o755)
+    monkeypatch.setenv("PCBSIM_PIO", str(pio))
+    return fw
+
+
+def test_compilacao_platformio_fora_da_pasta_do_firmware(tmp_path, pio_falso, monkeypatch):
+    from pcbsim import cli
+
+    linhas = []
+    out = tmp_path / "projeto" / ".pcbsim"
+    flash = cli._build_flash(pio_falso, None, out, log=lambda *_: None, saida=linhas.append)
+    assert flash == out / "flash.bin"
+    data = flash.read_bytes()
+    assert data[0x1000:0x1004] == b"boot" and data[0x8000:0x8004] == b"part" and data[0x10000:0x10003] == b"app"
+    # a saída do compilador (stdout e stderr) chega linha a linha
+    assert linhas[0] == "Processing esp32dev" and "[SUCCESS]" in linhas
+    assert (out / "pio" / "build" / "esp32dev" / "firmware.elf").exists()
+    # a pasta do firmware só foi lida (sem .pio nem .pcbsim)
+    assert [p.name for p in pio_falso.iterdir()] == ["platformio.ini"]
+
+    monkeypatch.setenv("PIO_FALHAR", "1")
+    with pytest.raises(firmware.FirmwareError, match="falta um ;"):
+        firmware.build(pio_falso, pasta=tmp_path / "outra", log=lambda *_: None, saida=linhas.append)
+    assert linhas[-1] == "src/main.cpp:3: erro: falta um ;"
+
+
+def test_comando_compilar_escreve_fora_da_pasta_do_firmware(tmp_path, pio_falso, capsys):
+    from pcbsim import cli, espaco
+
+    assert cli.main(["compilar", str(pio_falso)]) == 0
+    assert (espaco.casa() / "compilar" / "firmware" / "flash.bin").exists()
+    assert cli.main(["compilar", str(pio_falso), "-o", str(tmp_path / "aqui")]) == 0
+    assert (tmp_path / "aqui" / "flash.bin").exists()
+    assert [p.name for p in pio_falso.iterdir()] == ["platformio.ini"]
+
+
+def test_compilacao_cancelada_para_o_processo():
+    import sys
+
+    class Parar(Exception):
+        pass
+
+    def parar(_linha):
+        raise Parar
+
+    t0 = time.monotonic()
+    with pytest.raises(Parar):
+        firmware._correr([sys.executable, "-c", "import time; print('a', flush=True); time.sleep(30)"], saida=parar)
+    assert time.monotonic() - t0 < 10

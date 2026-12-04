@@ -47,11 +47,12 @@ e o arduino-cli já a gerem sozinhos.
 
 - `Contents/MacOS/PCBSim` é um lançador em C (`empacotar/mac/lancador.c`) que
   carrega o Python do .app e corre `pcbsim.app_mac`.
-- `src/pcbsim/app_mac.py`: recebe o `.pcb_sim` do Finder (sem ficheiro, mostra a
-  janela Início com a lista de projetos, ver `docs/app-projetos.md`),
-  mostra o progresso da compilação numa janela, passa ao `pcbsim simular` e mostra
-  os erros num alerta. Tudo o que o pcbsim escreve fica em
-  `~/Library/Logs/pcbsim/pcbsim.log`.
+- `src/pcbsim/app_mac.py`: recebe o `.pcb_sim` do Finder e abre a janela única
+  (`src/pcbsim/janela.py`) no Preparar desse projeto; sem ficheiro, no Início (lista
+  de projetos, ver `docs/app-projetos.md`). Um `.pcb_sim` aberto no Finder com a
+  janela aberta abre-se nela. A compilação corre quando se carrega em **Simular**, com
+  a saída no Monitor série da janela; um projeto que não abre volta ao Início com o
+  erro. Tudo o que o pcbsim escreve fica em `~/Library/Logs/pcbsim/pcbsim.log`.
 - O `Info.plist` regista a extensão `.pcb_sim` (duplo clique abre a app; também
   se pode arrastar uma pasta de projeto para o ícone).
 
