@@ -46,6 +46,22 @@
   #tip .st { color: var(--accent); }
   #hint { position: absolute; left: 12px; bottom: 10px; color: var(--fg-color-label); font-size: 11px; }
   #modelos { position: absolute; right: 12px; bottom: 10px; color: var(--fg-color-label); font-size: 11px; }
+  #modelos .ligacao { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+  #sem-modelo { position: absolute; right: 12px; bottom: 30px; width: min(440px, calc(100% - 24px)); max-height: 55%; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 12px; z-index: 4; }
+  #sem-modelo[hidden] { display: none; }
+  #sem-modelo .topo { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line);
+    background: var(--titulo-bg); border-radius: 8px 8px 0 0; }
+  #sem-modelo .nota { color: var(--muted); padding: 6px 10px 0; font-size: 11px; }
+  #sem-modelo ul { list-style: none; margin: 0; padding: 6px 6px 8px; overflow: auto; }
+  #sem-modelo li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
+  #sem-modelo li:hover { background: var(--focus-bg-box); }
+  #sem-modelo li.vazio { cursor: default; color: var(--muted); }
+  #sem-modelo li .txt { flex: 1; min-width: 0; }
+  #sem-modelo li .refs { font-family: var(--mono); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sem-modelo li .fp { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #sem-modelo .erro { color: var(--err); padding: 0 10px 8px; }
+  #sem-modelo .erro:empty { display: none; }
   #loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 
   aside { grid-area: lado; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
@@ -164,6 +180,12 @@
     <div id="tip"></div>
     <div id="banner"></div>
     <div id="modelos"></div>
+    <div id="sem-modelo" hidden>
+      <div class="topo"><b>Peças sem modelo 3D</b><button class="mini" id="sm-fechar">Fechar</button></div>
+      <div class="nota" id="sm-nota"></div>
+      <ul id="sm-lista"></ul>
+      <div class="erro" id="sm-erro"></div>
+    </div>
     <div id="editor" hidden>
       <div class="topo"><h3>Entradas e saídas ligadas aos conectores</h3>
         <div class="s" id="ed-ficheiro"></div></div>

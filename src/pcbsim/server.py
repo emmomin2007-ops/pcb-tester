@@ -40,8 +40,9 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
 
     sim.listeners.append(broadcast)
     ficheiros = estaticos.tabela(STATIC)
-    placa_json = json.dumps(sim.placa or {}, ensure_ascii=False).encode()
-    modelos = list((sim.placa or {}).get("modelos3d", []))
+    # A lista de modelos é a da placa (não uma cópia): um modelo importado na janela
+    # acrescenta-se lá e passa a poder ser pedido.
+    modelos = sim.placa.setdefault("modelos3d", []) if sim.placa else []
     projeto = Path((sim.placa or {}).get("fonte", ".")).resolve().parent
 
     class Handler(BaseHTTPRequestHandler):
@@ -67,7 +68,10 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
             elif path.startswith("/modelo/"):
                 # Só os modelos que a placa referencia (nunca um caminho qualquer).
                 try:
-                    ficheiro = modelos[int(path.rsplit("/", 1)[1])]
+                    i = int(path.rsplit("/", 1)[1])
+                    if i < 0:
+                        raise IndexError(i)
+                    ficheiro = modelos[i]
                 except (ValueError, IndexError):
                     self._send(404, b"nao encontrado", "text/plain")
                     return
@@ -92,7 +96,7 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
             elif path == "/placa":
-                self._send(200, placa_json, "application/json; charset=utf-8")
+                self._send(200, json.dumps(sim.placa or {}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             elif path == "/eventos":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")

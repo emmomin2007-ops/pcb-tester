@@ -97,9 +97,12 @@ sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
 3. **Multi-placa** (ver acima).
 4. **Bibliotecas** (separador próprio):
    - *Peças*: navegar/procurar as fichas TOML (`biblioteca/` + as do utilizador).
-   - *Modelos 3D*: hoje usa os do KiCad (projeto, instalação, cache). Para peças
-     sem modelo, avaliar fontes com licença clara (biblioteca oficial do KiCad,
-     modelos da LCSC/EasyEDA via `easyeda2kicad`) — por decidir.
+   - *Modelos 3D*: feitos os do KiCad (projeto, instalação, cache, biblioteca
+     oficial) e a biblioteca de modelos associados à mão (`modelos3d.toml` do
+     utilizador e do projeto, **Importar STEP…** na lista das peças sem modelo,
+     `pcbsim modelos3d`, MCP `modelos3d_em_falta`/`associar_modelo3d`; ver
+     `docs/modelos3d.md`). Por decidir: modelos da LCSC/EasyEDA (`easyeda2kicad`),
+     se a licença deles o permitir.
    - *Datasheets e dados*: feito o índice local (`~/.pcbsim/componentes/`, `pcbsim
      componentes`, MCP `procurar_componente` e `ler_datasheet`). Falta mostrá-lo na
      janela. Consulta ao vivo por API (DigiKey) precisa de conta e chave: decisão do

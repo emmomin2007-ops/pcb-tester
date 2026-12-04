@@ -44,6 +44,10 @@ Passos habituais:
    pcbsim diz não reconhecer, e [[externo]] para o que está ligado aos conectores.
 6. Lê o resultado da validação; corrige os erros até não haver nenhum.
 
+Modelos 3D (opcional, só para a vista): `modelos3d_em_falta` diz que peças ficam sem
+modelo na janela. Se o utilizador tiver o STEP do fabricante (um ficheiro local ou um
+endereço direto), `associar_modelo3d` junta-o à biblioteca.
+
 As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 """
 
@@ -331,7 +335,93 @@ def t_escrever_pcb_sim(a: dict) -> str:
     return f"Escrito {destino}.{aviso}\n\n{texto}"
 
 
+def _placa_com_modelos(alvo: Path):
+    """(cfg, sch, pcb, placa, nl, associações) com os modelos associados à mão já postos."""
+    from . import kicad_pcb, modelos3d
+    from .cli import find_pcb
+
+    cfg, sch, pcb, _, _ = _projeto(alvo)
+    pcb = pcb or find_pcb(sch)
+    if pcb is None:
+        raise ErroFerramenta(f"não há .kicad_pcb ao lado de {sch.name}: sem placa não há modelos 3D")
+    placa = kicad_pcb.parse_pcb(pcb)
+    nl = kicad.load(sch)
+    ass = modelos3d.associacoes(cfg.pasta)
+    modelos3d.aplicar(placa, cfg.pasta, modelos3d.mpns(nl, sch.parent), ass)
+    return cfg, sch, pcb, placa, nl, ass
+
+
+def t_modelos3d_em_falta(a: dict) -> str:
+    """Peças sem modelo 3D na janela, e de onde vem o modelo das outras."""
+    from . import modelos3d
+
+    cfg, sch, pcb, placa, nl, ass = _placa_com_modelos(_caminho(a.get("projeto", "")))
+    itens = modelos3d.estado(placa, pcb.parent)
+    mpns = modelos3d.mpns(nl, sch.parent)
+    faltam = [{**i, "mpn": mpns.get(i["ref"], "")} for i in itens if i["estado"] in modelos3d.FALTAM]
+    contagem = {k: n for k in modelos3d.ESTADOS if (n := sum(1 for i in itens if i["estado"] == k))}
+    linhas = [f"{pcb.name}: {len(itens)} componente(s) montado(s)."]
+    linhas += [f"- {modelos3d.ESTADOS[k]}: {n}" for k, n in contagem.items()]
+    if not faltam:
+        linhas.append("Todos têm modelo 3D.")
+    for e in ass.erros:
+        linhas.append(f"Erro na biblioteca de modelos: {e}")
+    dados = {
+        "faltam": faltam,
+        "associados": [i for i in itens if i["estado"] == "associado"],
+        "biblioteca_utilizador": str(modelos3d.dir_utilizador()),
+        "biblioteca_projeto": str(modelos3d.dir_projeto(cfg.pasta)),
+        "pcb_sim": str(cfg.caminho) if cfg.caminho and cfg.caminho.exists() else None,
+    }
+    return "\n".join(linhas) + "\n\nDados (JSON):\n" + json.dumps(dados, ensure_ascii=False, indent=1)
+
+
+def t_associar_modelo3d(a: dict) -> str:
+    """Junta um modelo STEP/VRML à biblioteca e associa-o a um footprint, MPN ou referência."""
+    from . import modelos3d
+
+    para, footprint, ref = a.get("para") or "", a.get("footprint") or "", a.get("ref") or ""
+    biblioteca = a.get("biblioteca") or "utilizador"
+    if biblioteca not in ("utilizador", "projeto"):
+        raise ErroFerramenta("biblioteca é \"utilizador\" ou \"projeto\"")
+    cfg = sch = placa = nl = None
+    if a.get("projeto"):
+        cfg, sch, _, placa, nl, _ = _placa_com_modelos(_caminho(a["projeto"]))
+    elif para or ref or biblioteca == "projeto":
+        raise ErroFerramenta("com para, ref ou biblioteca = \"projeto\", indica o projeto")
+    if para:
+        fp = next((c for c in placa["componentes"] if c["ref"] == para), None)
+        if fp is None:
+            raise ErroFerramenta(f"não há {para} na placa")
+        if not fp["lib"]:
+            raise ErroFerramenta(f"o {para} não tem footprint; usa ref = \"{para}\" (biblioteca do projeto)")
+        footprint = fp["lib"]
+    pasta = None
+    if biblioteca == "projeto" or ref:
+        if not (cfg.caminho and cfg.caminho.exists()):
+            raise ErroFerramenta("a biblioteca do projeto fica ao lado do .pcb_sim, e este projeto ainda não o tem (criar_pcb_sim)")
+        pasta = cfg.pasta
+    try:
+        assoc = modelos3d.importar(
+            a.get("ficheiro") or "", footprint=footprint, mpn=a.get("mpn") or "", ref=ref, pasta_projeto=pasta,
+            offset=a.get("offset_mm"), rotacao=a.get("rotacao_graus"), escala=a.get("escala"),
+            substituir=bool(a.get("substituir")),
+        )
+    except modelos3d.JaAssociado as e:
+        raise ErroFerramenta(f"{e}; para o trocar, passa substituir = true")
+    except modelos3d.ErroModelo as e:
+        raise ErroFerramenta(str(e))
+    texto = f"Associado: {assoc.descrever()}\nFicheiro: {assoc.caminho}\nEntrada em {assoc.toml}."
+    if placa is not None:
+        modelos3d.aplicar(placa, cfg.pasta, modelos3d.mpns(nl, sch.parent))
+        usam = [c["ref"] for c in placa["componentes"] if (c.get("modelos") or [{}])[0].get("ficheiro") == str(assoc.caminho)]
+        texto += f"\nNeste projeto usam-no: {', '.join(usam) if usam else 'nenhum componente (outra associação ganha a esta?)'}."
+    return texto + ("\nSe ficar fora do sítio na janela, acerta offset_mm e rotacao_graus (como no KiCad) e volta a associar "
+                    "com substituir = true, ou edita o modelos3d.toml.")
+
+
 _P = lambda d: {"type": "string", "description": d}  # noqa: E731
+_TRES = lambda d: {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": d}  # noqa: E731
 
 FERRAMENTAS = {
     "formato": (t_formato, "Formato do ficheiro .pcb_sim, das fichas de peças [[peca]] e das fichas de periféricos [[periferico]], com um exemplo. Lê uma vez antes de escrever.", {}, []),
@@ -362,6 +452,32 @@ FERRAMENTAS = {
          "url": _P("Endereço http(s) do PDF, se o esquemático não o tiver (opcional)"),
          "ficheiro": _P("Caminho de um PDF local (opcional)")},
         ["mpn"],
+    ),
+    "modelos3d_em_falta": (
+        t_modelos3d_em_falta,
+        "Peças da placa que ficam sem modelo 3D na janela (o footprint não indica nenhum, ou o que indica não existe), "
+        "com o footprint e o MPN de cada uma, e de onde vem o modelo das outras (KiCad, biblioteca oficial, associado à mão).",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim")},
+        ["projeto"],
+    ),
+    "associar_modelo3d": (
+        t_associar_modelo3d,
+        "Junta um modelo 3D STEP ou VRML (ficheiro local ou endereço http(s) direto para o ficheiro) à biblioteca de modelos "
+        "e associa-o a um footprint (`para` uma referência usa o footprint dela), a um MPN ou, só na biblioteca do projeto, "
+        "a uma referência. Por omissão fica na biblioteca do utilizador e vale para todas as placas. Uma associação ganha "
+        "ao modelo que o footprint do KiCad indica. Não substitui uma associação que já exista sem substituir = true.",
+        {"ficheiro": _P("Caminho do .step/.stp/.wrl, ou endereço http(s) do ficheiro"),
+         "projeto": _P("Pasta do projeto ou .pcb_sim (precisa dele com para, ref ou biblioteca = \"projeto\")"),
+         "para": _P("Referência de um componente (ex.: K1): associa ao footprint dele"),
+         "footprint": _P("Footprint, ex.: \"Relay_THT:Relay_SPDT_Finder_36.11\" (sem a biblioteca vale para todas)"),
+         "mpn": _P("MPN: vale para todas as peças com esse MPN"),
+         "ref": _P("Referência: só esse componente deste projeto (fica na biblioteca do projeto)"),
+         "biblioteca": {"type": "string", "enum": ["utilizador", "projeto"], "description": "Onde guardar (por omissão, utilizador)"},
+         "offset_mm": _TRES("Deslocamento [x, y, z] em mm, como no KiCad"),
+         "rotacao_graus": _TRES("Rotação [x, y, z] em graus, como no KiCad"),
+         "escala": {"type": ["number", "array"], "items": {"type": "number"}, "description": "Escala: um número ou [x, y, z]"},
+         "substituir": {"type": "boolean", "description": "Troca o modelo já associado à mesma chave (por omissão, não)"}},
+        ["ficheiro"],
     ),
     "inspecionar_placa": (
         t_inspecionar_placa,
