@@ -2,8 +2,8 @@
 # publica o .dmg numa Release (ver docs/app-mac.md, "Descarregar do GitHub").
 #
 # - tag v<versão> (a do pyproject.toml): Release com esse nome;
-# - à mão (Actions → dmg → Run workflow): Release "mais-recente" (pré-lançamento),
-#   substituída a cada corrida;
+# - à mão (Actions → dmg → Run workflow): Release "mais-recente", marcada como a
+#   última (aparece em "Releases" na página do repositório), substituída a cada corrida;
 # - PR que mexa no empacotamento ou no patch: só constrói e guarda o .dmg como
 #   artefacto da corrida, sem Release.
 #
@@ -126,6 +126,6 @@ jobs:
             gh release create "$GITHUB_REF_NAME" "$DMG" --title "PCBSim $VERSAO" --notes-file "$NOTAS" --verify-tag
           else
             gh release delete mais-recente --cleanup-tag --yes 2>/dev/null || true
-            gh release create mais-recente "$DMG" --target "$GITHUB_SHA" --prerelease \
+            gh release create mais-recente "$DMG" --target "$GITHUB_SHA" --latest \
               --title "PCBSim $VERSAO (mais recente, $GITHUB_REF_NAME)" --notes-file "$NOTAS"
           fi

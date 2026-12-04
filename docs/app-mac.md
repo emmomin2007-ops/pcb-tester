@@ -7,7 +7,7 @@ App para uso interno: abre-se com duplo clique, sem venv nem Terminal.
 O workflow `dmg` (`.github/workflows/dmg.yml`) constrói a app num Mac Apple Silicon
 do GitHub Actions e põe o `.dmg` numa Release:
 
-- **Release `mais-recente`** (pré-lançamento): corre-se à mão em
+- **Release `mais-recente`** (aparece em "Releases" na página do repositório): corre-se à mão em
   Actions → dmg → Run workflow; cada corrida substitui a anterior.
 - **Release `v<versão>`**: ao fazer push de uma tag igual à versão do
   `pyproject.toml` (ex.: `git tag v0.0.1 && git push origin v0.0.1`).
