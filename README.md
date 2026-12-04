@@ -166,6 +166,29 @@ Com as fichas, `src/pcbsim/eletrico.py`:
 Peças sem ficha aparecem na verificação; na fase 1 é a IA que lhes escreve a
 ficha, uma vez, e fica guardada.
 
+### Componentes e datasheets
+
+O pcbsim guarda um índice local das peças dos projetos que se importam ou abrem, em
+`~/.pcbsim/componentes/`: MPN, fabricante, descrição, LCSC e o endereço da
+datasheet, tirados dos campos do esquemático (`Datasheet`, `MPN`, `Manufacturer`,
+`LCSC`, `Description`). As datasheets descarregam-se para lá (os PDFs ficam em
+`datasheets/<fabricante>/`) e o texto de cada página entra num índice de pesquisa
+(SQLite). É assim que a IA lê os valores de uma peça antes de lhe escrever a ficha
+(ferramentas MCP `procurar_componente` e `ler_datasheet`). A simulação nunca usa
+este índice, e nada vem de APIs comerciais (os termos do Octopart e da Mouser não
+deixam guardar os dados).
+
+```sh
+pcbsim componentes ~/Documents/pcbsim-placas/minha-placa
+pcbsim componentes ~/Documents/pcbsim-placas/minha-placa --descarregar
+pcbsim componentes --procurar "dropout voltage"
+```
+
+- o primeiro comando põe as peças do projeto no índice e mostra-as;
+- `--descarregar` vai buscar as datasheets que faltam (PDFs com login ou páginas
+  HTML falham: descarrega-os no browser e dá o ficheiro à IA);
+- `--procurar` procura no MPN, no fabricante e no texto das datasheets.
+
 ## Usar
 
 ```sh
@@ -293,6 +316,7 @@ O `pcbsim mcp` é um servidor MCP: a app do Claude usa-o para ver a placa e escr
 o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspecionar_placa`
 (MCU, conectores com o GPIO de cada pino, periféricos encontrados, peças por
 descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
+`procurar_componente` e `ler_datasheet` (índice local de componentes e datasheets),
 `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
 antes de escrever e devolve os erros para a IA corrigir).
 

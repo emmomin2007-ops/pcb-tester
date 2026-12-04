@@ -35,10 +35,14 @@ Passos habituais:
 3. `listar_perifericos` para ver o catálogo de periféricos externos (fontes,
    baterias, botões, ecrãs, sensores...). Num [[externo]] com uma ficha do catálogo,
    escreve `predefinicao = "<id>"` em vez de repetir os parâmetros.
-4. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
+4. Para cada peça que o pcbsim não reconhece, lê a datasheet antes de escrever a
+   ficha [[peca]]: `procurar_componente` (com o projeto) e `ler_datasheet`. Os valores
+   elétricos vêm da datasheet, não de memória; põe `datasheet = "<url>"` na ficha e,
+   num comentário, a página de cada valor.
+5. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
    foi encontrado e depois ajustar). Escreve só fichas [[peca]] para as peças que o
    pcbsim diz não reconhecer, e [[externo]] para o que está ligado aos conectores.
-5. Lê o resultado da validação; corrige os erros até não haver nenhum.
+6. Lê o resultado da validação; corrige os erros até não haver nenhum.
 
 As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 """
@@ -145,16 +149,91 @@ def t_listar_perifericos(a: dict) -> str:
     return texto
 
 
+def t_procurar_componente(a: dict) -> str:
+    """Procura no índice local de componentes e datasheets."""
+    from . import componentes
+
+    texto, mpn, projeto = (a.get("texto") or "").strip(), (a.get("mpn") or "").strip(), (a.get("projeto") or "").strip()
+    if not (texto or mpn or projeto):
+        raise ErroFerramenta("diz o que procurar: texto, mpn ou projeto")
+    chave = None
+    if projeto:
+        cfg, sch, pcb, fw, usar = _projeto(_caminho(projeto))
+        nl, amb, _, _ = _ambiente(cfg, sch, pcb, usar)
+        erro = componentes.registar_seguro(nl, sch, amb.pecas)
+        if erro:
+            raise ErroFerramenta(erro)
+        chave = sch.resolve()
+    try:
+        with componentes.Indice() as ind:
+            if texto:
+                res = ind.procurar(texto, mpn=mpn)
+                if chave is not None:
+                    res = [c for c in res if any(p["projeto"] == str(chave) for p in c["projetos"])]
+            elif mpn:
+                c = ind.componente(mpn)
+                res = [c] if c else []
+            else:
+                res = ind.listar(projeto=chave)
+            onde = ind.pasta
+    except componentes.ErroComponentes as e:
+        raise ErroFerramenta(str(e))
+    if not res:
+        dica = (" Os componentes entram no índice quando se abre ou importa um projeto (ou com `procurar_componente` e "
+                "`projeto`); uma datasheet que não esteja lá lê-se com `ler_datasheet` e `url`.")
+        return "Nada encontrado." + dica
+    cab = f"{len(res)} componente(s) no índice local ({onde})."
+    corpo = "\n\n".join(componentes.descrever(c) for c in res)
+    return f"{cab}\n\n{corpo}\n\nPara ler páginas de uma datasheet: `ler_datasheet` com o mpn e as páginas (ex.: \"1-3\")."
+
+
+def t_ler_datasheet(a: dict) -> str:
+    """O texto de páginas da datasheet de um componente (descarrega-a se for preciso)."""
+    from . import componentes
+
+    mpn = (a.get("mpn") or "").strip()
+    if not mpn:
+        raise ErroFerramenta("falta o mpn")
+    ficheiro = (a.get("ficheiro") or "").strip()
+    if ficheiro:
+        ficheiro = str(_caminho(ficheiro))
+    try:
+        with componentes.Indice() as ind:
+            c = ind.obter(mpn, url=(a.get("url") or "").strip() or None, ficheiro=ficheiro or None)
+            c, paginas = ind.ler(mpn, str(a.get("paginas") or ""))
+    except componentes.ErroComponentes as e:
+        raise ErroFerramenta(str(e))
+    ds = c["datasheet"]
+    cab = [f"{c['mpn']}{' · ' + c['fabricante'] if c['fabricante'] else ''}: datasheet com {ds['paginas']} página(s).",
+           f"PDF local: {ds['ficheiro']}" + (f" (de {ds['url']})" if ds["url"] else "")]
+    corpo, total = [], 0
+    for n, texto in paginas:
+        if total + len(texto) > componentes.MAX_CARACTERES and corpo:
+            corpo.append(f"(parei antes da página {n}: o texto já ia longo; pede as seguintes noutra leitura)")
+            break
+        corpo.append(f"--- página {n} ---\n{texto or '(sem texto: a página pode ser só uma imagem)'}")
+        total += len(texto)
+    rodape = ("\n\nPara outras páginas: `ler_datasheet` com paginas (ex.: \"10-14\"). Para encontrar uma palavra na "
+              "datasheet: `procurar_componente` com texto e mpn. Ao escrever uma ficha [[peca]] com estes valores, "
+              "põe `datasheet = \"<url>\"` e, em cada valor, de que página veio.")
+    return "\n".join(cab) + "\n\n" + "\n\n".join(corpo) + rodape
+
+
 def t_inspecionar_placa(a: dict) -> str:
     """Tudo o que a IA precisa de saber sobre a placa para escrever o .pcb_sim."""
     alvo = _caminho(a.get("projeto", ""))
     cfg, sch, pcb, fw, usar = _projeto(alvo)
     nl, amb, ver, usada = _ambiente(cfg, sch, pcb, usar)
+    from . import componentes
+
+    componentes.registar_seguro(nl, sch, amb.pecas)
     faltam = []
     for ref in amb.nao_reconhecidas:
         c = usada.components[ref]
+        d = componentes.dados_de(nl.components.get(ref, c), sch.parent)
         faltam.append({
             "ref": ref, "valor": c.value, "lib": c.lib_id, "footprint": c.footprint,
+            "mpn": d.mpn if d else "", "datasheet": d.url if d else "",
             "pinos": {n: {"nome": p.name, "net": p.net} for n, p in c.pins.items()},
         })
     dados = {
@@ -188,9 +267,13 @@ def t_criar_pcb_sim(a: dict) -> str:
     cfg = projeto_sim.novo(pasta, sch, pcb, fw, a.get("nome") or None)
     if cfg.caminho.exists() and not a.get("substituir"):
         raise ErroFerramenta(f"{cfg.caminho} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
-    amb, _, _ = build_environment(kicad.load(sch), sch, pcb is not None, cfg, pcb)
+    nl = kicad.load(sch)
+    amb, _, _ = build_environment(nl, sch, pcb is not None, cfg, pcb)
     cfg.externos = projeto_sim.externos_atuais(amb)
     f = projeto_sim.guardar(cfg)
+    from . import componentes
+
+    componentes.registar_seguro(nl, sch, amb.pecas)
     return f"Criado {f}.\n\n```toml\n{f.read_text(encoding='utf-8')}```"
 
 
@@ -258,6 +341,27 @@ FERRAMENTAS = {
         "por categoria, com o id a usar em `predefinicao` num [[externo]] e os parâmetros de cada ficha.",
         {"projeto": _P("Pasta do projeto ou .pcb_sim, para incluir as fichas do projeto (opcional)")},
         [],
+    ),
+    "procurar_componente": (
+        t_procurar_componente,
+        "Procura no índice local de componentes e datasheets (peças dos projetos abertos, com MPN, fabricante, descrição, "
+        "ficha do pcbsim e o texto das datasheets já descarregadas). Com `projeto`, junta as peças desse projeto e, sem "
+        "texto, lista-as. Com `mpn` e `texto`, procura só na datasheet desse componente (diz em que páginas).",
+        {"texto": _P("Palavras a procurar (todas na mesma página), ex.: \"dropout voltage\" ou \"AMS1117\""),
+         "mpn": _P("MPN de um componente (opcional)"),
+         "projeto": _P("Pasta do projeto ou .pcb_sim (opcional)")},
+        [],
+    ),
+    "ler_datasheet": (
+        t_ler_datasheet,
+        "Lê páginas da datasheet de um componente (texto extraído do PDF). Descarrega o PDF do campo Datasheet do "
+        "esquemático na primeira vez e guarda-o em ~/.pcbsim/componentes. Se o esquemático não tiver o endereço, "
+        "dá `url` (de um PDF do fabricante) ou `ficheiro` (PDF já descarregado). Máx. 20 páginas por leitura.",
+        {"mpn": _P("MPN (ou valor) do componente, ex.: \"AMS1117-3.3\""),
+         "paginas": _P("Páginas, ex.: \"1-3,7\" (por omissão, 1-3)"),
+         "url": _P("Endereço http(s) do PDF, se o esquemático não o tiver (opcional)"),
+         "ficheiro": _P("Caminho de um PDF local (opcional)")},
+        ["mpn"],
     ),
     "inspecionar_placa": (
         t_inspecionar_placa,

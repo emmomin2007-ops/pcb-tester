@@ -221,6 +221,10 @@ class Espaco:
         resumo.update(resumo_rapido(cfg))
         destino.mkdir(parents=True, exist_ok=False)
         f = projeto_sim.guardar(cfg)
+        if analisar:
+            from . import componentes
+
+            componentes.registar_seguro(nl, sch, amb.pecas)  # índice de componentes e datasheets
         origem = {"tipo": "kicad", "pasta": str(pasta_kicad), "firmware": str(fw) if fw else ""}
         return self._novo(nome, f, resumo, pid=pid, origem=origem)
 

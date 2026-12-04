@@ -100,9 +100,10 @@ sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
    - *Modelos 3D*: hoje usa os do KiCad (projeto, instalação, cache). Para peças
      sem modelo, avaliar fontes com licença clara (biblioteca oficial do KiCad,
      modelos da LCSC/EasyEDA via `easyeda2kicad`) — por decidir.
-   - *Datasheets e dados*: guardar o PDF e os dados por peça (`~/.pcbsim/datasheets/`),
-     ligados às fichas. Pesquisa de peças por MPN via API (Octopart/Nexar ou
-     outra) precisa de conta e chave: decisão do Rafael antes de implementar.
+   - *Datasheets e dados*: feito o índice local (`~/.pcbsim/componentes/`, `pcbsim
+     componentes`, MCP `procurar_componente` e `ler_datasheet`). Falta mostrá-lo na
+     janela. Consulta ao vivo por API (DigiKey) precisa de conta e chave: decisão do
+     Rafael antes de implementar; nada de Octopart/Mouser guardado (os termos proíbem).
    - *Periféricos*: feito o catálogo de fichas `[[periferico]]`
      (`biblioteca/perifericos/`, `predefinicao` no `[[externo]]`, **+ Do catálogo**
      no editor, `pcbsim perifericos`, MCP `listar_perifericos`). Falta o separador
