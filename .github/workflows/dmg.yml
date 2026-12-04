@@ -1,0 +1,131 @@
+# Constrói o PCBSim.app e o PCBSim-<versão>.dmg num Mac (Apple Silicon) do GitHub e
+# publica o .dmg numa Release (ver docs/app-mac.md, "Descarregar do GitHub").
+#
+# - tag v<versão> (a do pyproject.toml): Release com esse nome;
+# - à mão (Actions → dmg → Run workflow): Release "mais-recente" (pré-lançamento),
+#   substituída a cada corrida;
+# - PR que mexa no empacotamento ou no patch: só constrói e guarda o .dmg como
+#   artefacto da corrida, sem Release.
+#
+# O QEMU com o patch fica em cache (chave: patch + versão do QEMU da Espressif +
+# imagem do runner); só se recompila quando um deles muda.
+# Assinatura só ad hoc, como no construir.sh: sem conta de programador da Apple.
+name: dmg
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "empacotar/mac/**"
+      - "src/pcbsim/qemu_patches/**"
+      - "src/pcbsim/app_mac.py"
+      - ".github/workflows/dmg.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    runs-on: macos-15  # arm64
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Dependências (Homebrew)
+        run: brew install ninja pkg-config glib pixman libgcrypt libslirp uv arduino-cli
+
+      - name: Versão e chave do QEMU
+        id: versao
+        run: |
+          VERSAO="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+          TAG_QEMU="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' src/pcbsim/qemu.py)"
+          PATCH="$(shasum -a 256 src/pcbsim/qemu_patches/entradas-gpio.patch | cut -c1-16)"
+          echo "versao=$VERSAO" >> "$GITHUB_OUTPUT"
+          echo "chave=qemu-pcbsim-$ImageOS-$ImageVersion-$TAG_QEMU-$PATCH" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VERSAO" ]; then
+            echo "::error::A tag $GITHUB_REF_NAME não corresponde à versão do pyproject.toml ($VERSAO): usa v$VERSAO."
+            exit 1
+          fi
+
+      - name: Cache do QEMU com o patch
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.pcbsim/qemu-pcbsim
+          key: ${{ steps.versao.outputs.chave }}
+
+      - name: Compilar o QEMU com o patch
+        run: |
+          QEMU="$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa"
+          # Uma cache que já não arranca (ex.: bibliotecas do Homebrew mudaram) recompila-se.
+          if [ -x "$QEMU" ] && "$QEMU" --version >/dev/null 2>&1; then
+            echo "QEMU da cache: $("$QEMU" --version | head -1)"
+          else
+            rm -rf "$HOME/.pcbsim/qemu-pcbsim"
+            python -m pip install -q -e .
+            pcbsim instalar-qemu --compilar
+          fi
+
+      - name: Construir o .app e o .dmg
+        run: empacotar/mac/construir.sh "$RUNNER_TEMP/saida"
+
+      - name: Verificar o .dmg
+        run: |
+          DMG="$RUNNER_TEMP/saida/PCBSim-${{ steps.versao.outputs.versao }}.dmg"
+          hdiutil verify "$DMG"
+          PONTO="$(mktemp -d)"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PONTO" "$DMG"
+          APP="$PONTO/PCBSim.app"
+          codesign --verify --deep "$APP"
+          "$APP/Contents/Resources/ferramentas/qemu/bin/qemu-system-xtensa" --version
+          "$APP/Contents/Resources/python/bin/python3" -c "import pcbsim, webview; print('pcbsim', pcbsim.__file__)"
+          "$APP/Contents/Resources/ferramentas/bin/arduino-cli" version
+          hdiutil detach -quiet "$PONTO"
+
+      - name: Guardar o .dmg na corrida
+        uses: actions/upload-artifact@v4
+        with:
+          name: PCBSim-${{ steps.versao.outputs.versao }}-dmg
+          path: ${{ runner.temp }}/saida/PCBSim-${{ steps.versao.outputs.versao }}.dmg
+          compression-level: 0
+          retention-days: 30
+
+      - name: Publicar na Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          DMG="$RUNNER_TEMP/saida/PCBSim-$VERSAO.dmg"
+          NOTAS="$RUNNER_TEMP/notas.md"
+          cat > "$NOTAS" <<EOF
+          PCBSim $VERSAO para macOS (Apple Silicon), construído a partir de \`${GITHUB_SHA::7}\`.
+
+          A app só tem assinatura ad hoc. Depois de a arrastar do .dmg para Aplicações, tira a quarentena antes de a abrir:
+
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/PCBSim.app
+          \`\`\`
+
+          A toolchain do PlatformIO, o core esp32 do arduino-cli e os modelos 3D descarregam-se na primeira compilação (ver docs/app-mac.md).
+          EOF
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$GITHUB_REF_NAME" "$DMG" --title "PCBSim $VERSAO" --notes-file "$NOTAS" --verify-tag
+          else
+            gh release delete mais-recente --cleanup-tag --yes 2>/dev/null || true
+            gh release create mais-recente "$DMG" --target "$GITHUB_SHA" --prerelease \
+              --title "PCBSim $VERSAO (mais recente, $GITHUB_REF_NAME)" --notes-file "$NOTAS"
+          fi

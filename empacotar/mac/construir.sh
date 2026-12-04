@@ -104,7 +104,13 @@ rm -rf "$OBRA/dmg" "$DMG"
 mkdir -p "$OBRA/dmg"
 ditto "$APP" "$OBRA/dmg/PCBSim.app"
 ln -s /Applications "$OBRA/dmg/Aplicações"
-hdiutil create -quiet -volname "PCBSim $VERSAO" -srcfolder "$OBRA/dmg" -fs APFS -format ULFO "$DMG"
+# o hdiutil às vezes falha com "Resource busy" (comum nos Macs do GitHub Actions): tenta outra vez
+for TENTATIVA in 1 2 3; do
+  hdiutil create -quiet -volname "PCBSim $VERSAO" -srcfolder "$OBRA/dmg" -fs APFS -format ULFO "$DMG" && break
+  [ "$TENTATIVA" -lt 3 ] || exit 1
+  echo "hdiutil falhou; nova tentativa daqui a 10 s"
+  rm -f "$DMG"; sleep 10
+done
 rm -rf "$OBRA/dmg"
 
 du -sh "$APP" "$DMG"
