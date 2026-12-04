@@ -197,7 +197,7 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     build = src / "build"
     build.mkdir(exist_ok=True)
     opts = [
-        "--target-list=xtensa-softmmu", f"--prefix={QEMU_PCBSIM_HOME}", "--enable-gcrypt", "--enable-slirp",
+        "--target-list=xtensa-softmmu", f"--prefix={QEMU_PCBSIM_HOME}", "--enable-gcrypt", "--disable-gnutls", "--enable-slirp",
         "--disable-werror", "--disable-docs", "--disable-gtk", "--disable-sdl", "--disable-vnc", "--disable-capstone",
         "--disable-user", "--disable-tools", "--disable-guest-agent",
     ]
