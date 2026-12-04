@@ -63,20 +63,52 @@ def default_env(project: Path) -> str:
     return envs[0]
 
 
-def build(project: str | os.PathLike, env: str | None = None, log=print) -> Build:
+def _correr(cmd: list[str], saida=None, env: dict | None = None) -> tuple[int, str]:
+    """Corre um comando e devolve (código, saída). Com `saida`, passa-lhe cada linha à
+    medida que sai (a compilação aparece na janela); se `saida` levantar uma exceção
+    (compilação cancelada), o comando é parado."""
+    if saida is None:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        return r.returncode, r.stdout + r.stderr
+    from collections import deque
+
+    cauda: deque[str] = deque(maxlen=200)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+    try:
+        for linha in p.stdout:
+            linha = linha.rstrip("\n")
+            cauda.append(linha)
+            saida(linha)
+        return p.wait(), "\n".join(cauda)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+
+def build(project: str | os.PathLike, env: str | None = None, log=print, saida=None, pasta: str | os.PathLike | None = None) -> Build:
+    """Compila com o PlatformIO. Com `pasta`, o PlatformIO trabalha lá (PLATFORMIO_WORKSPACE_DIR:
+    compilação e bibliotecas) e não escreve o `.pio` na pasta do firmware, que pode ser só
+    de leitura."""
     project = Path(project).resolve()
     env = env or default_env(project)
     pio = find_pio()
+    ambiente = None
+    if pasta is not None:
+        pasta = Path(pasta).resolve()
+        pasta.mkdir(parents=True, exist_ok=True)
+        ambiente = {**os.environ, "PLATFORMIO_WORKSPACE_DIR": str(pasta)}
     log(f"A compilar {project.name} (env {env}) com o PlatformIO...")
-    r = subprocess.run([pio, "run", "-d", str(project), "-e", env], capture_output=True, text=True)
-    if r.returncode != 0:
-        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
+    codigo, texto = _correr([pio, "run", "-d", str(project), "-e", env], saida, ambiente)
+    if codigo != 0:
+        tail = "\n".join(texto.strip().splitlines()[-30:])
         raise FirmwareError(f"a compilação falhou:\n{tail}")
 
     r = subprocess.run(
         [pio, "project", "metadata", "-d", str(project), "-e", env, "--json-output"],
         capture_output=True,
         text=True,
+        env=ambiente,
     )
     if r.returncode != 0:
         raise FirmwareError(f"não consegui ler os metadados do PlatformIO: {r.stderr.strip()}")
@@ -157,6 +189,22 @@ def find_arduino_cli() -> str:
                         "(`arduino-cli core install esp32:esp32`), ou define PCBSIM_ARDUINO_CLI.")
 
 
+URL_CORE_ESP32 = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+
+
+def garantir_core_arduino(log=print, saida=None) -> None:
+    """Instala o core esp32 do arduino-cli se faltar (só na primeira vez, uns minutos)."""
+    cli = find_arduino_cli()
+    r = subprocess.run([cli, "core", "list"], capture_output=True, text=True)
+    if any(linha.split()[:1] == ["esp32:esp32"] for linha in r.stdout.splitlines()):
+        return
+    log("A instalar o core esp32 do Arduino (só da primeira vez; pode demorar alguns minutos)...")
+    for passo in (["core", "update-index"], ["core", "install", "esp32:esp32"]):
+        codigo, texto = _correr([cli, *passo, "--additional-urls", URL_CORE_ESP32], saida or log)
+        if codigo != 0:
+            raise FirmwareError("não consegui instalar o core esp32 do arduino-cli:\n" + "\n".join(texto.splitlines()[-15:]))
+
+
 def fqbn_para_simular(fqbn: str | None, familia: str, usb: bool = False) -> tuple[str, list[str]]:
     """FQBN a usar (o do .pcb_sim ou o da família) e notas sobre o que se mudou. Sem o
     USB-Serial-JTAG no QEMU (`usb`), o Serial do S3 passa para a UART0."""
@@ -169,15 +217,15 @@ def fqbn_para_simular(fqbn: str | None, familia: str, usb: bool = False) -> tupl
     return fqbn, notas
 
 
-def build_arduino(sketch: str | os.PathLike, fqbn: str, out_dir: str | os.PathLike, log=print) -> Path:
+def build_arduino(sketch: str | os.PathLike, fqbn: str, out_dir: str | os.PathLike, log=print, saida=None) -> Path:
     """Compila o sketch com o arduino-cli para `out_dir` (nada se escreve na pasta do sketch) e
     devolve a imagem de flash completa (.merged.bin)."""
     sketch, out = Path(sketch).resolve(), Path(out_dir).resolve()
     cli = find_arduino_cli()
     log(f"A compilar {sketch.name} ({fqbn}) com o arduino-cli...")
-    r = subprocess.run([cli, "compile", "-b", fqbn, "--build-path", str(out), str(sketch)], capture_output=True, text=True)
-    if r.returncode != 0:
-        tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-30:])
+    codigo, texto = _correr([cli, "compile", "-b", fqbn, "--build-path", str(out), str(sketch)], saida)
+    if codigo != 0:
+        tail = "\n".join(texto.strip().splitlines()[-30:])
         raise FirmwareError(f"a compilação falhou:\n{tail}")
     merged = out / f"{sketch.name}.ino.merged.bin"
     if merged.exists():

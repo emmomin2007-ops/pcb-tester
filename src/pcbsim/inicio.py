@@ -3,10 +3,10 @@
 A página é a página inicial do OrcaSlicer (ui/orca/, AGPL-3.0) ligada ao pcbsim por
 ui/ponte.js: as mensagens que lá iam para o C++ vêm para este servidor.
 
-`pcbsim inicio` abre esta janela (pywebview). Escolhido um projeto, a janela fecha e
-o processo passa ao `pcbsim simular <ficheiro>` (num processo novo, como o
-"Abrir…" da janela da simulação). O botão Início da simulação faz o caminho
-inverso.
+É o separador Início da janela única (janela.py): escolhido um projeto, este
+servidor pede à aplicação que o abra (`Estado.carregar`) e a página passa ao
+separador Preparar do projeto. Com um projeto aberto, os separadores Preparar e
+Simular voltam a ele sem o ler outra vez (`Estado.aberto`).
 
 O servidor só escuta em 127.0.0.1 e só aceita POST com JSON (um site qualquer não
 consegue enviar application/json para aqui sem CORS, que nunca damos).
@@ -15,7 +15,6 @@ consegue enviar application/json para aqui sem CORS, que nunca damos).
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -33,20 +32,23 @@ ESTATICOS = {
 
 
 class Estado:
-    """O que a janela decidiu: o .pcb_sim a abrir (ou nada, se fechou)."""
+    """Ligação do Início à aplicação: o .pcb_sim escolhido e o projeto aberto."""
 
     def __init__(self):
-        self.abrir: str | None = None
+        self.abrir: str | None = None  # o último .pcb_sim escolhido na lista
         self.lock = threading.Lock()
-        self.ao_abrir = None  # callback: fecha a janela
+        self.ao_abrir = None  # chamado depois de responder ao /abrir
+        self.carregar = None  # (ficheiro) -> endereço da página do projeto; levanta erro se não abrir
+        self.aberto = None  # () -> {"nome", "ir", "fase"} do projeto aberto, ou None
 
 
-def _publico(esp: espaco.Espaco) -> dict:
+def _publico(esp: espaco.Espaco, estado: Estado | None = None) -> dict:
     return {
         "projetos": esp.listar(),
         "preferencias": {"tema": esp.preferencias.get("tema", "escuro")},
         "raiz": str(espaco.raiz()),
         "versao": __version__,
+        "aberto": estado.aberto() if estado is not None and estado.aberto is not None else None,
     }
 
 
@@ -78,7 +80,7 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 self._send(200, corpo, estaticos.tipo(rel))
             elif path == "/projetos":
                 try:
-                    self._json(200, _publico(espaco.Espaco.carregar()))
+                    self._json(200, _publico(espaco.Espaco.carregar(), estado))
                 except espaco.ErroEspaco as e:
                     self._json(500, {"erro": str(e)})
             elif path.startswith("/miniatura/"):
@@ -123,7 +125,15 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
                 self._json(500, {"erro": f"{type(e).__name__}: {e}"})
                 return
-            self._json(200, {"ok": True, **resposta, **_publico(esp)})
+            if path == "/abrir" and estado.carregar is not None:
+                # Lê o projeto (KiCad, cobre, placa 3D) e passa-o ao Preparar. Fora do
+                # lock: a aplicação também atualiza a lista de projetos.
+                try:
+                    resposta["ir"] = estado.carregar(resposta["abrir"])
+                except Exception as e:  # noqa: BLE001
+                    self._json(400, {"erro": _mensagem(e), **_publico(esp, estado)})
+                    return
+            self._json(200, {"ok": True, **resposta, **_publico(esp, estado)})
             if path == "/abrir" and estado.ao_abrir is not None:
                 estado.ao_abrir()
 
@@ -163,12 +173,22 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
     return httpd
 
 
+def _mensagem(e: BaseException) -> str:
+    """Texto de um erro para a janela (o SystemExit do carregar_projeto traz a mensagem)."""
+    if isinstance(e, SystemExit):
+        return str(e.code)
+    from . import firmware, janela, kicad, projeto_sim, qemu
+
+    if isinstance(e, (espaco.ErroEspaco, janela.ErroJanela, kicad.KicadError, firmware.FirmwareError, qemu.QemuError, projeto_sim.ErroPcbSim)):
+        return str(e)
+    return f"{type(e).__name__}: {e}"
+
+
 class Api:
     """Funções da janela chamadas pelo JavaScript (pywebview js_api): diálogos do sistema."""
 
     def __init__(self, estado: Estado):
         self._estado, self._win = estado, None
-        self.reabrir: str | None = None  # ficheiro aberto no Finder com a janela aberta (app_mac)
 
     def escolher_pasta(self, inicial: str = "") -> str:
         import webview
@@ -202,43 +222,8 @@ class Api:
         return True
 
 
-def abrir_janela(url: str, api: Api, tema: str) -> bool:
-    try:
-        import webview  # pywebview
-    except ImportError:
-        return False
-    fundo = "#FFFFFF" if tema == "claro" else "#242428"  # --bg-color-sidebar do OrcaSlicer
-    win = webview.create_window("pcbsim", url, width=1280, height=820, min_size=(900, 600), background_color=fundo, js_api=api)
-    api._win = win
-    api._estado.ao_abrir = lambda: threading.Timer(0.05, win.destroy).start()
-    webview.start()
-    return True
+def main() -> int:
+    """`pcbsim inicio`: a janela única, no Início."""
+    from . import janela
 
-
-def main(execv=True) -> int:
-    """Mostra o Início; ao escolher um projeto passa à simulação (num processo novo)."""
-    estado = Estado()
-    httpd = servir(estado)
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
-    api = Api(estado)
-    tema = espaco.Espaco.carregar().preferencias.get("tema", "escuro")
-    try:
-        if not abrir_janela(url, api, tema):
-            print("A janela precisa do pywebview: pip install pywebview", file=sys.stderr)
-            print(f"(Enquanto isso, o Início está em {url}; Ctrl+C para sair)")
-            fim = threading.Event()
-            estado.ao_abrir = fim.set
-            try:
-                fim.wait()
-            except KeyboardInterrupt:
-                return 0
-    finally:
-        httpd.shutdown()
-    alvo = estado.abrir or api.reabrir
-    if alvo is None:
-        return 0
-    if not execv:
-        print(alvo)
-        return 0
-    os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "simular", alvo])
-    return 0  # não chega aqui
+    return janela.main()

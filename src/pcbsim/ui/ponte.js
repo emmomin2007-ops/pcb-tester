@@ -7,7 +7,9 @@
 
 window.ORCA_UI_STRINGS = {
   home: "Início",
+  prepare: "Preparar",
   simulate: "Simular",
+  open_to_prepare: "Abre um projeto para o preparar",
   open_to_simulate: "Abre um projeto para simular",
   recent: "Projetos",
   recently_opened: "Projetos",
@@ -67,6 +69,21 @@ function PcbsimGuardarDados(j) {
   document.getElementById("Raiz").textContent = j.raiz || "";
   document.getElementById("Versao").textContent = j.versao ? `pcbsim ${j.versao}` : "";
   PcbsimAplicarTema(j.preferencias && j.preferencias.tema);
+  PcbsimMostrarAberto(j.aberto);
+}
+
+// Separadores Preparar e Simular: voltam ao projeto aberto (sem o ler outra vez).
+function PcbsimMostrarAberto(aberto) {
+  Pcbsim.aberto = aberto || null;
+  const prep = document.getElementById("SepPreparar"), sim = document.getElementById("SepSimular");
+  prep.disabled = sim.disabled = !aberto;
+  prep.title = aberto ? `Preparar: ${aberto.nome}` : T("open_to_prepare", "Open a project to prepare it");
+  sim.title = aberto ? (aberto.fase === "preparar" ? `Simular: ${aberto.nome}` : `${aberto.nome}: a simular`) : T("open_to_simulate", "Open a project to simulate");
+  document.getElementById("ProjetoAberto").textContent = aberto ? aberto.nome : "";
+}
+
+function PcbsimIrProjeto(fase) {
+  if (Pcbsim.aberto) location.href = `${Pcbsim.aberto.ir}?fase=${fase}`;
 }
 
 function PcbsimQuando(iso) {
@@ -159,13 +176,26 @@ async function PcbsimAbrirProjeto(p) {
   pcbsimAbrindo = true;
   document.body.style.cursor = "progress";
   try {
-    await PcbsimPedir("/abrir", { id: p.id }); // a janela fecha e a simulação abre (compila primeiro)
+    // O servidor lê o projeto (KiCad, cobre, placa 3D) e a janela passa ao Preparar.
+    const j = await PcbsimPedir("/abrir", { id: p.id });
+    if (j.ir) { location.href = j.ir; return; }
   } catch (e) {
-    pcbsimAbrindo = false;
-    document.body.style.cursor = "";
     PcbsimAviso(T("failed", "Failed"), e.message);
   }
+  pcbsimAbrindo = false;
+  document.body.style.cursor = "";
 }
+window.pcbsimErro = (texto) => PcbsimAviso(T("failed", "Failed"), texto);
+document.addEventListener("DOMContentLoaded", () => {
+  const erro = new URLSearchParams(location.search).get("erro"); // a app não conseguiu abrir o ficheiro do Finder
+  if (!erro) return;
+  history.replaceState(null, "", location.pathname);
+  PcbsimAviso(T("failed", "Failed"), erro);
+});
+window.addEventListener("pywebviewready", () => {
+  const api = pcbsimApi();
+  if (api && typeof api.titulo === "function") api.titulo("pcbsim");
+});
 
 async function PcbsimAbrirPcbSim() {
   const api = pcbsimApi();

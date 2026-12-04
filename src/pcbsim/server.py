@@ -1,6 +1,10 @@
 """Servidor interno da app: serve a interface, a geometria da placa e os eventos (SSE).
 
 Só escuta em 127.0.0.1. A janela da app (pywebview) liga-se aqui; não há browser.
+
+Serve uma simulação só (`serve(sim)`) ou a aplicação da janela única
+(`janela.Aplicacao`), em que o projeto aberto passa do Preparar (sem QEMU) à
+simulação e volta: aí a simulação "atual" muda e o servidor segue-a.
 """
 
 from __future__ import annotations
@@ -28,7 +32,34 @@ STATIC = {  # mais os de estaticos.COMUNS e os de ui/orca/
 }
 
 
-def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -> ThreadingHTTPServer:
+class _Fixo:
+    """Uma simulação só, sem separadores (testes e `serve(sim)`)."""
+
+    fases = False
+
+    def __init__(self, sim: Simulacao, editor=None):
+        self.sim, self.editor = sim, editor
+
+    def atual(self):
+        return self.sim
+
+    def placa(self) -> dict | None:
+        return self.sim.placa
+
+    def ouvir(self, fn) -> None:
+        self.sim.listeners.append(fn)
+
+    def estado(self) -> dict:
+        return self.sim.snapshot()
+
+    def reconfigurar(self, amb) -> None:
+        self.sim.reconfigurar(amb)
+
+
+def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> ThreadingHTTPServer:
+    """`sim`: uma Simulacao (com o `editor` dos periféricos, se houver) ou a
+    janela.Aplicacao (que tem o seu editor e muda de simulação)."""
+    ctx = sim if hasattr(sim, "atual") else _Fixo(sim, editor)
     clients: list[queue.Queue] = []
     lock = threading.Lock()
 
@@ -38,12 +69,14 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
             for q in clients:
                 q.put(msg)
 
-    sim.listeners.append(broadcast)
+    ctx.ouvir(broadcast)
     ficheiros = estaticos.tabela(STATIC)
-    # A lista de modelos é a da placa (não uma cópia): um modelo importado na janela
-    # acrescenta-se lá e passa a poder ser pedido.
-    modelos = sim.placa.setdefault("modelos3d", []) if sim.placa else []
-    projeto = Path((sim.placa or {}).get("fonte", ".")).resolve().parent
+
+    def modelos_da_placa() -> tuple[list, Path]:
+        # A lista é a da placa (não uma cópia): um modelo importado na janela
+        # acrescenta-se lá e passa a poder ser pedido.
+        placa = ctx.placa() or {}
+        return placa.get("modelos3d", []), Path(placa.get("fonte", ".")).resolve().parent
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # silencioso
@@ -67,6 +100,7 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 self._send(200, corpo, estaticos.tipo(rel))
             elif path.startswith("/modelo/"):
                 # Só os modelos que a placa referencia (nunca um caminho qualquer).
+                modelos, projeto = modelos_da_placa()
                 try:
                     i = int(path.rsplit("/", 1)[1])
                     if i < 0:
@@ -88,15 +122,15 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                     self.end_headers()
                     self.wfile.write(data)
             elif path == "/config":
-                if editor is None:
+                if ctx.editor is None:
                     self._send(404, b"sem editor", "text/plain")
                 else:
-                    self._json(200, editor.estado())
+                    self._json(200, ctx.editor.estado())
             elif path == "/estado":
-                body = json.dumps(sim.snapshot(), ensure_ascii=False).encode()
+                body = json.dumps(ctx.estado(), ensure_ascii=False).encode()
                 self._send(200, body, "application/json; charset=utf-8")
             elif path == "/placa":
-                self._send(200, json.dumps(sim.placa or {}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+                self._send(200, json.dumps(ctx.placa() or {}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             elif path == "/eventos":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -158,11 +192,16 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                     pass  # nó CAN: a lista das mensagens periódicas
                 elif not (isinstance(v, (int, float)) and not isinstance(v, bool)):
                     v = bool(v)
-                ok = sim.entrada(str(body.get("ref", "")), v)
+                atual = ctx.atual()
+                ok = atual is not None and atual.entrada(str(body.get("ref", "")), v)
                 self._json(200 if ok else 404, {"ok": ok})
-            elif path == "/config" and editor is not None:
+            elif path == "/fase" and ctx.fases:
+                r = ctx.mudar_fase(str(body.get("fase") or ""))
+                self._json(400 if r.get("erro") else 200, r)
+            elif path == "/config" and ctx.editor is not None:
                 from .projeto_sim import ErroPcbSim
 
+                editor = ctx.editor
                 try:
                     amb = editor.aplicar(body.get("externos") or [], body.get("caminho") or None, bool(body.get("guardar", True)))
                 except ErroPcbSim as e:
@@ -171,7 +210,7 @@ def serve(sim: Simulacao, host: str = "127.0.0.1", port: int = 0, editor=None) -
                 except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
                     self._json(500, {"erro": f"{type(e).__name__}: {e}"})
                     return
-                sim.reconfigurar(amb)
+                ctx.reconfigurar(amb)
                 self._json(200, {"ok": True, **editor.estado(), "avisos": [a.__dict__ for a in amb.avisos]})
             else:
                 self._send(404, b"nao encontrado", "text/plain")

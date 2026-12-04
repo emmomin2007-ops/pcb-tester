@@ -32,27 +32,34 @@ Ferramenta interna, só macOS (Apple Silicon). Simula placas com **ESP32** e
 ## A app
 
 O **PCBSim.app** abre-se com duplo clique e não precisa de venv nem de Terminal
-(o `.dmg` está nas [Releases](https://github.com/rafaelandresmaio2005-ui/pcb-tester/releases); construção e instalação em [docs/app-mac.md](docs/app-mac.md)). Sem ficheiro, abre a janela
-**Início**:
+(o `.dmg` está nas [Releases](https://github.com/rafaelandresmaio2005-ui/pcb-tester/releases); construção e instalação em [docs/app-mac.md](docs/app-mac.md)).
+É uma janela só, com três separadores, como no OrcaSlicer:
 
-- lista dos projetos do espaço de trabalho, com uma miniatura e o resumo de cada placa
-  (MCU, componentes, erros e avisos da verificação);
-- **importar do KiCad**: escolhe-se a pasta do projeto KiCad e, se estiver noutro
-  sítio, a do firmware. O `.pcb_sim` e os builds ficam em
-  `~/Documents/pcbsim-placas/<id>/`; o pcbsim **nunca escreve** na pasta do KiCad nem
-  na do firmware;
-- **abrir ficheiro**: acrescenta um `.pcb_sim` que já exista, sem o copiar;
-- daí passa-se à janela da simulação (PCB em 3D, painel dos periféricos, monitor
-  série), e **‹ Início** volta à lista.
+- **Início**: a lista dos projetos do espaço de trabalho, com uma miniatura e o resumo
+  de cada placa (MCU, componentes, erros e avisos da verificação);
+  - **importar do KiCad**: escolhe-se a pasta do projeto KiCad e, se estiver noutro
+    sítio, a do firmware. O `.pcb_sim` e os builds ficam em
+    `~/Documents/pcbsim-placas/<id>/`; o pcbsim **nunca escreve** na pasta do KiCad
+    nem na do firmware (o PlatformIO também compila lá, em `.pcbsim/pio`);
+  - **abrir ficheiro**: acrescenta um `.pcb_sim` que já exista, sem o copiar;
+- **Preparar**: o projeto escolhido abre aqui. Mostra a PCB em 3D, a verificação do
+  cobre e os periféricos, sem compilar nem arrancar o QEMU. Editam-se os periféricos
+  externos, importam-se modelos 3D e escolhe-se o estado das entradas no arranque
+  (interruptores, potenciómetros, carga da bateria, sensores...);
+- **Simular**: compila o firmware (a saída aparece no Monitor série) e corre-o no
+  QEMU, com as entradas como ficaram no Preparar. Voltar ao **Preparar** para a
+  simulação.
 
-Uma pasta do KiCad arrastada para o ícone da app é importada antes de compilar, e
-um `.pcb_sim` abre-se com duplo clique. Pormenores em
-[docs/app-projetos.md](docs/app-projetos.md).
+Ir ao Início não fecha o projeto: os separadores Preparar e Simular voltam a ele.
+Abrir outro projeto fecha o anterior. Uma pasta do KiCad arrastada para o ícone da
+app é importada primeiro, e um `.pcb_sim` abre-se no Preparar com duplo clique.
+Pormenores em [docs/app-projetos.md](docs/app-projetos.md).
 
 Na linha de comandos, o mesmo:
 
 ```sh
-pcbsim inicio                                     # janela Início
+pcbsim inicio                                     # a janela, no Início
+pcbsim simular PROJETO --preparar                 # a janela, no Preparar do projeto
 pcbsim projetos                                   # lista no terminal
 pcbsim projetos --importar-kicad PASTA [--firmware PASTA_FW] [--nome NOME]
 pcbsim projetos --importar FICHEIRO.pcb_sim
@@ -76,7 +83,7 @@ pcbsim projetos --remover ID                      # só tira da lista, não apag
 | Simulação | `src/pcbsim/sim.py` | Liga os GPIO aos modelos (LED, relé, carga, sinal, fonte/bateria, I2C, CAN, tração) e emite eventos |
 | Projeto de simulação | `src/pcbsim/projeto_sim.py` | Ficheiro `.pcb_sim` (ver abaixo) |
 | IA (MCP) | `src/pcbsim/servidor_mcp.py` | `pcbsim mcp`: a única via da IA (ver abaixo) |
-| Janelas | `src/pcbsim/cli.py`, `server.py`, `inicio.py`, `espaco.py`, `ui/` | Janela nativa (pywebview) com a PCB em 3D (three.js) e os modelos 3D do KiCad; periféricos externos só no painel lateral; janela Início e espaço de trabalho (`~/.pcbsim/espaco.json`). Não abre o browser |
+| Janela | `src/pcbsim/janela.py`, `server.py`, `inicio.py`, `espaco.py`, `ui/` | Janela nativa única (pywebview) com os separadores Início, Preparar e Simular; PCB em 3D (three.js) e os modelos 3D do KiCad; periféricos externos só no painel lateral; espaço de trabalho (`~/.pcbsim/espaco.json`). Não abre o browser |
 | App do macOS | `src/pcbsim/app_mac.py`, `empacotar/mac/` | PCBSim.app e .dmg com Python, QEMU com o patch e arduino-cli lá dentro |
 
 Exemplos:
@@ -193,11 +200,12 @@ pcbsim componentes --procurar "dropout voltage"
 
 ```sh
 pcbsim importar examples/reles-4-canais/reles-4-canais.kicad_sch   # ver o que foi reconhecido
-pcbsim simular examples/reles-4-canais             # compila, corre e abre a janela 3D
+pcbsim simular examples/reles-4-canais             # abre a janela, compila e corre
 pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 4
 ```
 
-A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32).
+A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32); na
+janela, a saída do compilador aparece no Monitor série.
 
 ### Tempo da simulação
 

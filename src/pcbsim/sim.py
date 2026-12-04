@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from .board import Ambiente, Periferico
-from .qemu import GpioState, QemuError, QemuRunner, adc_gpio
+from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
 TEXTOS = {
     "led": ("aceso", "apagado"),
@@ -478,7 +478,7 @@ class Simulacao:
         self._brownout = False
         self.houve_brownout = False
         familia = self.ambiente.mcu.familia if self.ambiente.mcu else "esp32"
-        self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
+        self.runner = self._criar_runner(familia)
         self.runner.passo_s = self.passo_s
         self.runner.icount = self.icount
         self._t_extra = 0.0  # tempo passado com o chip em reset (o QEMU parado, o resto não)
@@ -489,6 +489,9 @@ class Simulacao:
         self._ciclo_thread: threading.Thread | None = None
         self._iniciada = False
         self._parar = False
+
+    def _criar_runner(self, familia: str):
+        return QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
 
     # --- eventos ---------------------------------------------------------
     def tempo(self) -> float:
@@ -880,7 +883,11 @@ class Simulacao:
             if getattr(self.runner, "i2c", False):
                 for tipo, cfg in self._i2c().items():
                     self.runner.set_i2c(tipo, **cfg)
-        self._emit("config", {"perifericos": [m.card() for m in models]})
+        self._apos_reconfigurar()
+        self._emit("config", {"perifericos": [m.card() for m in self.models]})
+
+    def _apos_reconfigurar(self) -> None:
+        """Gancho para a Preparacao: repor o estado de arranque nos modelos novos."""
 
     def entrada(self, ref: str, valor) -> bool:
         """Carregar num botão / mudar um interruptor na janela.
@@ -959,3 +966,94 @@ class Simulacao:
             return
         while self.tempo() < seconds and self.runner.running():
             time.sleep(0.02)
+
+
+class _SemQemu:
+    """O lugar do QemuRunner no Preparar: o QEMU não arranca e nada corre."""
+
+    passos = entradas = adc = i2c = amc = can = em_reset = icount = False
+    passo_s = None
+    t_virtual = 0.0
+    proc = None
+
+    def __init__(self, familia: str):
+        self.familia = familia
+        self.tracker = GpioTracker()  # todos os GPIO como no reset: entradas soltas
+        self.stderr_tail: list[str] = []
+
+    def running(self) -> bool:
+        return False
+
+    def elapsed(self) -> float:
+        return 0.0
+
+    def stop(self) -> None:
+        pass
+
+
+def _tipo_de_entrada(valor) -> tuple:
+    """O que uma entrada muda, para juntar as seguidas (arrastar um cursor manda dezenas)."""
+    if isinstance(valor, dict):
+        return ("dict", tuple(sorted(valor)))
+    if isinstance(valor, str):
+        return ("str", valor.split("=", 1)[0] if "=" in valor else valor.split("#", 1)[0])
+    if isinstance(valor, list):
+        return ("lista",)
+    return ("valor", type(valor).__name__)
+
+
+class Preparacao(Simulacao):
+    """A placa no separador Preparar: os periféricos e a energia como ficam no arranque,
+    sem o QEMU nem o firmware.
+
+    As entradas mudadas aqui (interruptores, carga da bateria, potenciómetros, sensores,
+    tensões e falhas do sistema de tração, mensagens do nó CAN) ficam em `iniciais` e a
+    janela passa-as à simulação antes de o firmware arrancar (`Simulacao.entrada` antes
+    do `start`)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.iniciais: list[tuple[str, object]] = []
+        self._marcar_entradas()
+        self._estatico()
+
+    def _criar_runner(self, familia: str):
+        return _SemQemu(familia)
+
+    def start(self) -> None:
+        raise RuntimeError("o Preparar não arranca o QEMU")
+
+    def _marcar_entradas(self) -> None:
+        # Antes de o QEMU arrancar não se sabe o que o firmware vê: sem os avisos
+        # "o firmware não vê esta entrada" nos cartões.
+        for m in self.models:
+            if hasattr(m, "firmware"):
+                m.firmware = True
+
+    def _estatico(self) -> None:
+        """Sistema de tração e energia no instante 0 (com todos os GPIO soltos)."""
+        self._passo_tracao(0.0, aplicar=False)
+        try:
+            self.passo_energia(0)
+        except Exception:  # noqa: BLE001 — a energia é informativa: nunca impede o Preparar
+            pass
+
+    def entrada(self, ref: str, valor) -> bool:
+        if not self._entrada(ref, valor):
+            return False
+        if self.iniciais and self.iniciais[-1][0] == ref and _tipo_de_entrada(self.iniciais[-1][1]) == _tipo_de_entrada(valor):
+            self.iniciais[-1] = (ref, valor)
+        else:
+            self.iniciais.append((ref, valor))
+        adc = next((m for m in self.models if isinstance(m, AdcIsoladoModel)), None)
+        antes = dict(adc.tensoes) if adc is not None else None
+        self._estatico()
+        if adc is not None and adc.tensoes != antes:
+            self._emit("periferico", adc.card())
+        return True
+
+    def _apos_reconfigurar(self) -> None:
+        # Os modelos são novos: volta a pôr o estado de arranque escolhido antes.
+        for ref, valor in self.iniciais:
+            self._entrada(ref, valor)
+        self._estatico()
