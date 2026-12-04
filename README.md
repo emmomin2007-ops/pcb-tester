@@ -19,9 +19,9 @@ Ferramenta interna, só macOS (Apple Silicon). Simula placas com **ESP32** e
 | --- | --- | --- |
 | Saídas GPIO | sim | sim |
 | Entradas GPIO (botões, interruptores, reset) | sim¹ | sim¹ |
-| Interrupções de GPIO (`attachInterrupt`) | sim¹ | ainda não |
+| Interrupções de GPIO (`attachInterrupt`) | sim¹ | sim¹ |
 | ADC (`analogRead`, modo RTC) | sim¹ | sim¹, com a calibração do eFuse |
-| I2C: ecrã SSD1306 e sensor SHT3x | sim¹ | ainda não |
+| I2C: ecrã SSD1306 e sensor SHT3x | sim¹ | sim¹ (I2C0) |
 | SPI: ADC isolado AMC131M03 no GP-SPI2 | não | sim¹ |
 | CAN (TWAI) com um nó do pcbsim | não | sim¹ |
 | `Serial` pelo USB-Serial-JTAG (USB CDC on boot) | não se aplica | sim¹ |
@@ -285,7 +285,8 @@ pull request, em Linux, com Python 3.11 e 3.14.
 - O ADC é lido em modo RTC (o que o `analogRead` usa); o modo DMA/I2S não está
   simulado e o resultado é ideal (sem ruído nem não-linearidade). A calibração por
   eFuse só existe no ESP32-S3.
-- No ESP32-S3 ainda não há interrupções de GPIO nem I2C.
+- O I2C do ESP32-S3 é um modelo do pcbsim (o QEMU da Espressif não o tem): só modo
+  mestre, e cada transação é instantânea (os tempos do barramento não contam).
 - Com o QEMU oficial ou com `--tempo-real`, o tempo dos modelos externos (sistema
   de tração, nó CAN, energia) segue o relógio do Mac, não o relógio virtual do QEMU:
   tempos com pouca margem podem variar entre corridas.
@@ -315,7 +316,7 @@ reset (brownout, a gastar só ~2 mA) até a tensão voltar. Sem janela: `--acele
 Um `ecra` (OLED SSD1306 128x64) ou `sensor` (SHT3x) ligado a um conector com SDA e
 SCL aparece no painel: o ecrã mostra o que o firmware desenha e o sensor tem cursores
 de temperatura e humidade. Os dois são modelos do patch do pcbsim ao QEMU, no I2C0
-do ESP32 clássico (no ESP32-S3 ainda não). Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
+do ESP32 clássico e do ESP32-S3. Sem janela: `--entrada SHT1=30/70@4` (°C/%) e, no fim, o ecrã é escrito no
 terminal.
 
 ## A IA a preparar a simulação (MCP)
@@ -366,7 +367,7 @@ estão ligados aos conectores premem-se no painel. O nível chega ao firmware pe
 registo GPIO_IN do ESP32, graças a um patch ao QEMU da Espressif
 (`src/pcbsim/qemu_patches/entradas-gpio.patch`). Um botão no EN faz reset ao
 chip. No ESP32 clássico as interrupções de GPIO (`attachInterrupt`: flancos e
-níveis) também funcionam; no ESP32-S3 ainda não.
+níveis) também funcionam, no ESP32 clássico e no ESP32-S3.
 
 Um sinal `analogico` num conector (potenciómetro, sensor) tem um cursor no cartão
 do painel; a tensão chega ao `analogRead` pelo ADC1 ou ADC2 (ESP32: GPIO32-39 e

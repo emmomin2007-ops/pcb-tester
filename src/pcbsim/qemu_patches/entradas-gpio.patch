@@ -141,15 +141,15 @@ index 103cd02..162755c 100644
              fifo8_pop(&s->tx_fifo);
          } else {
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
-index 5e25782..948014e 100644
+index 5e25782..8ad31ae 100644
 --- a/hw/gpio/esp32_gpio.c
 +++ b/hw/gpio/esp32_gpio.c
 @@ -3,6 +3,9 @@
   *
   * Copyright (c) 2019 Espressif Systems (Shanghai) Co. Ltd.
   *
-+ * pcbsim: níveis de entrada impostos de fora, interrupções de GPIO e o ADC por
-+ * SAR (bloco SENS) do ESP32 clássico.
++ * pcbsim: níveis de entrada impostos de fora, interrupções de GPIO (ESP32 e
++ * ESP32-S3) e o ADC por SAR (bloco SENS).
 + *
   * This program is free software; you can redistribute it and/or modify
   * it under the terms of the GNU General Public License version 2 or
@@ -165,22 +165,49 @@ index 5e25782..948014e 100644
  #include "hw/hw.h"
  #include "hw/sysbus.h"
  #include "hw/registerfields.h"
-@@ -19,7 +24,141 @@
+@@ -19,7 +24,170 @@
  #include "hw/qdev-properties.h"
  #include "hw/gpio/esp32_gpio.h"
  
-+/* ESP32 clássico (TRM, cap. 4 e 29) */
++/* Registos das interrupções de GPIO. Até ao GPIO_STATUS1_W1TC são iguais no ESP32
++ * clássico (TRM, cap. 4) e no ESP32-S3 (TRM, cap. 6; ESP-IDF soc/esp32s3/gpio_struct.h);
++ * o resto muda de sítio (Esp32GpioInt). O GPIO_PINn_REG tem os mesmos campos nos dois:
++ * INT_TYPE [9:7] e INT_ENA [17:13]. */
++#define GPIO_OUT1           0x10    /* GPIO32+ (o mesmo arranjo do GPIO_OUT) */
++#define GPIO_OUT1_W1TS      0x14
++#define GPIO_OUT1_W1TC      0x18
++#define GPIO_ENABLE1        0x2c
++#define GPIO_ENABLE1_W1TS   0x30
++#define GPIO_ENABLE1_W1TC   0x34
 +#define GPIO_STATUS         0x44
 +#define GPIO_STATUS_W1TS    0x48
 +#define GPIO_STATUS_W1TC    0x4c
 +#define GPIO_STATUS1        0x50
 +#define GPIO_STATUS1_W1TS   0x54
 +#define GPIO_STATUS1_W1TC   0x58
-+#define GPIO_ACPU_INT       0x60   /* ..0x70: acpu, acpu nmi, pcpu, pcpu nmi, sdio */
-+#define GPIO_ACPU_INT1      0x74   /* ..0x84: o mesmo para GPIO32-39 */
-+#define GPIO_PIN0           0x88
 +#define PIN_INT_TYPE(r)     (((r) >> 7) & 0x7)
 +#define PIN_INT_ENA(r)      (((r) >> 13) & 0x1f)
++
++typedef struct Esp32GpioInt {
++    hwaddr cpu_int;         /* 1.º registo do estado por CPU (GPIO0-31) */
++    hwaddr cpu_int1;        /* o mesmo para GPIO32+ */
++    hwaddr pin0;            /* GPIO_PIN0_REG */
++    int pinos;              /* GPIO_PINn_REG que existem */
++    uint32_t mask1;         /* bits do GPIO_STATUS1 (GPIO32+) */
++    uint32_t linha;         /* bits do INT_ENA que acendem a interrupção (sem as NMI) */
++    uint8_t ena[5];         /* bit do INT_ENA de cada registo do estado por CPU */
++} Esp32GpioInt;
++
++static const Esp32GpioInt esp32_gpio_int[] = {
++    /* ESP32: APP CPU, APP CPU NMI, PRO CPU, PRO CPU NMI e SDIO, cada um a 0x60 e a 0x74;
++     * a interrupção acende com a APP CPU (bit 0) ou a PRO CPU (bit 2) */
++    [PCBSIM_GPIO_ESP32] = {0x60, 0x74, 0x88, 40, 0xff, 0x5, {0, 1, 2, 3, 4}},
++    /* ESP32-S3: CPU (os dois núcleos), CPU NMI e SDIO, a 0x5c e a 0x68 (GPIO_PCPU_INT,
++     * GPIO_PCPU_NMI_INT, GPIO_CPUSDIO_INT e os ...1); só o bit 0 vai à linha */
++    [PCBSIM_GPIO_ESP32S3] = {0x5c, 0x68, 0x74, 54, 0x3fffff, 0x1, {0, 1, 4}},
++};
++
++#define GPIO_INT(s)         (&esp32_gpio_int[(s)->pcbsim_chip])
 +
 +#define SENS_SAR_READ_CTRL      0x00
 +#define SENS_SAR_START_FORCE    0x2c
@@ -189,7 +216,7 @@ index 5e25782..948014e 100644
 +#define SENS_SAR_MEAS_START1    0x54
 +#define SENS_SAR_READ_CTRL2     0x90
 +#define SENS_SAR_MEAS_START2    0x94
-+
+ 
 +/* Canais do ADC1 e do ADC2 -> GPIO */
 +static const int adc1_gpio[8] = {36, 37, 38, 39, 32, 33, 34, 35};
 +static const int adc2_gpio[10] = {4, 0, 2, 15, 13, 12, 14, 27, 25, 26};
@@ -207,7 +234,8 @@ index 5e25782..948014e 100644
 +static uint32_t esp32_gpio_in1(Esp32GpioState *s)
 +{
 +    uint32_t dm = (uint32_t)(s->dev_mask >> 32);
-+    return (s->ext_in1 & s->ext_mask1 & ~dm) | ((uint32_t)(s->dev_in >> 32) & dm);
++    uint32_t ext = (s->ext_in1 & s->ext_mask1 & ~dm) | ((uint32_t)(s->dev_in >> 32) & dm);
++    return (s->gpio_out1 & s->gpio_enable1) | (ext & ~s->gpio_enable1);
 +}
 +
 +static void esp32_gpio_eval(Esp32GpioState *s);
@@ -229,18 +257,18 @@ index 5e25782..948014e 100644
 +
 +static void esp32_gpio_update_irq(Esp32GpioState *s)
 +{
-+    if (!s->pcbsim_esp32) {
++    if (!s->pcbsim_chip) {
 +        return;
 +    }
++    const Esp32GpioInt *gi = GPIO_INT(s);
 +    bool on = false;
-+    for (int pin = 0; pin < ESP_GPIO_MAX_PINS && !on; pin++) {
++    for (int pin = 0; pin < gi->pinos && !on; pin++) {
 +        bool st = pin < 32 ? (s->status >> pin) & 1 : (s->status1 >> (pin - 32)) & 1;
-+        /* bit 0: APP CPU, bit 2: PRO CPU (as NMI não se usam aqui) */
-+        on = st && (PIN_INT_ENA(s->pin_regs[pin]) & 0x5);
++        on = st && (PIN_INT_ENA(s->pin_regs[pin]) & gi->linha);
 +    }
 +    qemu_set_irq(s->irq, on);
 +}
- 
++
 +static void esp32_gpio_set_status(Esp32GpioState *s, int pin)
 +{
 +    if (pin < 32) {
@@ -253,11 +281,11 @@ index 5e25782..948014e 100644
 +/* Avalia os níveis: flancos e níveis que acendem o estado das interrupções. */
 +static void esp32_gpio_eval(Esp32GpioState *s)
 +{
-+    if (!s->pcbsim_esp32) {
++    if (!s->pcbsim_chip) {
 +        return;
 +    }
 +    uint64_t now = esp32_gpio_in0(s) | ((uint64_t)esp32_gpio_in1(s) << 32);
-+    for (int pin = 0; pin < ESP_GPIO_MAX_PINS; pin++) {
++    for (int pin = 0; pin < GPIO_INT(s)->pinos; pin++) {
 +        int before = (s->last_level >> pin) & 1;
 +        int level = (now >> pin) & 1;
 +        switch (PIN_INT_TYPE(s->pin_regs[pin])) {
@@ -296,6 +324,7 @@ index 5e25782..948014e 100644
 +
 +static uint32_t esp32_gpio_cpu_int(Esp32GpioState *s, uint32_t status, int first, int n, int ena_bit)
 +{
++    n = MIN(n, GPIO_INT(s)->pinos - first);
 +    uint32_t r = 0;
 +    for (int i = 0; i < n; i++) {
 +        if (((status >> i) & 1) && (PIN_INT_ENA(s->pin_regs[first + i]) & (1 << ena_bit))) {
@@ -307,7 +336,7 @@ index 5e25782..948014e 100644
  
  static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
  {
-@@ -33,9 +172,21 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -33,9 +201,26 @@ static uint64_t esp32_gpio_read(void *opaque, hwaddr addr, unsigned int size)
      } else if (s->enable_off && addr == s->enable_off) {
          r = s->gpio_enable;
      } else if (s->in_off && addr == s->in_off) {
@@ -317,36 +346,48 @@ index 5e25782..948014e 100644
 +        r = esp32_gpio_in0(s);
 +    } else if (s->in1_off && addr == s->in1_off) {
 +        r = esp32_gpio_in1(s);
-+    } else if (s->pcbsim_esp32) {
-+        if (addr == GPIO_STATUS) {
++    } else if (s->pcbsim_chip) {
++        const Esp32GpioInt *gi = GPIO_INT(s);
++        if (addr == GPIO_OUT1) {
++            r = s->gpio_out1;
++        } else if (addr == GPIO_ENABLE1) {
++            r = s->gpio_enable1;
++        } else if (addr == GPIO_STATUS) {
 +            r = s->status;
 +        } else if (addr == GPIO_STATUS1) {
 +            r = s->status1;
-+        } else if (addr >= GPIO_ACPU_INT && addr < GPIO_ACPU_INT1) {
-+            r = esp32_gpio_cpu_int(s, s->status, 0, 32, (addr - GPIO_ACPU_INT) / 4);
-+        } else if (addr >= GPIO_ACPU_INT1 && addr < GPIO_PIN0) {
-+            r = esp32_gpio_cpu_int(s, s->status1, 32, 8, (addr - GPIO_ACPU_INT1) / 4);
-+        } else if (addr >= GPIO_PIN0 && addr < GPIO_PIN0 + 4 * ESP_GPIO_MAX_PINS) {
-+            r = s->pin_regs[(addr - GPIO_PIN0) / 4];
++        } else if (addr >= gi->cpu_int && addr < gi->cpu_int1) {
++            r = esp32_gpio_cpu_int(s, s->status, 0, 32, gi->ena[(addr - gi->cpu_int) / 4]);
++        } else if (addr >= gi->cpu_int1 && addr < gi->pin0) {
++            r = esp32_gpio_cpu_int(s, s->status1, 32, 32, gi->ena[(addr - gi->cpu_int1) / 4]);
++        } else if (addr >= gi->pin0 && addr < gi->pin0 + 4 * gi->pinos) {
++            r = s->pin_regs[(addr - gi->pin0) / 4];
 +        }
      }
  
      return r;
-@@ -58,7 +209,24 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
+@@ -58,7 +243,31 @@ static void esp32_gpio_write(void *opaque, hwaddr addr,
          s->gpio_enable |= (uint32_t)value;
      } else if (s->enable_w1tc_off && addr == s->enable_w1tc_off) {
          s->gpio_enable &= ~(uint32_t)value;
-+    } else if (s->pcbsim_esp32) {
++    } else if (s->pcbsim_chip) {
++        const Esp32GpioInt *gi = GPIO_INT(s);
 +        switch (addr) {
++        case GPIO_OUT1:         s->gpio_out1 = value & gi->mask1; break;
++        case GPIO_OUT1_W1TS:    s->gpio_out1 |= value & gi->mask1; break;
++        case GPIO_OUT1_W1TC:    s->gpio_out1 &= ~(uint32_t)value; break;
++        case GPIO_ENABLE1:      s->gpio_enable1 = value & gi->mask1; break;
++        case GPIO_ENABLE1_W1TS: s->gpio_enable1 |= value & gi->mask1; break;
++        case GPIO_ENABLE1_W1TC: s->gpio_enable1 &= ~(uint32_t)value; break;
 +        case GPIO_STATUS:       s->status = value; break;
 +        case GPIO_STATUS_W1TS:  s->status |= value; break;
 +        case GPIO_STATUS_W1TC:  s->status &= ~(uint32_t)value; break;
-+        case GPIO_STATUS1:      s->status1 = value & 0xff; break;
-+        case GPIO_STATUS1_W1TS: s->status1 |= value & 0xff; break;
++        case GPIO_STATUS1:      s->status1 = value & gi->mask1; break;
++        case GPIO_STATUS1_W1TS: s->status1 |= value & gi->mask1; break;
 +        case GPIO_STATUS1_W1TC: s->status1 &= ~(uint32_t)value; break;
 +        default:
-+            if (addr >= GPIO_PIN0 && addr < GPIO_PIN0 + 4 * ESP_GPIO_MAX_PINS) {
-+                s->pin_regs[(addr - GPIO_PIN0) / 4] = (uint32_t)value;
++            if (addr >= gi->pin0 && addr < gi->pin0 + 4 * gi->pinos) {
++                s->pin_regs[(addr - gi->pin0) / 4] = (uint32_t)value;
 +            }
 +            break;
 +        }
@@ -357,7 +398,7 @@ index 5e25782..948014e 100644
  }
  
  static const MemoryRegionOps gpio_ops = {
-@@ -98,8 +266,231 @@ static const MemoryRegionOps iomux_ops = {
+@@ -98,8 +307,232 @@ static const MemoryRegionOps iomux_ops = {
      .endianness = DEVICE_LITTLE_ENDIAN,
  };
  
@@ -576,20 +617,21 @@ index 5e25782..948014e 100644
  static void esp32_gpio_reset_hold(Object *obj, ResetType type)
  {
 +    Esp32GpioState *s = ESP32_GPIO(obj);
-+    if (s->pcbsim_esp32) {
++    if (s->pcbsim_chip) {
 +        /* Reset do chip: as interrupções e o ADC voltam ao estado inicial
 +         * (os níveis e tensões impostos de fora mantêm-se: são o mundo lá fora). */
 +        memset(s->pin_regs, 0, sizeof(s->pin_regs));
 +        memset(s->sens_regs, 0, sizeof(s->sens_regs));
 +        s->status = s->status1 = 0;
 +        s->gpio_out = s->gpio_enable = 0;
++        s->gpio_out1 = s->gpio_enable1 = 0;
 +        s->last_level = esp32_gpio_in0(s) | ((uint64_t)esp32_gpio_in1(s) << 32);
 +        qemu_set_irq(s->irq, 0);
 +    }
  }
  
  static void esp32_gpio_realize(DeviceState *dev, Error **errp)
-@@ -123,7 +514,23 @@ static void esp32_gpio_init(Object *obj)
+@@ -123,7 +556,23 @@ static void esp32_gpio_init(Object *obj)
                            TYPE_ESP32_GPIO ".iomux", 0x200);
      sysbus_init_mmio(sbd, &s->iomux);
  
@@ -614,7 +656,7 @@ index 5e25782..948014e 100644
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..6312f89 100644
+index c3cf32e..afb1407 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
 @@ -423,6 +423,15 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
@@ -646,7 +688,7 @@ index c3cf32e..6312f89 100644
 +    s->gpio.enable_w1tc_off = 0x28;
 +    s->gpio.in_off = 0x3c;
 +    s->gpio.in1_off = 0x40;
-+    s->gpio.pcbsim_esp32 = true;
++    s->gpio.pcbsim_chip = PCBSIM_GPIO_ESP32;
  
      object_initialize_child(obj, "dport", &s->dport, TYPE_ESP32_DPORT);
  
@@ -686,7 +728,7 @@ index c3cf32e..6312f89 100644
       * so that ELF gets loaded into virtual addresses
       */
 diff --git a/hw/xtensa/esp32s3.c b/hw/xtensa/esp32s3.c
-index 5a60acf..7725281 100644
+index 5a60acf..d23c53f 100644
 --- a/hw/xtensa/esp32s3.c
 +++ b/hw/xtensa/esp32s3.c
 @@ -68,6 +68,8 @@
@@ -742,7 +784,7 @@ index 5a60acf..7725281 100644
      MemoryRegion *dram = g_new(MemoryRegion, 1);
      const struct MemmapEntry *memmap = esp32s3_memmap;
  
-@@ -756,6 +781,16 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -756,6 +781,18 @@ static void esp32s3_machine_init(MachineState *machine)
      object_initialize_child(OBJECT(ss), "efuse", &ss->efuse, TYPE_ESP32S3_EFUSE);
      object_initialize_child(OBJECT(ss), "jtag", &ss->jtag, TYPE_ESP32C3_JTAG);
      object_initialize_child(OBJECT(ss), "gpio", &ss->gpio, TYPE_ESP32S3_GPIO);
@@ -756,10 +798,12 @@ index 5a60acf..7725281 100644
 +    ss->gpio.parent.enable_w1tc_off = 0x28;
 +    ss->gpio.parent.in_off = 0x3c;
 +    ss->gpio.parent.in1_off = 0x40;
++    /* pcbsim: interrupções de GPIO com os registos do S3 (fonte 16 da intmatrix) */
++    ss->gpio.parent.pcbsim_chip = PCBSIM_GPIO_ESP32S3;
      object_initialize_child(OBJECT(ss), "rng", &ss->rng, TYPE_ESP32S3_RNG);
  
      object_initialize_child(OBJECT(ss), "clock", &ss->clock, TYPE_ESP32S3_CLOCK);
-@@ -789,6 +824,20 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -789,6 +826,20 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->jtag), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->jtag), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_USB_SERIAL_JTAG_BASE, mr, 0);
@@ -780,10 +824,12 @@ index 5a60acf..7725281 100644
      }
  
      /* SPI1 controller (SPI Flash) */
-@@ -889,6 +938,17 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -889,6 +940,44 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
++        sysbus_connect_irq(SYS_BUS_DEVICE(&ss->gpio), 0,
++                           qdev_get_gpio_in(intmatrix_dev, ETS_GPIO_INTR_SOURCE));
 +        /* pcbsim: ADC em modo RTC (bloco SENS), lido com as tensões postas em "pcbsim-adc" */
 +        MemoryRegion *sens = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 3);
 +        memory_region_add_subregion_overlap(sys_mem, DR_REG_SENS_BASE, sens, 1);
@@ -795,31 +841,55 @@ index 5a60acf..7725281 100644
 +        pcbsim_spi2_liga_gpio(amc, &ss->gpio.parent);
 +        memory_region_add_subregion_overlap(sys_mem, DR_REG_SPI2_BASE,
 +                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(amc), 0), 1);
++    }
++
++    /* pcbsim: os dois controladores I2C (pcbsim_i2c_s3.c; o QEMU da Espressif não os
++     * tem), com o ecrã e o sensor do pcbsim no I2C0, desligados até o pcbsim os ativar
++     * por QMP (os mesmos de hw/xtensa/pcbsim_i2c.c que o ESP32 clássico usa) */
++    for (int i = 0; i < 2; i++) {
++        static const hwaddr base[] = {DR_REG_I2C_EXT_BASE, DR_REG_I2C1_EXT_BASE};
++        static const int fonte[] = {ETS_I2C_EXT0_INTR_SOURCE, ETS_I2C_EXT1_INTR_SOURCE};
++        char nome[16];
++        DeviceState *i2c = qdev_new("pcbsim-esp32s3-i2c");
++        snprintf(nome, sizeof(nome), "pcbsim-i2c%d", i);
++        object_property_add_child(OBJECT(ss), nome, OBJECT(i2c));
++        sysbus_realize_and_unref(SYS_BUS_DEVICE(i2c), &error_fatal);
++        memory_region_add_subregion_overlap(sys_mem, base[i],
++                                            sysbus_mmio_get_region(SYS_BUS_DEVICE(i2c), 0), 1);
++        sysbus_connect_irq(SYS_BUS_DEVICE(i2c), 0, qdev_get_gpio_in(intmatrix_dev, fonte[i]));
++        if (i == 0) {
++            I2CBus *bus = I2C_BUS(qdev_get_child_bus(i2c, "i2c"));
++            I2CSlave *oled = i2c_slave_new("pcbsim-ssd1306", 0x3c);
++            object_property_add_child(OBJECT(ss), "pcbsim-ecra", OBJECT(oled));
++            i2c_slave_realize_and_unref(oled, bus, &error_fatal);
++            I2CSlave *sht = i2c_slave_new("pcbsim-sht3x", 0x44);
++            object_property_add_child(OBJECT(ss), "pcbsim-sensor", OBJECT(sht));
++            i2c_slave_realize_and_unref(sht, bus, &error_fatal);
++        }
      }
  
      {
 diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
-index c1deccb..65f76a2 100644
+index c1deccb..c936c45 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -3,15 +3,19 @@ xtensa_ss.add(files(
+@@ -3,6 +3,8 @@ xtensa_ss.add(files(
    'mx_pic.c',
    'pic_cpu.c',
    'xtensa_memory.c',
 +  'pcbsim_relogio.c',
++  'pcbsim_i2c.c',
  ))
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
- xtensa_ss.add(when: 'CONFIG_XTENSA_XTFPGA', if_true: files('xtfpga.c'))
--xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32', if_true: files('esp32.c', 'esp32_intc.c'))
-+xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32', if_true: files('esp32.c', 'esp32_intc.c', 'pcbsim_i2c.c'))
- xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
+@@ -12,6 +14,10 @@ xtensa_ss.add(when: 'CONFIG_XTENSA_ESP32S3', if_true: files(
    'esp32s3_clk.c',
    'esp32s3_intc.c',
    'esp32s3.c',
 +  'pcbsim_spi2.c',
 +  'pcbsim_can.c',
 +  'pcbsim_usbjtag.c',
++  'pcbsim_i2c_s3.c',
  ))
  
  hw_arch += {'xtensa': xtensa_ss}
@@ -1539,6 +1609,381 @@ index 0000000..9fddb57
 +};
 +
 +DEFINE_TYPES(pcbsim_i2c_types)
+diff --git a/hw/xtensa/pcbsim_i2c_s3.c b/hw/xtensa/pcbsim_i2c_s3.c
+new file mode 100644
+index 0000000..d74fb8b
+--- /dev/null
++++ b/hw/xtensa/pcbsim_i2c_s3.c
+@@ -0,0 +1,369 @@
++/*
++ * pcbsim: controlador I2C do ESP32-S3 em modo mestre (o QEMU da Espressif não o tem).
++ *
++ * Registos do TRM do ESP32-S3 (cap. 27) e do ESP-IDF (soc/esp32s3/i2c_struct.h e
++ * hal/esp32s3/i2c_ll.h). Como o modelo do ESP32 clássico (hw/i2c/esp32_i2c.c), cada
++ * TRANS_START corre os comandos de uma vez, a partir do COMD0, até um STOP ou um END:
++ *
++ *  - RSTART (6) acaba a transferência anterior; o primeiro byte do WRITE seguinte é o
++ *    endereço (bit 0 = leitura);
++ *  - WRITE (1) e READ (3) passam byte_num bytes pelas FIFOs de 32 bytes;
++ *  - STOP (2) acaba a transferência e dá TRANS_COMPLETE;
++ *  - END (4) para e dá END_DETECT: o barramento fica ocupado e o TRANS_START seguinte
++ *    continua no COMD0 (é assim que o ESP-IDF passa mais de 32 bytes);
++ *  - um ACK diferente do esperado (ack_check_en) dá NACK, solta o barramento e para.
++ *
++ * Os tempos do barramento não contam: cada transação é instantânea. Sem modo escravo.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++#include "hw/sysbus.h"
++#include "hw/irq.h"
++#include "hw/i2c/i2c.h"
++#include "qom/object.h"
++
++#define TYPE_PCBSIM_I2C_S3 "pcbsim-esp32s3-i2c"
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimI2cS3, PCBSIM_I2C_S3)
++
++#define R_CTR           0x04
++#define R_SR            0x08
++#define R_FIFO_ST       0x14
++#define R_FIFO_CONF     0x18
++#define R_DATA          0x1c
++#define R_INT_RAW       0x20
++#define R_INT_CLR       0x24
++#define R_INT_ENA       0x28
++#define R_INT_ST        0x2c
++#define R_COMD0         0x58
++#define R_SCL_SP_CONF   0x80
++#define R_DATE          0xf8
++#define R_TXFIFO_MEM    0x100
++#define R_RXFIFO_MEM    0x180
++#define TAMANHO         0x200
++
++#define CTR_TRANS_START (1u << 5)
++#define CTR_FSM_RST     (1u << 10)
++#define CTR_CONF_UPGATE (1u << 11)
++
++#define FIFO_RX_RST     (1u << 12)
++#define FIFO_TX_RST     (1u << 13)
++
++#define SP_RST_SLV_EN   (1u << 0)
++
++/* I2C_INT_RAW_REG */
++#define INT_RXFIFO_OVF      (1u << 2)
++#define INT_END_DETECT      (1u << 3)
++#define INT_BYTE_TRANS_DONE (1u << 4)
++#define INT_MST_TXFIFO_UDF  (1u << 6)
++#define INT_TRANS_COMPLETE  (1u << 7)
++#define INT_TRANS_START     (1u << 9)
++#define INT_NACK            (1u << 10)
++#define INT_TXFIFO_OVF      (1u << 11)
++#define INT_RXFIFO_UDF      (1u << 12)
++#define INT_TODAS           0x3ffffu
++
++/* I2C_COMDn_REG: byte_num [7:0], ack_check_en [8], ack_exp [9], ack_value [10],
++ * op_code [13:11], command_done [31] */
++#define CMD_BYTES(c)    ((c) & 0xff)
++#define CMD_ACK_EN(c)   (((c) >> 8) & 1)
++#define CMD_ACK_EXP(c)  (((c) >> 9) & 1)
++#define CMD_OP(c)       (((c) >> 11) & 7)
++#define CMD_FEITO       (1u << 31)
++
++#define OP_WRITE        1
++#define OP_STOP         2
++#define OP_READ         3
++#define OP_END          4
++#define OP_RSTART       6
++
++#define FIFO_LEN        32
++#define NCMD            8
++
++typedef struct {
++    uint8_t mem[FIFO_LEN];
++    uint8_t r, w, n;
++} Fifo;
++
++struct PcbsimI2cS3 {
++    SysBusDevice parent_obj;
++    MemoryRegion iomem;
++    qemu_irq irq;
++    I2CBus *bus;
++
++    uint32_t regs[TAMANHO / 4];     /* configuração: guarda-se o que o firmware escreve */
++    uint32_t int_raw;
++    uint32_t int_ena;
++    uint32_t cmd[NCMD];
++    Fifo tx, rx;
++    bool ocupado;       /* START enviado e alguém respondeu, ainda sem STOP */
++    bool endereco;      /* o próximo byte escrito é o endereço (depois de um RSTART) */
++    bool nack;          /* o último byte escrito não teve ACK (I2C_SR_REG.resp_rec) */
++};
++
++static void fifo_limpa(Fifo *f)
++{
++    f->r = f->w = f->n = 0;
++}
++
++static bool fifo_poe(Fifo *f, uint8_t b)
++{
++    if (f->n == FIFO_LEN) {
++        return false;
++    }
++    f->mem[f->w] = b;
++    f->w = (f->w + 1) % FIFO_LEN;
++    f->n++;
++    return true;
++}
++
++static bool fifo_tira(Fifo *f, uint8_t *b)
++{
++    if (f->n == 0) {
++        return false;
++    }
++    *b = f->mem[f->r];
++    f->r = (f->r + 1) % FIFO_LEN;
++    f->n--;
++    return true;
++}
++
++static void i2c_s3_irq(PcbsimI2cS3 *s)
++{
++    qemu_set_irq(s->irq, (s->int_raw & s->int_ena) != 0);
++}
++
++static void i2c_s3_solta(PcbsimI2cS3 *s)
++{
++    if (s->ocupado) {
++        i2c_end_transfer(s->bus);
++        s->ocupado = false;
++    }
++    s->endereco = false;
++}
++
++/* Um byte do WRITE: o endereço depois de um RSTART, ou um dado. Devolve o ACK (0) ou NACK (1). */
++static int i2c_s3_escreve(PcbsimI2cS3 *s, uint8_t b)
++{
++    if (s->endereco) {
++        s->endereco = false;
++        s->ocupado = i2c_start_transfer(s->bus, b >> 1, b & 1) == 0;
++        return !s->ocupado;
++    }
++    return s->ocupado ? (i2c_send(s->bus, b) != 0) : 1;
++}
++
++static void i2c_s3_executa(PcbsimI2cS3 *s)
++{
++    s->int_raw |= INT_TRANS_START;
++    for (int i = 0; i < NCMD; i++) {
++        uint32_t c = s->cmd[i];
++        bool parar = false;
++        switch (CMD_OP(c)) {
++        case OP_RSTART:
++            i2c_s3_solta(s);
++            s->endereco = true;
++            break;
++        case OP_WRITE:
++            for (int k = 0; k < CMD_BYTES(c) && !parar; k++) {
++                uint8_t b = 0xff;
++                if (!fifo_tira(&s->tx, &b)) {
++                    s->int_raw |= INT_MST_TXFIFO_UDF;
++                }
++                s->nack = i2c_s3_escreve(s, b);
++                s->int_raw |= INT_BYTE_TRANS_DONE;
++                if (CMD_ACK_EN(c) && s->nack != CMD_ACK_EXP(c)) {
++                    /* o controlador solta o barramento (STOP) e para */
++                    s->int_raw |= INT_NACK;
++                    i2c_s3_solta(s);
++                    parar = true;
++                }
++            }
++            break;
++        case OP_READ:
++            for (int k = 0; k < CMD_BYTES(c); k++) {
++                uint8_t b = s->ocupado ? i2c_recv(s->bus) : 0xff;
++                if (!fifo_poe(&s->rx, b)) {
++                    s->int_raw |= INT_RXFIFO_OVF;
++                }
++                s->int_raw |= INT_BYTE_TRANS_DONE;
++            }
++            break;
++        case OP_STOP:
++            i2c_s3_solta(s);
++            s->int_raw |= INT_TRANS_COMPLETE;
++            parar = true;
++            break;
++        case OP_END:
++            s->int_raw |= INT_END_DETECT;
++            parar = true;
++            break;
++        default:
++            qemu_log_mask(LOG_GUEST_ERROR, "%s: comando %d com op_code %d inválido\n",
++                          TYPE_PCBSIM_I2C_S3, i, CMD_OP(c));
++            break;
++        }
++        s->cmd[i] |= CMD_FEITO;
++        if (parar) {
++            break;
++        }
++    }
++    i2c_s3_irq(s);
++}
++
++static uint64_t i2c_s3_read(void *opaque, hwaddr addr, unsigned size)
++{
++    PcbsimI2cS3 *s = PCBSIM_I2C_S3(opaque);
++    uint8_t b;
++
++    switch (addr) {
++    case R_SR:
++        return s->nack | (s->ocupado << 4) | (s->rx.n << 8) | (s->tx.n << 18);
++    case R_FIFO_ST:
++        return s->rx.r | (s->rx.w << 5) | (s->tx.r << 10) | (s->tx.w << 15);
++    case R_DATA:
++        if (!fifo_tira(&s->rx, &b)) {
++            s->int_raw |= INT_RXFIFO_UDF;
++            i2c_s3_irq(s);
++            return 0;
++        }
++        return b;
++    case R_INT_RAW:
++        return s->int_raw;
++    case R_INT_CLR:
++        return 0;
++    case R_INT_ENA:
++        return s->int_ena;
++    case R_INT_ST:
++        return s->int_raw & s->int_ena;
++    case R_COMD0 ... R_COMD0 + 4 * NCMD - 1:
++        return s->cmd[(addr - R_COMD0) / 4];
++    case R_TXFIFO_MEM ... R_TXFIFO_MEM + 4 * FIFO_LEN - 1:
++        return s->tx.mem[(addr - R_TXFIFO_MEM) / 4];
++    case R_RXFIFO_MEM ... R_RXFIFO_MEM + 4 * FIFO_LEN - 1:
++        return s->rx.mem[(addr - R_RXFIFO_MEM) / 4];
++    default:
++        return addr < TAMANHO ? s->regs[addr / 4] : 0;
++    }
++}
++
++static void i2c_s3_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
++{
++    PcbsimI2cS3 *s = PCBSIM_I2C_S3(opaque);
++    uint32_t v = value;
++
++    switch (addr) {
++    case R_CTR:
++        /* TRANS_START, FSM_RST e CONF_UPGATE são impulsos: voltam a 0 sozinhos */
++        s->regs[R_CTR / 4] = v & ~(CTR_TRANS_START | CTR_FSM_RST | CTR_CONF_UPGATE);
++        if (v & CTR_FSM_RST) {
++            i2c_s3_solta(s);
++        }
++        if (v & CTR_TRANS_START) {
++            i2c_s3_executa(s);
++        }
++        break;
++    case R_FIFO_CONF:
++        s->regs[R_FIFO_CONF / 4] = v;
++        if (v & FIFO_RX_RST) {
++            fifo_limpa(&s->rx);
++        }
++        if (v & FIFO_TX_RST) {
++            fifo_limpa(&s->tx);
++        }
++        break;
++    case R_DATA:
++        if (!fifo_poe(&s->tx, v)) {
++            s->int_raw |= INT_TXFIFO_OVF;
++            i2c_s3_irq(s);
++        }
++        break;
++    case R_INT_CLR:
++        s->int_raw &= ~v;
++        i2c_s3_irq(s);
++        break;
++    case R_INT_ENA:
++        s->int_ena = v & INT_TODAS;
++        i2c_s3_irq(s);
++        break;
++    case R_INT_RAW:
++    case R_INT_ST:
++    case R_SR:
++    case R_FIFO_ST:
++        break;
++    case R_COMD0 ... R_COMD0 + 4 * NCMD - 1:
++        s->cmd[(addr - R_COMD0) / 4] = v;
++        break;
++    case R_SCL_SP_CONF:
++        /* limpar o barramento (9 impulsos no SCL) acaba logo */
++        s->regs[R_SCL_SP_CONF / 4] = v & ~SP_RST_SLV_EN;
++        break;
++    case R_TXFIFO_MEM ... R_TXFIFO_MEM + 4 * FIFO_LEN - 1:
++        s->tx.mem[(addr - R_TXFIFO_MEM) / 4] = v;
++        break;
++    case R_RXFIFO_MEM ... R_RXFIFO_MEM + 4 * FIFO_LEN - 1:
++        break;
++    default:
++        if (addr < TAMANHO) {
++            s->regs[addr / 4] = v;
++        }
++        break;
++    }
++}
++
++static const MemoryRegionOps i2c_s3_ops = {
++    .read = i2c_s3_read,
++    .write = i2c_s3_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++};
++
++static void i2c_s3_reset_hold(Object *obj, ResetType type)
++{
++    PcbsimI2cS3 *s = PCBSIM_I2C_S3(obj);
++
++    i2c_s3_solta(s);
++    memset(s->regs, 0, sizeof(s->regs));
++    memset(s->cmd, 0, sizeof(s->cmd));
++    s->regs[R_DATE / 4] = 0x20070201;
++    s->int_raw = s->int_ena = 0;
++    s->nack = false;
++    fifo_limpa(&s->tx);
++    fifo_limpa(&s->rx);
++    qemu_set_irq(s->irq, 0);
++}
++
++static void i2c_s3_init(Object *obj)
++{
++    PcbsimI2cS3 *s = PCBSIM_I2C_S3(obj);
++    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
++
++    memory_region_init_io(&s->iomem, obj, &i2c_s3_ops, s, TYPE_PCBSIM_I2C_S3, TAMANHO);
++    sysbus_init_mmio(sbd, &s->iomem);
++    sysbus_init_irq(sbd, &s->irq);
++    s->bus = i2c_init_bus(DEVICE(s), "i2c");
++}
++
++static void i2c_s3_class_init(ObjectClass *klass, void *data)
++{
++    ResettableClass *rc = RESETTABLE_CLASS(klass);
++
++    rc->phases.hold = i2c_s3_reset_hold;
++}
++
++static const TypeInfo i2c_s3_info = {
++    .name = TYPE_PCBSIM_I2C_S3,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(PcbsimI2cS3),
++    .instance_init = i2c_s3_init,
++    .class_init = i2c_s3_class_init,
++};
++
++static void i2c_s3_register_types(void)
++{
++    type_register_static(&i2c_s3_info);
++}
++
++type_init(i2c_s3_register_types)
 diff --git a/hw/xtensa/pcbsim_relogio.c b/hw/xtensa/pcbsim_relogio.c
 new file mode 100644
 index 0000000..40051c0
@@ -2373,10 +2818,22 @@ index 0000000..2ed4e33
 +
 +type_init(uj_register_types)
 diff --git a/include/hw/gpio/esp32_gpio.h b/include/hw/gpio/esp32_gpio.h
-index 39d8733..7832df3 100644
+index 39d8733..64ab90d 100644
 --- a/include/hw/gpio/esp32_gpio.h
 +++ b/include/hw/gpio/esp32_gpio.h
-@@ -40,6 +40,29 @@ typedef struct Esp32GpioState {
+@@ -16,6 +16,11 @@ REG32(GPIO_STRAP, 0x0038)
+ 
+ #define ESP_GPIO_MAX_PINS 40
+ 
++/* pcbsim: chip do modelo das interrupções (Esp32GpioState.pcbsim_chip) */
++#define PCBSIM_GPIO_ESP32       1
++#define PCBSIM_GPIO_ESP32S3     2
++#define PCBSIM_GPIO_PINOS       54      /* GPIO_PINn_REG do ESP32-S3 (o ESP32 tem 40) */
++
+ /* IO_MUX register bit definitions */
+ #define ESP_IOMUX_FUN_PD_BIT    7
+ #define ESP_IOMUX_FUN_PU_BIT    8
+@@ -40,6 +45,32 @@ typedef struct Esp32GpioState {
      uint32_t enable_w1ts_off;
      uint32_t enable_w1tc_off;
      uint32_t in_off;        /* GPIO_IN_REG offset */
@@ -2393,11 +2850,14 @@ index 39d8733..7832df3 100644
 +    uint64_t dev_in;
 +    uint64_t dev_mask;
 +
-+    /* pcbsim, só no ESP32 clássico: interrupções de GPIO e o ADC (bloco SENS) */
-+    bool pcbsim_esp32;
-+    uint32_t pin_regs[ESP_GPIO_MAX_PINS];   /* GPIO_PINn_REG (tipo e destino da interrupção) */
++    /* pcbsim: interrupções de GPIO, saídas do GPIO32+ e o ADC (bloco SENS), no ESP32
++     * clássico e no ESP32-S3 (PCBSIM_GPIO_*; 0 nos outros chips) */
++    uint8_t pcbsim_chip;
++    uint32_t gpio_out1;                     /* GPIO_OUT1_REG (GPIO32+) */
++    uint32_t gpio_enable1;                  /* GPIO_ENABLE1_REG */
++    uint32_t pin_regs[PCBSIM_GPIO_PINOS];   /* GPIO_PINn_REG (tipo e destino da interrupção) */
 +    uint32_t status;                        /* GPIO_STATUS_REG (GPIO0-31) */
-+    uint32_t status1;                       /* GPIO_STATUS1_REG (GPIO32-39) */
++    uint32_t status1;                       /* GPIO_STATUS1_REG (GPIO32-39 no ESP32, -53 no S3) */
 +    uint64_t last_level;                    /* nível de cada pino na última avaliação */
 +    MemoryRegion sens;                      /* bloco SENS (ADC por SAR) */
 +    MemoryRegion sens_s3;                   /* o mesmo, com os registos do ESP32-S3 */
@@ -2406,7 +2866,7 @@ index 39d8733..7832df3 100644
  
      /* IO_MUX state */
      uint32_t iomux_regs[ESP_GPIO_MAX_PINS];
-@@ -49,3 +72,6 @@ typedef struct Esp32GpioState {
+@@ -49,3 +80,6 @@ typedef struct Esp32GpioState {
  typedef struct Esp32GpioClass {
      SysBusDeviceClass parent_class;
  } Esp32GpioClass;
