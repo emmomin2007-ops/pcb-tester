@@ -259,3 +259,133 @@ def test_adc_do_s3(s3):
     s3.w(SENS + 0x00, 1 << 28)  # DATA_INV
     s3.pos(gpio, "pcbsim-adc", "4=1000")
     assert _adc1(s3, 4) == 4095 - codigos[2]
+
+
+# --- interrupções de GPIO (fonte 16 da intmatrix) ----------------------------------------------
+
+INTMATRIX_ST = 0x600C2000 + 0x18C  # INTR_STATUS do núcleo 0: palavra 0 (fontes 0-31), 1 (32-63)
+GPIO_PATH = "/machine/soc/gpio"
+
+
+def test_interrupcao_de_gpio_no_s3(s3):
+    s3.w(GPIO + 0x74 + 4 * 4, (2 << 7) | (1 << 13))  # GPIO4: flanco descendente, CPU
+    s3.pos(GPIO_PATH, "pcbsim-mask", 1 << 4)
+    s3.pos(GPIO_PATH, "pcbsim-in", 1 << 4)
+    assert s3.r(GPIO + 0x44) == 0 and not s3.r(INTMATRIX_ST) & (1 << 16)
+    s3.pos(GPIO_PATH, "pcbsim-in", 0)
+    assert s3.r(GPIO + 0x44) == 1 << 4  # GPIO_STATUS
+    assert s3.r(GPIO + 0x5C) == 1 << 4 and s3.r(GPIO + 0x60) == 0  # GPIO_PCPU_INT, sem NMI
+    assert s3.r(INTMATRIX_ST) & (1 << 16)  # chega à intmatrix
+    s3.w(GPIO + 0x4C, 1 << 4)  # W1TC
+    assert s3.r(GPIO + 0x44) == 0 and not s3.r(INTMATRIX_ST) & (1 << 16)
+
+
+def test_interrupcao_por_nivel_no_gpio40(s3):
+    s3.w(GPIO + 0x74 + 4 * 40, (4 << 7) | (1 << 13))  # GPIO40: nível baixo
+    s3.pos(GPIO_PATH, "pcbsim-mask1", 1 << 8)
+    s3.pos(GPIO_PATH, "pcbsim-in1", 0)
+    assert s3.r(GPIO + 0x50) == 1 << 8 and s3.r(GPIO + 0x68) == 1 << 8
+    s3.w(GPIO + 0x58, 1 << 8)
+    assert s3.r(GPIO + 0x50) == 1 << 8  # o nível continua baixo
+    s3.pos(GPIO_PATH, "pcbsim-in1", 1 << 8)
+    s3.w(GPIO + 0x58, 1 << 8)
+    assert s3.r(GPIO + 0x50) == 0 and not s3.r(INTMATRIX_ST) & (1 << 16)
+
+
+def test_saida_do_gpio38_le_se_de_volta(s3):
+    s3.w(GPIO + 0x2C, 1 << 6)  # GPIO_ENABLE1: GPIO38 saída
+    s3.w(GPIO + 0x14, 1 << 6)  # GPIO_OUT1_W1TS
+    assert s3.r(GPIO + 0x40) & (1 << 6)
+    s3.w(GPIO + 0x18, 1 << 6)
+    assert not s3.r(GPIO + 0x40) & (1 << 6)
+
+
+# --- I2C0 (controlador do pcbsim) com o ecrã e o sensor --------------------------------------
+
+I2C0 = 0x60013000
+ECRA, SENSOR = "/machine/soc/pcbsim-ecra", "/machine/soc/pcbsim-sensor"
+RSTART, WRITE, STOP, READ, END = 6, 1, 2, 3, 4  # op_code do ESP32-S3 (hal/esp32s3/i2c_ll.h)
+NACK, COMPLETO, FIM = 1 << 10, 1 << 7, 1 << 3
+
+
+def _c(op, n=0, ack=True, nack_no_fim=False):
+    return (op << 11) | (int(nack_no_fim) << 10) | (int(ack) << 8) | n
+
+
+def _i2c(q, cmds, enviar=(), limpar=True):
+    if limpar:
+        q.w(I2C0 + 0x18, (1 << 12) | (1 << 13))  # limpa as FIFOs
+        q.w(I2C0 + 0x18, 0)
+    q.w(I2C0 + 0x24, 0x3FFFF)
+    for b in enviar:
+        q.w(I2C0 + 0x1C, b)
+    for i, c in enumerate(cmds):
+        q.w(I2C0 + 0x58 + 4 * i, c)
+    q.w(I2C0 + 0x04, (1 << 4) | (1 << 5))  # mestre + TRANS_START
+    return q.r(I2C0 + 0x20)
+
+
+def _escrever(q, end, dados):
+    dados = [end << 1, *dados]
+    return not _i2c(q, [_c(RSTART), _c(WRITE, len(dados)), _c(STOP)], dados) & NACK
+
+
+def _ler(q, end, n):
+    st = _i2c(q, [_c(RSTART), _c(WRITE, 1), _c(READ, n - 1), _c(READ, 1, ack=False, nack_no_fim=True), _c(STOP)],
+              [(end << 1) | 1])
+    assert (q.r(I2C0 + 0x08) >> 8) & 0x3F == n  # RXFIFO_CNT
+    return not st & NACK, [q.r(I2C0 + 0x1C) for _ in range(n)]
+
+
+def test_i2c_do_s3_ecra_so_responde_quando_esta_na_placa(s3):
+    st = _i2c(s3, [_c(RSTART), _c(WRITE, 3), _c(STOP)], [0x3C << 1, 0x00, 0xAF])
+    assert st & NACK and not st & COMPLETO and not s3.r(I2C0 + 0x08) & (1 << 4)  # livre
+    assert s3.r(I2C0 + 0x58 + 4) >> 31  # o WRITE ficou feito
+    s3.pos(ECRA, "pcbsim-ativo", True)
+    assert _escrever(s3, 0x3C, [0x00, 0xAF])
+    assert s3.r(I2C0 + 0x20) & COMPLETO
+    estado = dict(x.split("=") for x in s3.le(ECRA, "pcbsim-estado").split(","))
+    assert estado["ligado"] == "1"
+
+
+def test_i2c_do_s3_imagem_maior_do_que_a_fifo(s3):
+    """Como o ESP-IDF: WRITE de 32 bytes + END, e o resto noutro TRANS_START."""
+    s3.pos(ECRA, "pcbsim-ativo", True)
+    assert _escrever(s3, 0x3C, [0x00, 0x20, 0x00, 0x21, 0, 127, 0x22, 0, 7])  # modo horizontal
+    dados = [0x40] + [0xAA] * 63  # 1 + 63 bytes de imagem, em duas vezes
+    st = _i2c(s3, [_c(RSTART), _c(WRITE, 32), _c(END)], [0x3C << 1, *dados[:31]])
+    assert st & FIM and not st & COMPLETO and s3.r(I2C0 + 0x08) & (1 << 4)  # ocupado
+    st = _i2c(s3, [_c(WRITE, 32), _c(END)], dados[31:63], limpar=False)
+    assert st & FIM
+    st = _i2c(s3, [_c(WRITE, 1), _c(STOP)], dados[63:], limpar=False)
+    assert st & COMPLETO and not st & NACK
+    img = bytes.fromhex(s3.le(ECRA, "pcbsim-imagem"))
+    assert img[:63] == b"\xaa" * 63 and img[63] == 0
+
+
+def test_i2c_do_s3_sensor_e_interrupcao(s3):
+    s3.pos(SENSOR, "pcbsim-ativo", True)
+    s3.pos(SENSOR, "pcbsim-temperatura", 25000)
+    s3.pos(SENSOR, "pcbsim-humidade", 50000)
+    s3.w(I2C0 + 0x28, NACK | COMPLETO | FIM)  # INT_ENA como o ESP-IDF
+    assert _escrever(s3, 0x44, [0x24, 0x00])
+    assert s3.r(I2C0 + 0x2C) & COMPLETO and s3.r(INTMATRIX_ST + 4) & (1 << 10)  # fonte 42
+    s3.w(I2C0 + 0x24, 0x3FFFF)
+    assert not s3.r(INTMATRIX_ST + 4) & (1 << 10)
+    ok, d = _ler(s3, 0x44, 6)
+    t = -45 + 175 * ((d[0] << 8) | d[1]) / 65535
+    rh = 100 * ((d[3] << 8) | d[4]) / 65535
+    assert ok and abs(t - 25) < 0.01 and abs(rh - 50) < 0.01
+
+
+def test_runner_do_s3_liga_o_i2c(tmp_path):
+    flash = tmp_path / "vazia.bin"
+    flash.write_bytes(b"\xff" * (8 * 1024 * 1024))
+    r = qemu.QemuRunner(flash, qemu=_QEMU, familia="esp32s3")
+    r.i2c_inicial = {"ecra": {"ativo": True}, "sensor": {"ativo": False}}
+    r.start()
+    try:
+        assert r.i2c and r._i2c_paths["ecra"] == ECRA
+        assert r._qmp.cmd("qom-get", path=ECRA, property="pcbsim-ativo") is True
+    finally:
+        r.stop()
