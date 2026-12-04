@@ -32,8 +32,8 @@ Ferramenta interna, só macOS (Apple Silicon). Simula placas com **ESP32** e
 ## A app
 
 O **PCBSim.app** abre-se com duplo clique e não precisa de venv nem de Terminal
-(construção em [docs/app-mac.md](docs/app-mac.md)). É uma janela só, com três
-separadores, como no OrcaSlicer:
+(o `.dmg` está nas [Releases](https://github.com/rafaelandresmaio2005-ui/pcb-tester/releases); construção e instalação em [docs/app-mac.md](docs/app-mac.md)).
+É uma janela só, com três separadores, como no OrcaSlicer:
 
 - **Início**: a lista dos projetos do espaço de trabalho, com uma miniatura e o resumo
   de cada placa (MCU, componentes, erros e avisos da verificação);

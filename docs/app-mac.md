@@ -2,7 +2,36 @@
 
 App para uso interno: abre-se com duplo clique, sem venv nem Terminal.
 
-## Construir
+## Descarregar do GitHub
+
+O workflow `dmg` (`.github/workflows/dmg.yml`) constrói a app num Mac Apple Silicon
+do GitHub Actions e põe o `.dmg` numa Release:
+
+- **Release `mais-recente`** (aparece em "Releases" na página do repositório): corre-se à mão em
+  Actions → dmg → Run workflow; cada corrida substitui a anterior.
+- **Release `v<versão>`**: ao fazer push de uma tag igual à versão do
+  `pyproject.toml` (ex.: `git tag v0.0.1 && git push origin v0.0.1`).
+- Num PR que mexa no empacotamento, no patch do QEMU ou no `app_mac.py`, o `.dmg`
+  fica só como artefacto da corrida (30 dias), sem Release.
+
+O QEMU com o patch fica em cache no GitHub; só se recompila quando o patch, a versão
+do QEMU da Espressif ou a imagem do runner mudam.
+
+Instalar a partir da Release (o `.dmg` fica em `~/Downloads`):
+
+```sh
+hdiutil attach ~/Downloads/PCBSim-*.dmg
+```
+
+```sh
+rm -rf /Applications/PCBSim.app && ditto "/Volumes/PCBSim "*/PCBSim.app /Applications/PCBSim.app && hdiutil detach "/Volumes/PCBSim "*
+```
+
+```sh
+xattr -dr com.apple.quarantine /Applications/PCBSim.app && open /Applications/PCBSim.app
+```
+
+## Construir no Mac
 
 Na pasta do repositório:
 
