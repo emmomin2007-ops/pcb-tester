@@ -422,7 +422,7 @@ function buildComponent(fp) {
 }
 
 // ---------------------------------------------------------------------------
-// Modelos 3D do KiCad (STEP e VRML), os mesmos que o footprint referencia
+// Modelos 3D (STEP e VRML): o que o footprint do KiCad indica, ou o associado à mão (modelos3d.toml)
 
 const DEG = Math.PI / 180;
 let stepWorker = null, stepSeq = 0;
@@ -522,6 +522,7 @@ function placeModel(entry, m, tmpl) {
   k.add(inst);
   axes.add(k);
   entry.group.add(axes);
+  (entry.pecas3d ||= []).push(axes);
   // As formas simples deixam de se ver; a luz e o halo do LED ficam.
   entry.body.children.forEach((c) => { if (c.isMesh) c.visible = false; });
   const st = states.get(entry.fp.ref);
@@ -538,7 +539,7 @@ async function loadModels(pcb) {
   const ids = [...new Set(work.map(([, m]) => m.id))];
   let feitos = 0, ok = 0;
   const info = $("modelos");
-  const mostra = () => (info.textContent = feitos < ids.length ? `Modelos 3D do KiCad: ${feitos}/${ids.length}` : `Modelos 3D do KiCad: ${ok} de ${ids.length}`);
+  const mostra = () => (info.textContent = `Modelos 3D: ${feitos}/${ids.length}`);
   mostra();
   // Primeiro os modelos mais usados (resistências, condensadores...).
   const uso = new Map();
@@ -559,6 +560,119 @@ async function loadModels(pcb) {
   };
   await Promise.all([trabalhador(), trabalhador(), trabalhador()]);
   window.__pcbsimModelos = { total: ids.length, ok, feito: true };
+  resumoModelos();
+}
+
+// Peças sem modelo 3D (ficam com a forma simples): lista e importação de um STEP.
+function tirarModelos(entry) {
+  for (const a of entry.pecas3d || []) entry.group.remove(a);
+  entry.pecas3d = [];
+  entry.modelMats = null;
+  entry.body.children.forEach((c) => { if (c.isMesh) c.visible = true; });
+}
+
+function semModelo() {
+  return [...byRef.values()]
+    .filter((e) => !(e.pecas3d || []).length)
+    .sort((a, b) => a.fp.ref.localeCompare(b.fp.ref, undefined, { numeric: true }));
+}
+
+function resumoModelos() {
+  const info = $("modelos");
+  const sem = semModelo();
+  info.textContent = `Modelos 3D: ${byRef.size - sem.length} de ${byRef.size} peças`;
+  if (sem.length) {
+    const b = document.createElement("button");
+    b.className = "ligacao";
+    b.textContent = `${sem.length} sem modelo`;
+    b.title = "Ver as peças sem modelo 3D";
+    b.addEventListener("click", () => { $("sem-modelo").hidden = false; listarSemModelo(); });
+    info.append(" · ", b);
+  }
+  if (!$("sem-modelo").hidden) listarSemModelo();
+  window.__pcbsimModelos = { ...(window.__pcbsimModelos || {}), semModelo: sem.map((e) => e.fp.ref) };
+}
+
+function listarSemModelo() {
+  // Uma linha por footprint: um modelo importado serve para todas as peças com ele.
+  const ul = $("sm-lista");
+  ul.innerHTML = "";
+  const grupos = new Map();
+  for (const e of semModelo()) {
+    const k = e.fp.lib || `#${e.fp.ref}`;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(e);
+  }
+  $("sm-nota").textContent = temApi()
+    ? "Ficam com uma forma simples. Um modelo importado fica na tua biblioteca e serve para todas as peças com o mesmo footprint, nesta placa e nas outras."
+    : "Ficam com uma forma simples. Para importar um STEP: pcbsim modelos3d <projeto> --importar <ficheiro.step> --para <REF>";
+  if (!grupos.size) {
+    ul.innerHTML = '<li class="vazio">Todas as peças têm modelo 3D.</li>';
+    return;
+  }
+  for (const es of grupos.values()) {
+    const fp = es[0].fp;
+    const li = document.createElement("li");
+    li.title = "Mostrar na placa";
+    li.dataset.ref = fp.ref;
+    li.innerHTML = '<div class="txt"><div class="refs"></div><div class="fp"></div></div>';
+    const valores = [...new Set(es.map((e) => e.fp.valor).filter(Boolean))];
+    li.querySelector(".refs").textContent = es.map((e) => e.fp.ref).join(" ") + (valores.length === 1 ? ` · ${valores[0]}` : "");
+    li.querySelector(".fp").textContent = fp.lib || "sem footprint";
+    li.addEventListener("click", () => focarComponente(fp.ref));
+    if (temApi()) {
+      const b = document.createElement("button");
+      b.className = "mini";
+      b.textContent = "Importar STEP…";
+      b.title = es.length > 1 ? `Para as ${es.length} peças com este footprint` : "Para esta peça e as outras com o mesmo footprint";
+      b.addEventListener("click", (ev) => { ev.stopPropagation(); importarModelo(fp.ref, b); });
+      li.appendChild(b);
+    }
+    ul.appendChild(li);
+  }
+}
+
+async function importarModelo(ref, botao) {
+  const erro = $("sm-erro");
+  erro.textContent = "";
+  botao.disabled = true;
+  let r;
+  try {
+    r = await window.pywebview.api.importar_modelo3d(ref);
+  } catch (e) {
+    r = { erro: String(e) };
+  }
+  botao.disabled = false;
+  if (!r || (!r.componentes && !r.erro)) return; // diálogo cancelado
+  if (r.erro) {
+    erro.textContent = r.erro;
+    return;
+  }
+  await Promise.all(Object.entries(r.componentes).map(async ([rf, modelos]) => {
+    const e = byRef.get(rf);
+    if (!e) return;
+    e.fp.modelos = modelos;
+    const tmpls = await Promise.all(modelos.map((m) => loadTemplate(m.id)));
+    if (!tmpls.some(Boolean)) return;
+    tirarModelos(e);
+    modelos.forEach((m, i) => { if (tmpls[i]) placeModel(e, m, tmpls[i]); });
+  }));
+  const e = byRef.get(ref);
+  if (r.aviso) erro.textContent = r.aviso;
+  else if (e && !(e.pecas3d || []).length) erro.textContent = "A janela não conseguiu ler esse modelo (o ficheiro está estragado?).";
+  resumoModelos();
+}
+
+function focarComponente(ref) {
+  const e = byRef.get(ref);
+  if (!e) return;
+  const [x1, y1, x2, y2] = e.fp.caixa;
+  const target = e.group.getWorldPosition(new THREE.Vector3());
+  const dist = Math.max(Math.max(x2 - x1, y2 - y1) * 3.2, 45);
+  const from = { t: controls.target.clone(), p: camera.position.clone() };
+  const to = { t: target, p: target.clone().add(new THREE.Vector3(dist * 0.25, dist, dist * 0.55)) };
+  camera.up.set(0, 1, 0);
+  focusAnim = { from, to, t0: performance.now(), ms: 450 };
 }
 
 // ---------------------------------------------------------------------------
@@ -1357,6 +1471,7 @@ async function recarregarEstado() {
 }
 
 $("editar").addEventListener("click", abrirEditor);
+$("sm-fechar").addEventListener("click", () => ($("sem-modelo").hidden = true));
 $("ed-cancelar").addEventListener("click", () => ($("editor").hidden = true));
 $("ed-add").addEventListener("click", adicionarExterno);
 $("ed-catalogo").addEventListener("change", (ev) => {
@@ -1427,7 +1542,8 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
     (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
     (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
-    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("");
+    extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("") +
+    (e && (window.__pcbsimModelos || {}).feito && !(e.pecas3d || []).length ? '<div class="st" style="color:var(--muted)">sem modelo 3D (forma simples)</div>' : "");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;
   tip.style.top = `${ev.clientY - r.top + 14}px`;

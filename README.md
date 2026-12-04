@@ -317,6 +317,7 @@ o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspeciona
 (MCU, conectores com o GPIO de cada pino, periféricos encontrados, peças por
 descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
 `procurar_componente` e `ler_datasheet` (índice local de componentes e datasheets),
+`modelos3d_em_falta` e `associar_modelo3d` (peças sem modelo 3D e importar um STEP),
 `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
 antes de escrever e devolve os erros para a IA corrigir).
 
@@ -332,9 +333,23 @@ Depois, na conversa: "prepara a simulação da placa em ~/projetos/minha-placa".
 A janela mostra os mesmos modelos 3D que o KiCad (STEP ou WRL indicados em cada
 footprint), por esta ordem: pasta do projeto (`${KIPRJMOD}`), instalação do KiCad
 (ou as variáveis `KICADn_3DMODEL_DIR`), cache em `~/.pcbsim/modelos3d` e, por fim,
-a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. Peças sem
-modelo continuam com a forma simples gerada por tipo. O STEP é lido na própria
-janela com o occt-import-js (`src/pcbsim/modelos3d.py`, `ui/occt-worker.js`).
+a biblioteca oficial do KiCad, que é descarregada uma vez e fica na cache. O STEP é
+lido na própria janela com o occt-import-js (`src/pcbsim/modelos3d.py`,
+`ui/occt-worker.js`).
+
+Para as peças que ficam sem modelo (footprints próprios, ou modelos que não existem),
+há uma biblioteca de modelos associados à mão. Na janela, **N sem modelo** (canto
+inferior direito) lista-as por footprint, com **Importar STEP…**. O modelo fica em
+`~/.pcbsim/biblioteca/modelos3d/` e serve a todas as placas com o mesmo footprint.
+Também se pode associar por MPN, ou por referência na biblioteca do projeto. As peças
+sem modelo continuam com a forma simples gerada por tipo.
+
+```sh
+pcbsim modelos3d pasta                                   # de onde vem cada modelo e os que faltam
+pcbsim modelos3d pasta --importar rele.step --para K1    # associa ao footprint do K1
+```
+
+Formato do `modelos3d.toml` e opções em [docs/modelos3d.md](docs/modelos3d.md).
 
 ## Entradas (botões e sinais analógicos)
 

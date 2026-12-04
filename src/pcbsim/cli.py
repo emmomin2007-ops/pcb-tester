@@ -319,6 +319,52 @@ class Janela:
         self._win.destroy()
         return self.reabrir
 
+    def importar_modelo3d(self, ref: str) -> dict:
+        """Escolhe um modelo STEP ou VRML para o componente `ref` e guarda-o na biblioteca
+        do utilizador, associado ao footprint (vale para todas as placas com esse
+        footprint). Devolve os modelos dos componentes que mudaram, para a janela os pôr."""
+        import webview
+
+        from . import modelos3d
+
+        placa = self._sim.placa or {}
+        fp = next((c for c in placa.get("componentes", []) if c.get("ref") == ref), None)
+        if fp is None:
+            return {"erro": f"não há {ref} na placa"}
+        r = self._win.create_file_dialog(webview.OPEN_DIALOG, file_types=("Modelos 3D (*.step;*.stp;*.wrl)", "Todos os ficheiros (*.*)"))
+        if not r:
+            return {}
+        origem = r if isinstance(r, str) else r[0]
+        cfg = self._editor.cfg
+        try:
+            if fp.get("lib"):
+                a = modelos3d.importar(origem, footprint=fp["lib"], substituir=True)
+            elif cfg.caminho and cfg.caminho.exists():
+                a = modelos3d.importar(origem, ref=ref, pasta_projeto=cfg.pasta, substituir=True)
+            else:
+                return {"erro": f"o {ref} não tem footprint: guarda primeiro o projeto (.pcb_sim) para associar o modelo à referência"}
+        except modelos3d.ErroModelo as e:
+            return {"erro": str(e)}
+        mudaram = _modelos_associados(placa, cfg, self._editor.nl, self._editor.sch, mostrar=False)
+        print(f"Modelo 3D importado: {a.descrever()}")
+        res = {"associacao": a.descrever(), "componentes": {c["ref"]: c["modelos"] for c in placa["componentes"] if c["ref"] in mudaram}}
+        if (fp.get("modelos") or [{}])[0].get("ficheiro") != str(a.caminho):
+            res["aviso"] = (f"o modelo ficou na tua biblioteca, mas o {ref} usa outro, associado na biblioteca do projeto "
+                            f"({modelos3d.dir_projeto(cfg.pasta) / modelos3d.TOML})")
+        return res
+
+
+def _modelos_associados(placa: dict, cfg, nl, sch: Path, mostrar: bool = True) -> list[str]:
+    """Põe na placa os modelos 3D associados à mão (modelos3d.toml do projeto e do
+    utilizador). Devolve as referências que mudaram."""
+    from . import modelos3d
+
+    ass = modelos3d.associacoes(cfg.pasta)
+    if mostrar:
+        for e in ass.erros:
+            print(f"Aviso: modelos 3D: {e}")
+    return modelos3d.aplicar(placa, cfg.pasta, modelos3d.mpns(nl, sch.parent), ass)
+
 
 def open_window(url: str, title: str, on_closed, api: "Janela | None" = None) -> bool:
     """Abre a janela da app (pywebview). Devolve False se o pywebview não estiver instalado."""
@@ -460,6 +506,9 @@ def cmd_simular(args) -> int:
 
         placa = kicad_pcb.parse_pcb(pcb)
         print(f"Placa: {pcb.name} ({len(placa['componentes'])} componentes)")
+        assoc = _modelos_associados(placa, cfg, nl, sch)
+        if assoc:
+            print(f"Modelos 3D associados à mão: {len(assoc)} componente(s)")
     elif not args.sem_interface:
         print("Aviso: não há .kicad_pcb ao lado do esquemático; a vista 3D fica vazia.")
 
@@ -660,6 +709,77 @@ def cmd_componentes(args) -> int:
     return 0
 
 
+def _tres_numeros(texto: str | None, nome: str, escalar: bool = False):
+    if texto is None:
+        return None
+    try:
+        v = [float(x.replace(",", ".")) for x in texto.replace(";", " ").replace("/", " ").split()]
+    except ValueError:
+        raise SystemExit(f"--{nome}: números separados por espaços ou ';' (ex.: \"0 0 1,5\")")
+    if escalar and len(v) == 1:
+        return v[0]
+    if len(v) != 3:
+        raise SystemExit(f"--{nome}: são 3 números (x y z)" + (" ou um número só" if escalar else ""))
+    return v
+
+
+def cmd_modelos3d(args) -> int:
+    """Modelos 3D da placa: de onde vem cada um, os que faltam, e importar um à mão."""
+    from . import kicad_pcb, modelos3d
+
+    cfg, sch, pcb, _, _ = carregar_projeto(args.projeto, so_esquema=True)
+    pcb = pcb or find_pcb(sch)
+    if pcb is None:
+        raise SystemExit(f"Não há .kicad_pcb ao lado de {sch.name}: sem placa não há modelos 3D.")
+    placa = kicad_pcb.parse_pcb(pcb)
+    nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
+    if args.importar:
+        footprint, ref = args.footprint or "", args.ref or ""
+        if args.para:
+            fp = next((c for c in placa["componentes"] if c["ref"] == args.para), None)
+            if fp is None:
+                raise SystemExit(f"Não há {args.para} na placa.")
+            if not fp["lib"]:
+                raise SystemExit(f"O {args.para} não tem footprint; usa --ref {args.para} (biblioteca do projeto).")
+            footprint = fp["lib"]
+        pasta = None
+        if args.biblioteca == "projeto" or ref:
+            if not (cfg.caminho and cfg.caminho.exists()):
+                raise SystemExit("A biblioteca do projeto fica ao lado do .pcb_sim, e este projeto ainda não o tem "
+                                 "(cria-o com `pcbsim criar` ou guarda-o na janela).")
+            pasta = cfg.pasta
+        try:
+            a = modelos3d.importar(
+                args.importar, footprint=footprint, mpn=args.mpn or "", ref=ref, pasta_projeto=pasta,
+                offset=_tres_numeros(args.offset, "offset"), rotacao=_tres_numeros(args.rotacao, "rotacao"),
+                escala=_tres_numeros(args.escala, "escala", escalar=True), substituir=args.substituir,
+            )
+        except modelos3d.ErroModelo as e:
+            dica = "; para o trocar, junta --substituir" if isinstance(e, modelos3d.JaAssociado) else ""
+            print(f"Erro: {e}{dica}", file=sys.stderr)
+            return 1
+        print(f"Importado: {a.descrever()}\n  {a.toml}")
+    assoc = _modelos_associados(placa, cfg, nl, sch)
+    itens = modelos3d.estado(placa, pcb.parent, descarregar=args.descarregar)
+    contagem = {k: sum(1 for i in itens if i["estado"] == k) for k in modelos3d.ESTADOS}
+    print(f"Placa: {pcb.name} · {len(itens)} componente(s) montado(s)")
+    for k, n in contagem.items():
+        if n and k not in modelos3d.FALTAM:
+            print(f"  {modelos3d.ESTADOS[k]}: {n}")
+    faltam = [i for i in itens if i["estado"] in modelos3d.FALTAM]
+    if faltam:
+        print(f"Sem modelo 3D ({len(faltam)}; na janela ficam com uma forma simples):")
+        for i in faltam:
+            print(f"  {i['ref']:<6} {i['valor'][:18]:<18} {i['footprint'] or '(sem footprint)'}  · {modelos3d.ESTADOS[i['estado']]}")
+        print(f"Para importar um STEP: pcbsim modelos3d {args.projeto} --importar <ficheiro.step> --para <REF>")
+    else:
+        print("Todos os componentes têm modelo 3D.")
+    if assoc:
+        print(f"Associados à mão: {', '.join(assoc)}")
+    print(f"Bibliotecas: {modelos3d.dir_utilizador()} · {modelos3d.dir_projeto(cfg.pasta)}")
+    return 0
+
+
 def cmd_perifericos(args) -> int:
     """Mostra o catálogo de periféricos (fichas do pcbsim, do utilizador e do projeto)."""
     from . import perifericos, projeto_sim
@@ -803,6 +923,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--mpn", help="com --procurar: só na datasheet deste componente")
     s.add_argument("--sem-kicad-cli", action="store_true")
     s.set_defaults(fn=cmd_componentes)
+
+    s = sub.add_parser("modelos3d", help="modelos 3D da placa: os que faltam, e importar um STEP à mão")
+    s.add_argument("projeto", help="pasta do projeto ou .pcb_sim")
+    s.add_argument("--descarregar", action="store_true", help="experimenta descarregar os da biblioteca oficial do KiCad")
+    s.add_argument("--importar", metavar="FICHEIRO", help="modelo STEP ou VRML (ficheiro ou endereço http(s)) a juntar à biblioteca")
+    s.add_argument("--para", metavar="REF", help="com --importar: para o footprint deste componente (ex.: K1)")
+    s.add_argument("--footprint", help="com --importar: para este footprint (ex.: Relay_THT:Relay_SPDT_Finder_36.11)")
+    s.add_argument("--mpn", help="com --importar: para todas as peças com este MPN")
+    s.add_argument("--ref", help="com --importar: só para este componente deste projeto")
+    s.add_argument("--biblioteca", choices=("utilizador", "projeto"), default="utilizador",
+                   help="com --importar: onde guardar (por omissão, na do utilizador, que vale para todas as placas)")
+    s.add_argument("--offset", metavar="X Y Z", help="deslocamento em mm, como no KiCad")
+    s.add_argument("--rotacao", metavar="X Y Z", help="rotação em graus, como no KiCad")
+    s.add_argument("--escala", metavar="S", help="escala (um número ou X Y Z)")
+    s.add_argument("--substituir", action="store_true", help="troca o modelo já associado à mesma chave")
+    s.add_argument("--sem-kicad-cli", action="store_true")
+    s.set_defaults(fn=cmd_modelos3d)
 
     s = sub.add_parser("perifericos", help="mostra o catálogo de periféricos externos (predefinicao no .pcb_sim)")
     s.add_argument("projeto", nargs="?", help="pasta ou .pcb_sim do projeto (para incluir as fichas do projeto)")
