@@ -1,10 +1,21 @@
 """Orquestrador da simulação: liga o MCU emulado aos modelos de periféricos.
 
 Não chama a IA. Lê o ambiente (MCU + periféricos) e corre.
+
+Há dois relógios:
+
+- por passos (com o relógio do patch do pcbsim no QEMU): o QEMU para sozinho no fim
+  de cada passo de tempo virtual (ex.: 1 ms); só então andam os modelos de fora do
+  chip (sistema de tração, nó CAN, energia, ecrã) e entram as mudanças das entradas.
+  O firmware e os modelos usam o mesmo relógio, por isso o resultado não depende da
+  carga do Mac; com `icount` é mesmo igual em todas as corridas;
+- tempo real (QEMU sem o relógio, ou `passo_s=None`): o QEMU corre sem parar e os
+  modelos andam em threads pelo relógio do Mac.
 """
 
 from __future__ import annotations
 
+import heapq
 import threading
 import time
 from dataclasses import dataclass, field
@@ -12,7 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 from .board import Ambiente, Periferico
-from .qemu import GpioState, QemuRunner, adc_gpio
+from .qemu import GpioState, QemuError, QemuRunner, adc_gpio
 
 TEXTOS = {
     "led": ("aceso", "apagado"),
@@ -451,6 +462,9 @@ class Simulacao:
     listeners: list[Callable[[Evento], None]] = field(default_factory=list)
     placa: dict | None = None  # geometria da PCB (kicad_pcb.parse_pcb) para a vista 3D
     nome: str = ""
+    passo_s: float | None = None  # passo do relógio do pcbsim (s); None = tempo real
+    icount: bool = False  # com o relógio: -icount, o mesmo resultado em todas as corridas
+    ritmo_real: bool = False  # por passos: não andar mais depressa do que o relógio do Mac
 
     def __post_init__(self):
         self.models = [make_model(p) for p in self.ambiente.perifericos]
@@ -465,10 +479,26 @@ class Simulacao:
         self.houve_brownout = False
         familia = self.ambiente.mcu.familia if self.ambiente.mcu else "esp32"
         self.runner = QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
+        self.runner.passo_s = self.passo_s
+        self.runner.icount = self.icount
+        self._t_extra = 0.0  # tempo passado com o chip em reset (o QEMU parado, o resto não)
+        self._agenda: list[tuple[float, int, str, object]] = []  # (t, ordem, ref, valor)
+        self._n_agenda = 0
+        self.erro: str = ""  # porque é que a simulação parou antes do tempo, se parou
+        self._pendentes: list[Callable[[], object]] = []  # pedidos da janela, para o fim do passo
+        self._ciclo_thread: threading.Thread | None = None
+        self._iniciada = False
+        self._parar = False
 
     # --- eventos ---------------------------------------------------------
+    def tempo(self) -> float:
+        """Tempo da simulação (s): o virtual do QEMU no modo por passos, senão o do Mac."""
+        if getattr(self.runner, "passos", False):
+            return self.runner.t_virtual + self._t_extra
+        return self.runner.elapsed()
+
     def _emit(self, tipo: str, dados: dict) -> None:
-        ev = Evento(round(self.runner.elapsed(), 3), tipo, dados)
+        ev = Evento(round(self.tempo(), 3), tipo, dados)
         for fn in list(self.listeners):
             try:
                 fn(ev)
@@ -500,16 +530,114 @@ class Simulacao:
         self.runner.amc_inicial = self._amc()
         self.runner.can_inicial = self._can()
         self.runner.start()
+        self._iniciada = True
         self._marcar_entradas()
-        if any(isinstance(m, (TracaoModel, AdcIsoladoModel)) for m in self.models):
-            threading.Thread(target=self._ver_tracao, daemon=True).start()
-        if any(isinstance(m, CanModel) for m in self.models) and self.runner.can:
-            threading.Thread(target=self._ver_can, daemon=True).start()
-        if any(isinstance(m, I2cModel) and m.p.tipo == "ecra" for m in self.models) and self.runner.i2c:
-            threading.Thread(target=self._ver_ecra, daemon=True).start()
-        if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
-            threading.Thread(target=self._ver_energia, daemon=True).start()
-        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas})
+        if self.runner.passos:
+            self._ciclo_thread = threading.Thread(target=self._ciclo, daemon=True)
+            self._ciclo_thread.start()
+        else:
+            with self._lock:
+                agenda, self._agenda = self._agenda, []
+            for t, _, ref, valor in agenda:
+                self._agendar_real(t, ref, valor)
+            if any(isinstance(m, (TracaoModel, AdcIsoladoModel)) for m in self.models):
+                threading.Thread(target=self._ver_tracao, daemon=True).start()
+            if any(isinstance(m, CanModel) for m in self.models) and self.runner.can:
+                threading.Thread(target=self._ver_can, daemon=True).start()
+            if any(isinstance(m, I2cModel) and m.p.tipo == "ecra" for m in self.models) and self.runner.i2c:
+                threading.Thread(target=self._ver_ecra, daemon=True).start()
+            if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
+                threading.Thread(target=self._ver_energia, daemon=True).start()
+        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas, "relogio": self.relogio()})
+
+    def relogio(self) -> str:
+        """Como anda o tempo nesta simulação, para mostrar."""
+        if self.runner.passos:
+            ms = f"{(self.runner.passo_s or 0) * 1000:g}".replace(".", ",")
+            return f"passos de {ms} ms" + (", igual em todas as corridas (icount)" if self.runner.icount else "")
+        return "tempo real"
+
+    # --- modo por passos -------------------------------------------------
+    def _ciclo(self) -> None:
+        """O firmware corre um passo e para; só então andam os modelos de fora do chip
+        e entram as mudanças das entradas. Tudo no tempo virtual do QEMU."""
+        r = self.runner
+        passo = r.passo_s or 0.001
+        prox_can = prox_ecra = 0.0
+        t_energia = 0.0
+        versao_ecra = -1
+        inicio_real = time.monotonic()
+        while not self._parar and r.running():
+            antes = self.tempo()
+            if r.em_reset:
+                time.sleep(passo)  # o chip está parado, mas lá fora o tempo continua
+                self._t_extra += passo
+            else:
+                try:
+                    ok = r.avancar()
+                except (OSError, QemuError):  # o QEMU fechou (fim da simulação)
+                    break
+                if not ok:
+                    if r.running() and not self._parar:
+                        self.erro = "o QEMU não parou no fim de um passo do relógio; a simulação foi interrompida"
+                        self._emit("sistema", {"estado": "parado", "motivo": self.erro})
+                        r.stop()
+                    break
+            agora = self.tempo()
+            try:
+                self._aplicar_pendentes(agora)
+                if any(isinstance(m, (TracaoModel, AdcIsoladoModel)) for m in self.models):
+                    self._passo_tracao(agora - antes)
+                if r.can and agora >= prox_can and any(isinstance(m, CanModel) for m in self.models):
+                    prox_can = agora + 0.1
+                    self._ler_can()
+                if r.i2c and agora >= prox_ecra:
+                    prox_ecra = agora + 1 / 15
+                    versao_ecra = self._ler_ecra(versao_ecra)
+                if agora - t_energia >= 0.25:
+                    if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
+                        self.passo_energia(agora - t_energia)
+                    t_energia = agora
+            except Exception:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
+                if not r.running():
+                    break
+            if self.ritmo_real:  # com icount o firmware pode andar mais depressa do que o Mac
+                adiantado = agora - (time.monotonic() - inicio_real)
+                if adiantado > 0.002:
+                    time.sleep(adiantado)
+
+    def _aplicar_pendentes(self, agora: float) -> None:
+        with self._lock:
+            pendentes, self._pendentes = self._pendentes, []
+            devidas = []
+            while self._agenda and self._agenda[0][0] <= agora + 1e-9:
+                devidas.append(heapq.heappop(self._agenda))
+        for acao in pendentes:
+            acao()
+        for _, _, ref, valor in devidas:
+            self._entrada(ref, valor)
+
+    def _no_ciclo(self) -> bool:
+        """True se é a thread do modo por passos (ou se não há modo por passos)."""
+        return not getattr(self.runner, "passos", False) or threading.current_thread() is self._ciclo_thread
+
+    def agendar(self, t: float, ref: str, valor) -> None:
+        """Muda uma entrada aos `t` segundos de simulação (`--entrada REF=valor@t`).
+
+        Pode chamar-se antes de start(): no modo por passos entra no fim do passo em que
+        o tempo virtual chega a `t`, por isso a mesma corrida dá sempre o mesmo resultado.
+        """
+        if self._iniciada and not self.runner.passos:
+            self._agendar_real(t, ref, valor)
+            return
+        with self._lock:
+            self._n_agenda += 1
+            heapq.heappush(self._agenda, (float(t), self._n_agenda, ref, valor))
+
+    def _agendar_real(self, t: float, ref: str, valor) -> None:
+        tm = threading.Timer(max(0.0, t - self.tempo()), self.entrada, (ref, valor))
+        tm.daemon = True
+        tm.start()
 
     def _niveis(self) -> dict[int, int]:
         return {m.p.gpio: m.nivel() for m in self.models if isinstance(m, InputModel) and m.p.gpio >= 0 and not m.analogico}
@@ -586,13 +714,17 @@ class Simulacao:
     def _ver_can(self) -> None:
         while self.runner.running():
             time.sleep(0.1)
-            m = next((m for m in self.models if isinstance(m, CanModel)), None)
-            try:
-                frames = self.runner.can_recebidas()
-            except Exception:  # noqa: BLE001
-                frames = []
-            if m is not None and frames and m.recebidas(frames):
-                self._emit("periferico", m.card())
+            self._ler_can()
+
+    def _ler_can(self) -> None:
+        """Mensagens que o firmware enviou, para o cartão do nó CAN."""
+        m = next((m for m in self.models if isinstance(m, CanModel)), None)
+        try:
+            frames = self.runner.can_recebidas()
+        except Exception:  # noqa: BLE001
+            frames = []
+        if m is not None and frames and m.recebidas(frames):
+            self._emit("periferico", m.card())
 
     def _i2c(self) -> dict[str, dict]:
         """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
@@ -609,21 +741,26 @@ class Simulacao:
         """Lê a imagem do ecrã ~15 vezes por segundo e manda-a à janela quando muda."""
         versao = -1
         while self.runner.running():
-            m = next((m for m in self.models if isinstance(m, I2cModel) and m.p.tipo == "ecra" and m.ativo), None)
-            try:
-                r = self.runner.ler_ecra(versao) if m else None
-            except Exception:  # o QEMU a fechar
-                r = None
-            if r and m:
-                estado, img = r
-                if img is not None or estado != m.estado:
-                    versao = estado["versao"]
-                    m.transicoes += bool(estado.get("ligado")) != bool(m.estado.get("ligado"))
-                    m.estado = estado
-                    if img is not None:
-                        m.imagem = img.hex()
-                    self._emit("periferico", m.card())
+            versao = self._ler_ecra(versao)
             time.sleep(1 / 15)
+
+    def _ler_ecra(self, versao: int) -> int:
+        """Imagem do ecrã, se mudou desde `versao`; devolve a versão vista."""
+        m = next((m for m in self.models if isinstance(m, I2cModel) and m.p.tipo == "ecra" and m.ativo), None)
+        try:
+            r = self.runner.ler_ecra(versao) if m else None
+        except Exception:  # o QEMU a fechar
+            r = None
+        if r and m:
+            estado, img = r
+            if img is not None or estado != m.estado:
+                versao = estado["versao"]
+                m.transicoes += bool(estado.get("ligado")) != bool(m.estado.get("ligado"))
+                m.estado = estado
+                if img is not None:
+                    m.imagem = img.hex()
+                self._emit("periferico", m.card())
+        return versao
 
     def niveis_gpio(self) -> dict[int, str]:
         """Nível de cada GPIO como o modelo de energia o quer: "0", "1" ou "z" (entrada)."""
@@ -690,6 +827,7 @@ class Simulacao:
                     m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
 
     def stop(self) -> None:
+        self._parar = True
         self.runner.stop()
         self._emit("sistema", {"estado": "parado"})
 
@@ -700,7 +838,8 @@ class Simulacao:
             "nome": self.nome,
             "mcu": self.ambiente.mcu.modelo if self.ambiente.mcu else None,
             "mcu_ref": self.ambiente.mcu.ref if self.ambiente.mcu else None,
-            "tempo": round(self.runner.elapsed(), 1),
+            "tempo": round(self.tempo(), 1),
+            "relogio": self.relogio(),
             "a_correr": self.runner.running(),
             "perifericos": [m.card() for m in self.models],
             "avisos": [a.__dict__ for a in self.ambiente.avisos],
@@ -714,6 +853,13 @@ class Simulacao:
 
     def reconfigurar(self, ambiente: Ambiente) -> None:
         """Troca os periféricos (editados na janela) sem parar o firmware."""
+        if not self._no_ciclo():  # modo por passos: no fim do passo em curso
+            with self._lock:
+                self._pendentes.append(lambda: self._reconfigurar(ambiente))
+            return
+        self._reconfigurar(ambiente)
+
+    def _reconfigurar(self, ambiente: Ambiente) -> None:
         models = [make_model(p) for p in ambiente.perifericos]
         state = self.runner.tracker.state
         for m in models:
@@ -737,7 +883,19 @@ class Simulacao:
         self._emit("config", {"perifericos": [m.card() for m in models]})
 
     def entrada(self, ref: str, valor) -> bool:
-        """Carregar num botão / mudar um interruptor na janela."""
+        """Carregar num botão / mudar um interruptor na janela.
+
+        No modo por passos, um pedido de outra thread (a janela) entra no fim do passo
+        em curso, com o QEMU parado."""
+        if not self._no_ciclo():
+            if not any(m.p.ref == ref for m in self.models):
+                return False
+            with self._lock:
+                self._pendentes.append(lambda: self._entrada(ref, valor))
+            return True
+        return self._entrada(ref, valor)
+
+    def _entrada(self, ref: str, valor) -> bool:
         for m in self.models:
             if isinstance(m, SupplyModel) and m.p.ref == ref and isinstance(valor, dict):
                 en = getattr(self.ambiente, "energia", None)
@@ -795,6 +953,9 @@ class Simulacao:
         return False
 
     def wait(self, seconds: float) -> None:
-        end = time.monotonic() + seconds
-        while time.monotonic() < end and (self.runner.running() or self.ambiente.alimentacao):
-            time.sleep(0.05)
+        """Espera até a simulação chegar aos `seconds` segundos (tempo virtual no modo por passos)."""
+        if self.ambiente.alimentacao and not self.runner.running():
+            time.sleep(seconds)  # a placa não arranca: não há relógio do QEMU
+            return
+        while self.tempo() < seconds and self.runner.running():
+            time.sleep(0.02)
