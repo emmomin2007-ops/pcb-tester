@@ -1823,6 +1823,7 @@ async function init() {
   carregarConfig().catch(() => {});
   ligarApi();
 
+  let emBrownout = false;
   const es = new EventSource("/eventos");
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
@@ -1834,8 +1835,16 @@ async function init() {
     else if (ev.tipo === "config") recarregarEstado();
     else if (ev.tipo === "sistema" && fase === "simular") {
       if (ev.dados.estado === "sem alimentação") setUnpowered(ev.dados.motivo || "");
-      else if (ev.dados.estado === "brownout") setRunning(false, "brownout");
-      else setRunning(ev.dados.estado === "a correr");
+      else if (ev.dados.estado === "brownout") {
+        // O texto de cima é de antes: a partir daqui o firmware está parado.
+        if (!emBrownout) addSerial("— brownout: " + (ev.dados.motivo || "o MCU ficou sem tensão") + " O firmware parou. —");
+        emBrownout = true;
+        setRunning(false, "brownout");
+      } else {
+        if (emBrownout && ev.dados.estado === "a correr") addSerial("— tensão reposta: o MCU reinicia. —");
+        emBrownout = false;
+        setRunning(ev.dados.estado === "a correr");
+      }
     }
   };
   es.onerror = () => { if (!s.alimentacao && fase === "simular") setRunning(false); };

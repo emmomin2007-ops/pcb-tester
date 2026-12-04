@@ -56,6 +56,24 @@ class OutputModel:
             return True
         return False
 
+    def alimentado(self, tensoes: dict[str, float]) -> bool:
+        """LED de alimentação (sem GPIO): aceso só com tensão no rail que o alimenta.
+
+        Recebe as tensões dos rails (energia.Estado.tensoes); True se o estado mudou.
+        """
+        el = self.p.detalhes.get("eletrico") or {}
+        if self.p.gpio >= 0 or self.p.tipo != "led" or self.p.ativo == "nunca" or not el.get("rail"):
+            return False
+        v = tensoes.get(el["rail"])
+        if v is None:  # rail que o modelo de energia não segue: fica como está
+            return False
+        on = el.get("v_min") is not None and v >= el["v_min"]
+        if on != self.ativo:
+            self.ativo = on
+            self.transicoes += 1
+            return True
+        return False
+
     def card(self) -> dict:
         on_txt, off_txt = TEXTOS.get(self.p.tipo, ("ligado", "desligado"))
         avaria = self.p.detalhes.get("avaria", "")
@@ -535,6 +553,13 @@ class Simulacao:
         self.runner.start()
         self._iniciada = True
         self._marcar_entradas()
+        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas, "relogio": self.relogio()})
+        en = getattr(self.ambiente, "energia", None)
+        if en is not None and en.fontes:
+            try:  # sem tensão logo no arranque: o chip fica em reset antes de o firmware andar
+                self.passo_energia(0)
+            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+                pass
         if self.runner.passos:
             self._ciclo_thread = threading.Thread(target=self._ciclo, daemon=True)
             self._ciclo_thread.start()
@@ -551,7 +576,6 @@ class Simulacao:
                 threading.Thread(target=self._ver_ecra, daemon=True).start()
             if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
                 threading.Thread(target=self._ver_energia, daemon=True).start()
-        self._emit("sistema", {"estado": "a correr", "entradas_firmware": self.runner.entradas, "relogio": self.relogio()})
 
     def relogio(self) -> str:
         """Como anda o tempo nesta simulação, para mostrar."""
@@ -786,6 +810,8 @@ class Simulacao:
                 m.reguladores = [{"ref": r, **d} for r, d in regs]
                 if (m.card()["texto"], len(m.reguladores)) != antes:
                     self._emit("periferico", m.card())
+            elif isinstance(m, OutputModel) and m.alimentado(est.tensoes):
+                self._emit("periferico", m.card())
         if est.brownout and not self._brownout:
             self._brownout = True
             self.houve_brownout = True
@@ -875,6 +901,13 @@ class Simulacao:
         with self._lock:
             self.ambiente = ambiente
             self.models = models
+        en = getattr(ambiente, "energia", None)
+        if en is not None and en.fontes:
+            en.em_reset = self._brownout  # a energia nova começa como o chip está
+            try:  # já com a tensão nova: LED de alimentação, brownout
+                self.passo_energia(0)
+            except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
+                pass
         self._marcar_entradas()
         if self.runner.running():
             self.runner.set_inputs(self._niveis())
