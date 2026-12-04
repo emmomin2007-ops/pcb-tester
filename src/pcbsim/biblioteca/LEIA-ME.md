@@ -10,7 +10,13 @@ Cada ficheiro `.toml` tem uma ou mais `[[peca]]`. Uma peça diz:
 - `pinos`: o papel de cada pino, por nome ou número (o primeiro que existir ganha).
   Peças com várias unidades (ex.: dois transístores num chip) usam `unidades`;
 - `eletrico`: os valores usados na simulação elétrica (SI: V, A, Ω), com os mínimos
-  da datasheet para a verificação de pior caso.
+  da datasheet para a verificação de pior caso;
+- `datasheet` (opcional): o endereço da datasheet de onde vêm os valores. Num
+  comentário ao lado de cada valor, a página ou a tabela (ex.: `# p. 5, tabela 7.5`).
+
+Os valores vêm da datasheet, não de memória. A IA lê-a com as ferramentas MCP
+`procurar_componente` e `ler_datasheet` (índice local em `~/.pcbsim/componentes`,
+ver `src/pcbsim/componentes.py`).
 
 Ordem de procura: biblioteca do projeto (`<projeto>/pcbsim-biblioteca/`), a do
 utilizador (`~/.pcbsim/biblioteca/`) e esta. A IA só tem de escrever uma ficha

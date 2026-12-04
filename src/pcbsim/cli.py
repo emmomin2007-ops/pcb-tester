@@ -390,7 +390,17 @@ def cmd_criar(args) -> int:
     amb, _, _ = build_environment(nl, sch, pcb is not None, cfg, pcb)
     cfg.externos = projeto_sim.externos_atuais(amb)
     print(f"Criado {projeto_sim.guardar(cfg)} com {len(cfg.externos)} periférico(s) externo(s).")
+    _indexar(nl, sch, amb)
     return 0
+
+
+def _indexar(nl, sch: Path, amb) -> None:
+    """Põe as peças do projeto no índice de componentes (nunca falha: é um extra)."""
+    from . import componentes
+
+    erro = componentes.registar_seguro(nl, sch, amb.pecas)
+    if erro:
+        print(f"Aviso: {erro}")
 
 
 def cmd_validar(args) -> int:
@@ -435,6 +445,7 @@ def cmd_simular(args) -> int:
     nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
     amb, ver, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
     _print_ambiente(nl, amb, ver)
+    _indexar(nl, sch, amb)
     if cfg.caminho and cfg.caminho.exists() and not args.sem_interface:
         _marcar_recente(cfg.caminho, nl, amb, ver)
     (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -606,6 +617,49 @@ def _marcar_recente(ficheiro: Path, nl, amb, ver) -> None:
         print(f"Aviso: não consegui atualizar a lista de projetos: {e}")
 
 
+def cmd_componentes(args) -> int:
+    """Índice local de componentes e datasheets (~/.pcbsim/componentes)."""
+    from . import componentes
+
+    chave = None
+    with componentes.Indice() as ind:
+        if args.projeto:
+            cfg, sch, pcb, fw, usar = carregar_projeto(args.projeto)
+            nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
+            amb, _, _, _ = _build(nl, sch, usar, cfg, pcb)
+            chave = sch.resolve()
+            mpns = ind.registar(nl, chave, amb.pecas, chave.parent)
+            print(f"{len(mpns)} componente(s) de {sch.name} no índice ({ind.pasta}).")
+        if args.descarregar:
+            ok = falhou = 0
+            for c in ind.listar(projeto=chave):
+                if c["datasheet"] or not c["url"]:
+                    continue
+                try:
+                    c = ind.obter(c["mpn"])
+                    ok += 1
+                    print(f"  {c['mpn']}: {c['datasheet']['paginas']} página(s)")
+                except componentes.ErroComponentes as e:
+                    falhou += 1
+                    print(f"  {c['mpn']}: {e}", file=sys.stderr)
+            print(f"Datasheets descarregadas: {ok}" + (f"; falharam {falhou} (descarrega-as no browser e usa a ferramenta "
+                  "MCP ler_datasheet com o ficheiro)" if falhou else "") + ".")
+        try:
+            res = ind.procurar(args.procurar, mpn=args.mpn or "") if args.procurar else ind.listar(projeto=chave)
+        except componentes.ErroComponentes as e:
+            print(f"Erro: {e}", file=sys.stderr)
+            return 1
+    if not res:
+        print("Nada no índice." if not args.procurar else "Nada encontrado.")
+        return 0
+    for c in res:
+        print(componentes.descrever(c, com_projetos=chave is None))
+    sem = sum(1 for c in res if not c["datasheet"] and c["url"])
+    if sem and not args.descarregar and not args.procurar:
+        print(f"\n{sem} datasheet(s) por descarregar: pcbsim componentes {args.projeto or ''} --descarregar".replace("  ", " "))
+    return 0
+
+
 def cmd_perifericos(args) -> int:
     """Mostra o catálogo de periféricos (fichas do pcbsim, do utilizador e do projeto)."""
     from . import perifericos, projeto_sim
@@ -741,6 +795,14 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
     s.add_argument("--instalar", action="store_true", help="acrescenta o pcbsim à configuração do Claude Desktop")
     s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("componentes", help="índice local de componentes e datasheets (~/.pcbsim/componentes)")
+    s.add_argument("projeto", nargs="?", help="pasta ou .pcb_sim: põe as peças do projeto no índice e mostra-as")
+    s.add_argument("--descarregar", action="store_true", help="descarrega as datasheets que faltam (do projeto, ou todas)")
+    s.add_argument("--procurar", metavar="TEXTO", help="procura no MPN, fabricante, descrição e texto das datasheets")
+    s.add_argument("--mpn", help="com --procurar: só na datasheet deste componente")
+    s.add_argument("--sem-kicad-cli", action="store_true")
+    s.set_defaults(fn=cmd_componentes)
 
     s = sub.add_parser("perifericos", help="mostra o catálogo de periféricos externos (predefinicao no .pcb_sim)")
     s.add_argument("projeto", nargs="?", help="pasta ou .pcb_sim do projeto (para incluir as fichas do projeto)")
