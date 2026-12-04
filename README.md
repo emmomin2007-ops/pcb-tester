@@ -190,6 +190,21 @@ pcbsim validar examples/reles-4-canais/reles-4-canais.pcb_sim
 pcbsim simular examples/reles-4-canais/reles-4-canais.pcb_sim
 ```
 
+### Catálogo de periféricos
+
+Os periféricos externos mais comuns têm ficha: fontes de bancada (5, 12 e 24 V),
+porta USB 2.0 e carregador USB, célula 18650 e LiPo 1S, botão, interruptor,
+potenciómetro, LED, lâmpada ou ventoinha num relé, OLED SSD1306 e SHT31. Num
+`[[externo]]`, `predefinicao = "fonte-bancada-24v"` usa a ficha, e os parâmetros do
+ficheiro sobrepõem-se aos dela. Na janela: **Editar** → **+ Do catálogo**. Fichas
+próprias vão para `~/.pcbsim/biblioteca/perifericos/` ou
+`<projeto>/pcbsim-biblioteca/perifericos/` (formato em
+`src/pcbsim/biblioteca/perifericos/LEIA-ME.md`).
+
+```sh
+pcbsim perifericos                          # o catálogo, por categoria
+```
+
 ## Desenvolvimento
 
 ```sh
@@ -251,8 +266,9 @@ terminal.
 O `pcbsim mcp` é um servidor MCP: a app do Claude usa-o para ver a placa e escrever
 o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspecionar_placa`
 (MCU, conectores com o GPIO de cada pino, periféricos encontrados, peças por
-descrever), `formato`, `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e
-`escrever_pcb_sim` (valida antes de escrever e devolve os erros para a IA corrigir).
+descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
+`criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
+antes de escrever e devolve os erros para a IA corrigir).
 
 ```sh
 pcbsim mcp --instalar        # acrescenta-o ao Claude Desktop (guarda uma cópia da configuração)

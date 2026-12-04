@@ -103,7 +103,10 @@ sob a AGPL-3.0. Não se usou o logótipo nem imagens da marca OrcaSlicer.
    - *Datasheets e dados*: guardar o PDF e os dados por peça (`~/.pcbsim/datasheets/`),
      ligados às fichas. Pesquisa de peças por MPN via API (Octopart/Nexar ou
      outra) precisa de conta e chave: decisão do Rafael antes de implementar.
-   - *Periféricos*: catálogo dos tipos de `[[externo]]` com parâmetros e exemplos.
+   - *Periféricos*: feito o catálogo de fichas `[[periferico]]`
+     (`biblioteca/perifericos/`, `predefinicao` no `[[externo]]`, **+ Do catálogo**
+     no editor, `pcbsim perifericos`, MCP `listar_perifericos`). Falta o separador
+     para navegar no catálogo.
 5. **Instrumentos e térmico (mais tarde, a pedido)**: osciloscópio, multímetro e
    câmara térmica como painéis de instrumentos; modelos térmicos por componente.
    A interface fica aberta para isso (painéis independentes ao lado da vista 3D).

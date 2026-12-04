@@ -1,0 +1,25 @@
+# Saídas que o firmware comanda: LEDs e cargas nos contactos de um relé.
+
+[[periferico]]
+id = "led-externo"
+motor = "led"
+nome = "LED externo"
+categoria = "saidas"
+descricao = "LED indicador ligado a um pino do conector. A cor muda-se no painel."
+parametros = { cor = "vermelho" }
+
+[[periferico]]
+id = "carga-lampada"
+motor = "carga"
+nome = "Lâmpada (num relé)"
+categoria = "saidas"
+descricao = "Lâmpada ligada aos contactos de um relé da placa. É só uma etiqueta: o pcbsim mostra se o relé a liga, não simula a carga."
+parametros = { carga = "lâmpada" }
+
+[[periferico]]
+id = "carga-ventoinha"
+motor = "carga"
+nome = "Ventoinha (num relé)"
+categoria = "saidas"
+descricao = "Ventoinha ligada aos contactos de um relé da placa. É só uma etiqueta: o pcbsim mostra se o relé a liga, não simula a carga."
+parametros = { carga = "ventoinha" }

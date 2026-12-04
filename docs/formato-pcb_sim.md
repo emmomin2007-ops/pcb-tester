@@ -77,6 +77,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 |---|---|
 | `id` | Identificador único. Para os encontrados é a referência (`J1`, `USB1`, `J3.2`). |
 | `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`, `ecra`, `sensor`. |
+| `predefinicao` | Opcional: o `id` de uma ficha do catálogo de periféricos (ver abaixo). O tipo e os parâmetros vêm da ficha. |
 | `conector` | Onde liga: um pino (`J3.2`) ou, para a carga de um relé e para o ecrã/sensor I2C, o conector (`J1`). |
 | `gpio` | Opcional. Sem ele, o GPIO vem das pistas da placa. Se for diferente do que as pistas dão, a simulação usa-o, mas fica um aviso. |
 | `ativo` | Opcional: `alto` ou `baixo`. Sem ele, vem do circuito (botões e interruptores: `baixo`, isto é, ligam a GND). |
@@ -99,6 +100,37 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | `sensor` | `endereco` (0x44), `temperatura_c`, `humidade` (%), `sda`/`scl`. |
 | `can` | `periodicos`: mensagens que o nó envia, `["100#01@50"]` (ID e dados em hexadecimal, período em ms). Só no ESP32-S3. |
 | `pre_carga` | Sistema de tração (ver abaixo). Só no ESP32-S3. |
+
+### Fichas do catálogo (`predefinicao`)
+
+Para não repetir os mesmos valores em cada projeto, um `[[externo]]` pode usar uma
+ficha do catálogo de periféricos: uma fonte de bancada de 24 V / 3 A, uma porta
+USB, uma célula 18650, um OLED SSD1306 em 0x3D... O tipo e os parâmetros vêm da
+ficha; os `parametros` do `[[externo]]` sobrepõem-se aos dela.
+
+```toml
+[[externo]]
+id = "ALIM"
+tipo = "fonte"
+conector = "J1.1"
+predefinicao = "fonte-bancada-24v"
+
+[externo.parametros]
+tensao_v = 23.5   # opcional: o resto vem da ficha
+```
+
+Ao guardar, o pcbsim só escreve o que é diferente da ficha, por isso mudar uma
+ficha muda todos os projetos que a usam e não a alteraram. Com uma ficha que não
+existe, o `[[externo]]` fica com o `tipo` e os valores por omissão desse tipo (sem
+`tipo`, sai da simulação) e a validação dá erro.
+
+O catálogo junta as fichas do pcbsim (`src/pcbsim/biblioteca/perifericos/`), as do
+utilizador (`~/.pcbsim/biblioteca/perifericos/`) e as do projeto
+(`<pasta do .pcb_sim>/pcbsim-biblioteca/perifericos/`); com o mesmo `id`, a do
+projeto ganha à do utilizador e esta à do pcbsim. Ver o catálogo: `pcbsim
+perifericos [pasta]`, o botão **+ Do catálogo** no editor da janela ou a ferramenta
+MCP `listar_perifericos`. Formato das fichas em
+`src/pcbsim/biblioteca/perifericos/LEIA-ME.md`.
 
 As entradas chegam ao firmware (GPIO_IN, interrupções e ADC) com o QEMU do pcbsim
 (`pcbsim instalar-qemu --compilar`). Um `analogico` tem de estar num GPIO com ADC

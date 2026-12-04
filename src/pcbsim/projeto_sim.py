@@ -12,6 +12,8 @@ Os periféricos externos funcionam assim:
 * cada `[[externo]]` com o `id` de um periférico encontrado altera-o (tipo, GPIO,
   parâmetros...) ou retira-o (`ligado = false`);
 * um `id` novo acrescenta um periférico ligado ao pino `conector` (ex.: "J3.2");
+* `predefinicao = "<id>"` usa uma ficha do catálogo de periféricos (`perifericos.py`):
+  o tipo e os parâmetros vêm da ficha e os do ficheiro sobrepõem-se;
 * a ordem no ficheiro é a ordem no painel da janela.
 """
 
@@ -128,6 +130,8 @@ def de_dict(doc: dict, caminho: Path | None = None) -> ConfigSim:
             vistos.add(e["id"])
             if e.get("tipo") and e["tipo"] not in TIPOS:
                 raise ErroPcbSim(f"{e['id']}: tipo {e['tipo']!r} desconhecido (tipos: {', '.join(TIPOS)})")
+            if "predefinicao" in e and not isinstance(e["predefinicao"], str):
+                raise ErroPcbSim(f"{e['id']}: predefinicao tem de ser o id de uma ficha de periférico (texto)")
     for i, p in enumerate(doc.get("peca", []), 1):
         if not p.get("id") or not p.get("tipo"):
             raise ErroPcbSim(f"a [[peca]] n.º {i} precisa de id e tipo (ver biblioteca/LEIA-ME.md)")
@@ -211,7 +215,12 @@ def guardar(cfg: ConfigSim, caminho: str | Path | None = None) -> Path:
             if rel:
                 setattr(cfg, attr, _rel((cfg.pasta / rel).resolve(), caminho.parent))
     cfg.caminho = caminho
-    texto = CABECALHO + "\n" + dumps(para_dict(cfg))
+    from . import perifericos
+
+    doc = para_dict(cfg)
+    if doc.get("externo"):
+        doc["externo"] = perifericos.reduzir(doc["externo"], perifericos.catalogo(caminho.parent))
+    texto = CABECALHO + "\n" + dumps(doc)
     tomllib.loads(texto)  # nunca escrever um ficheiro que depois não se consegue abrir
     caminho.parent.mkdir(parents=True, exist_ok=True)
     tmp = caminho.with_name(caminho.name + ".tmp")
@@ -332,11 +341,16 @@ def externo_de(p: Periferico, origem: str = "auto", completo: bool = False) -> d
             e["gpio"] = int(g)
         if p.ativo in ("alto", "baixo") and (completo or d.get("ativo_manual")):
             e["ativo"] = p.ativo
-    if d.get("nome"):
+    if d.get("predefinicao"):
+        e["predefinicao"] = str(d["predefinicao"])
+    if d.get("nome") and (completo or d.get("nome") != d.get("predefinicao_nome")):
         e["nome"] = str(d["nome"])
     e["ligado"] = True
     e["origem"] = origem
     par = parametros_de(p)
+    if not completo and d.get("predefinicao"):
+        da_ficha = d.get("predefinicao_parametros") or {}
+        par = {k: v for k, v in par.items() if k not in da_ficha or da_ficha[k] != v}
     if par:
         e["parametros"] = par
     return e
@@ -423,6 +437,12 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
     """Aplica os [[externo]] do ficheiro ao ambiente. Devolve os ids retirados."""
     if cfg is None or cfg.externos is None:
         return []
+    from . import perifericos
+
+    cat = perifericos.catalogo(cfg.pasta if cfg.caminho else None)
+    if any(e.get("predefinicao") for e in cfg.externos):
+        for erro in cat.erros:
+            _uma_vez(amb, Aviso("aviso", f"Biblioteca de periféricos: {erro}", [], "config"))
     externos = [p for p in amb.perifericos if p.local == "externo"]
     placa = [p for p in amb.perifericos if p.local != "externo"]
     auto = {id_de(p): p for p in externos}
@@ -439,7 +459,7 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
             if base is not None and base.tipo in ("fonte", "bateria") and base.net:
                 amb.sem_fonte_ok.add(base.net)  # sem tensão de propósito: não é um erro
             continue
-        p = _periferico(e, base, nl, amb)
+        p = _periferico(e, base, nl, amb, cat)
         if p is not None:
             novos.append(p)
     # Periféricos que apareceram depois de o ficheiro ser guardado (ex.: placa alterada).
@@ -454,12 +474,22 @@ def aplicar(amb: Ambiente, nl: Netlist, cfg: ConfigSim | None) -> list[str]:
     return retirados
 
 
-def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) -> Periferico | None:
+def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, cat=None) -> Periferico | None:
     eid = str(e["id"])
-    tipo = e.get("tipo") or (base.tipo if base else "sinal")
     conector = str(e.get("conector") or (base.conector if base else eid))
-    par = dict(e.get("parametros") or {})
+    ficha = _ficha(e, cat, amb, conector)
+    if ficha is None and e.get("predefinicao") and not e.get("tipo"):
+        return None  # sem a ficha não se sabe o tipo (o aviso já ficou)
+    if ficha is not None:
+        tipo, par = ficha.motor, {**ficha.parametros, **(e.get("parametros") or {})}
+    else:
+        tipo, par = e.get("tipo") or (base.tipo if base else "sinal"), dict(e.get("parametros") or {})
     det = dict(base.detalhes) if base is not None and base.tipo == tipo else {}
+    for k in ("predefinicao", "predefinicao_nome", "predefinicao_parametros"):
+        det.pop(k, None)
+    if ficha is not None:
+        det.update(predefinicao=ficha.id, predefinicao_nome=ficha.nome, predefinicao_parametros=dict(ficha.parametros))
+        det["nome"] = ficha.nome
     if base is None or base.tipo != tipo:
         det.pop("avaria", None)
     if e.get("nome"):
@@ -556,6 +586,23 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente) ->
         elif gpio in adc2:
             amb.avisos.append(Aviso("info", f"{eid}: o GPIO{gpio} é do ADC2, que não funciona com o Wi-Fi ligado. Se o firmware usar Wi-Fi, passa para um pino do ADC1 ({pinos_adc1}).", [conector.split(".")[0]], "config"))
     return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
+
+
+def _ficha(e: dict, cat, amb: Ambiente, conector: str):
+    """A ficha do catálogo que um [[externo]] usa (`predefinicao`), ou None."""
+    pid = str(e.get("predefinicao") or "")
+    if not pid or cat is None:
+        return None
+    ref = [conector.split(".")[0]]
+    f = cat.get(pid)
+    if f is None:
+        sem = "fica sem ela" if e.get("tipo") else "não entra na simulação"
+        amb.avisos.append(Aviso("erro", f"{e['id']}: não há nenhuma ficha de periférico {pid!r} (pcbsim perifericos mostra o catálogo); {sem}.", ref, "config"))
+        return None
+    if e.get("tipo") and e["tipo"] != f.motor:
+        amb.avisos.append(Aviso("aviso", f"{e['id']}: a ficha {pid!r} é do tipo {f.motor}, não {e['tipo']}; uso o tipo {e['tipo']} sem a ficha.", ref, "config"))
+        return None
+    return f
 
 
 _RE_SDA = re.compile(r"(^|[^A-Z])SDA($|[^A-Z])", re.I)

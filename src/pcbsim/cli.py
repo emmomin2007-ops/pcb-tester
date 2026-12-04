@@ -207,7 +207,7 @@ class Editor:
         self.lock = __import__("threading").Lock()
 
     def estado(self) -> dict:
-        from . import projeto_sim
+        from . import perifericos, projeto_sim
 
         return {
             "ficheiro": str(self.cfg.caminho) if self.cfg.caminho else "",
@@ -217,6 +217,7 @@ class Editor:
             "tipos": projeto_sim.TIPOS,
             "cores": projeto_sim.CORES_LED,
             "gpios": sorted(set(self.amb.mcu.gpio_por_pino.values())) if self.amb.mcu else [],
+            "catalogo": perifericos.catalogo(self.cfg.pasta if self.cfg.caminho else None).para_json(),
         }
 
     def _externos(self) -> list[dict]:
@@ -588,6 +589,38 @@ def _marcar_recente(ficheiro: Path, nl, amb, ver) -> None:
         print(f"Aviso: não consegui atualizar a lista de projetos: {e}")
 
 
+def cmd_perifericos(args) -> int:
+    """Mostra o catálogo de periféricos (fichas do pcbsim, do utilizador e do projeto)."""
+    from . import perifericos, projeto_sim
+
+    pasta = None
+    if args.projeto:
+        p = Path(args.projeto).resolve()
+        pasta = p.parent if p.suffix == projeto_sim.EXTENSAO else p
+    cat = perifericos.catalogo(pasta)
+    atual = None
+    for f in cat.lista():
+        if f.categoria != atual:
+            atual = f.categoria
+            print(f"\n{perifericos.CATEGORIAS[atual]}")
+        par = ", ".join(f"{k} = {_valor_toml(k, v)}" for k, v in f.parametros.items())
+        origem = "" if f.origem == "pcbsim" else f"  [{f.origem}]"
+        print(f"  {f.id:<26} {f.nome}  ({f.motor}{': ' + par if par else ''}){origem}")
+    print(f"\nNo .pcb_sim: predefinicao = \"<id>\" num [[externo]]. Fichas novas: {perifericos.dir_utilizador()}"
+          + (f" ou {pasta / perifericos.PASTA_PROJETO}" if pasta else "") + " (formato em biblioteca/perifericos/LEIA-ME.md).")
+    for erro in cat.erros:
+        print(f"Erro: {erro}", file=sys.stderr)
+    return 1 if cat.erros else 0
+
+
+def _valor_toml(k: str, v) -> str:
+    from . import projeto_sim
+
+    if k == "endereco" and isinstance(v, int) and not isinstance(v, bool):
+        return f"0x{v:02X}"
+    return projeto_sim._valor(v)
+
+
 def cmd_inicio(args) -> int:
     from . import inicio
 
@@ -688,6 +721,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
     s.add_argument("--instalar", action="store_true", help="acrescenta o pcbsim à configuração do Claude Desktop")
     s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("perifericos", help="mostra o catálogo de periféricos externos (predefinicao no .pcb_sim)")
+    s.add_argument("projeto", nargs="?", help="pasta ou .pcb_sim do projeto (para incluir as fichas do projeto)")
+    s.set_defaults(fn=cmd_perifericos)
 
     s = sub.add_parser("inicio", help="abre a janela Início (lista de projetos)")
     s.set_defaults(fn=cmd_inicio)

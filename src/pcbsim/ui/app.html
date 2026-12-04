@@ -119,6 +119,8 @@
   #editor .lista { flex: 1; overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
   #editor .rodape { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; }
   #editor .rodape .erro { color: var(--err); font-size: 12px; flex: 1; }
+  #editor .rodape select.mini { -webkit-appearance: none; appearance: none; max-width: 170px; padding: 0 11px; }
+  #editor .rodape select.mini optgroup, #editor .rodape select.mini option { background: var(--panel); color: var(--ink); }
   .ext { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid;
     grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; }
   .ext.drag { opacity: .4; }
@@ -168,6 +170,7 @@
       <div class="lista" id="ed-lista"></div>
       <div class="rodape">
         <button class="mini" id="ed-add">+ Adicionar</button>
+        <select class="mini" id="ed-catalogo" hidden title="Acrescentar um periférico do catálogo (fonte, bateria, botão, ecrã...)"></select>
         <span class="erro" id="ed-erro"></span>
         <button class="mini" id="ed-cancelar">Cancelar</button>
         <button class="mini" id="ed-como" hidden>Guardar como…</button>

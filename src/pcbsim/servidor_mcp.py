@@ -32,10 +32,13 @@ Passos habituais:
 1. `inspecionar_placa` na pasta do projeto: MCU, GPIOs, conectores, periféricos que
    o pcbsim encontrou sozinho e peças que a biblioteca não reconhece.
 2. `formato` (uma vez) para ver o formato do .pcb_sim e das fichas de peças.
-3. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
+3. `listar_perifericos` para ver o catálogo de periféricos externos (fontes,
+   baterias, botões, ecrãs, sensores...). Num [[externo]] com uma ficha do catálogo,
+   escreve `predefinicao = "<id>"` em vez de repetir os parâmetros.
+4. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
    foi encontrado e depois ajustar). Escreve só fichas [[peca]] para as peças que o
    pcbsim diz não reconhecer, e [[externo]] para o que está ligado aos conectores.
-4. Lê o resultado da validação; corrige os erros até não haver nenhum.
+5. Lê o resultado da validação; corrige os erros até não haver nenhum.
 
 As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 """
@@ -108,9 +111,38 @@ def t_formato(_: dict) -> str:
 
     bib = resources.files("pcbsim").joinpath("biblioteca")
     partes.append(bib.joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
+    partes.append(bib.joinpath("perifericos").joinpath("LEIA-ME.md").read_text(encoding="utf-8"))
     ex = bib.joinpath("reles.toml").read_text(encoding="utf-8")
     partes.append("Exemplo de ficha da biblioteca (reles.toml):\n\n```toml\n" + ex.strip() + "\n```")
     return "\n\n---\n\n".join(partes)
+
+
+def t_listar_perifericos(a: dict) -> str:
+    """O catálogo de periféricos (do pcbsim, do utilizador e, com `projeto`, do projeto)."""
+    from . import perifericos
+
+    pasta = None
+    if a.get("projeto"):
+        alvo = _caminho(a["projeto"])
+        pasta = alvo if alvo.is_dir() else alvo.parent
+    cat = perifericos.catalogo(pasta)
+    linhas, atual = [], None
+    for f in cat.lista():
+        if f.categoria != atual:
+            atual = f.categoria
+            linhas.append(f"\n## {perifericos.CATEGORIAS[atual]}")
+        par = json.dumps(f.parametros, ensure_ascii=False)
+        extra = f" Datasheet: {f.datasheet}" if f.datasheet else ""
+        origem = "" if f.origem == "pcbsim" else f" [ficha do {f.origem}: {f.ficheiro}]"
+        linhas.append(f"- `{f.id}` ({f.motor}): {f.nome}. Parâmetros: {par}.{origem} {f.descricao}{extra}".rstrip())
+    texto = "\n".join(linhas).strip()
+    texto += (
+        "\n\nUso: num [[externo]], `predefinicao = \"<id>\"` (o tipo e os parâmetros vêm da ficha; os `parametros` "
+        "do [[externo]] sobrepõem-se). Formato das fichas: ferramenta `formato`."
+    )
+    if cat.erros:
+        texto += "\n\nFichas com erros (não entram no catálogo):\n" + "\n".join(f"- {e}" for e in cat.erros)
+    return texto
 
 
 def t_inspecionar_placa(a: dict) -> str:
@@ -219,7 +251,14 @@ def t_escrever_pcb_sim(a: dict) -> str:
 _P = lambda d: {"type": "string", "description": d}  # noqa: E731
 
 FERRAMENTAS = {
-    "formato": (t_formato, "Formato do ficheiro .pcb_sim e das fichas de peças [[peca]], com um exemplo. Lê uma vez antes de escrever.", {}, []),
+    "formato": (t_formato, "Formato do ficheiro .pcb_sim, das fichas de peças [[peca]] e das fichas de periféricos [[periferico]], com um exemplo. Lê uma vez antes de escrever.", {}, []),
+    "listar_perifericos": (
+        t_listar_perifericos,
+        "Catálogo de periféricos externos (fontes de bancada, USB, baterias, botões, potenciómetros, LEDs, ecrãs e sensores I2C...), "
+        "por categoria, com o id a usar em `predefinicao` num [[externo]] e os parâmetros de cada ficha.",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim, para incluir as fichas do projeto (opcional)")},
+        [],
+    ),
     "inspecionar_placa": (
         t_inspecionar_placa,
         "Mostra a placa de uma pasta de projeto KiCad (ou de um .pcb_sim): MCU e GPIOs, alimentação, conectores com o GPIO de cada pino, "
