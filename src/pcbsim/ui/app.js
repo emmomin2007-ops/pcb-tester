@@ -992,7 +992,8 @@ function pinoInfo(pino) {
 }
 
 function novoId(tipo) {
-  const base = { botao: "BOTAO", interruptor: "INTERRUPTOR", entrada: "ENTRADA", led: "LED", sinal: "SINAL", fonte: "FONTE", bateria: "BATERIA", carga: "CARGA" }[tipo] || "EXT";
+  const base = { botao: "BOTAO", interruptor: "INTERRUPTOR", entrada: "ENTRADA", led: "LED", sinal: "SINAL", fonte: "FONTE", bateria: "BATERIA", carga: "CARGA",
+    analogico: "ANALOGICO", ecra: "ECRA", sensor: "SENSOR", can: "CAN", pre_carga: "TRACAO" }[tipo] || "EXT";
   let n = 1;
   while (edLista.some((e) => e.id === `${base}${n}`)) n++;
   return `${base}${n}`;
@@ -1004,8 +1005,60 @@ async function abrirEditor() {
   $("ed-ficheiro").textContent = edCfg.existe ? `Ficheiro: ${edCfg.ficheiro}` : `Ainda não há ficheiro: ao guardar fica em ${edCfg.ficheiro}`;
   $("ed-como").hidden = !temApi();
   $("ed-erro").textContent = "";
+  preencherCatalogo();
   renderEditor();
   $("editor").hidden = false;
+}
+
+// Catálogo de periféricos (fichas [[periferico]]): predefinições dos tipos que já existem.
+const fichaDe = (id) => (edCfg.catalogo || []).find((f) => f.id === id) || null;
+
+function preencherCatalogo() {
+  const sel = $("ed-catalogo");
+  const cat = edCfg.catalogo || [];
+  sel.innerHTML = "";
+  sel.hidden = !cat.length;
+  sel.appendChild(opt("", "+ Do catálogo…", true));
+  let grupo = null;
+  for (const f of cat) {
+    if (!grupo || grupo.label !== f.categoria_nome) {
+      grupo = document.createElement("optgroup");
+      grupo.label = f.categoria_nome;
+      sel.appendChild(grupo);
+    }
+    const o = opt(f.id, f.nome, false);
+    o.title = f.descricao || f.tipo;
+    grupo.appendChild(o);
+  }
+}
+
+function pinoPara(motor) {
+  // Onde ligar um periférico novo: um ponto de partida, que se muda na linha.
+  const usado = (p) => edLista.some((e) => e.conector === p);
+  const conectores = edCfg.conectores || [];
+  if (motor === "carga" || I2C.has(motor)) {
+    const i2c = I2C.has(motor) && conectores.find((c) => c.pinos.some((p) => /SDA/i.test(`${p.nome} ${p.net}`)));
+    return (i2c || conectores[0])?.ref || "J1";
+  }
+  const pinos = conectores.flatMap((c) => c.pinos);
+  let p = null;
+  if (motor === "fonte" || motor === "bateria") {
+    const rail = /(^|[^A-Z])(VIN|VBAT|VBUS|VCC|BAT|\+?\d+V\d*)([^A-Z]|$)/i;
+    const rails = pinos.filter((x) => x.gpio == null && x.net && rail.test(x.net.replace(/^\//, "")));
+    p = rails.find((x) => !usado(x.pino)) || rails[0];
+  } else {
+    p = pinos.find((x) => x.gpio != null && !usado(x.pino));
+  }
+  return (p || pinos[0])?.pino || "J1.1";
+}
+
+function adicionarDoCatalogo(id) {
+  const f = fichaDe(id);
+  if (!f) return;
+  edLista.push({ id: novoId(f.motor), tipo: f.motor, predefinicao: f.id, nome: f.nome, conector: pinoPara(f.motor), ligado: true,
+    origem: "manual", parametros: structuredClone(f.parametros), _gpio_auto: true, _ativo_auto: true });
+  renderEditor();
+  $("ed-lista").scrollTop = 1e9;
 }
 
 function opt(value, label, sel) {
@@ -1065,6 +1118,9 @@ function linhaEditor(e, i) {
   tipo.onchange = () => {
     e.tipo = tipo.value;
     e.parametros = {};
+    const f = fichaDe(e.predefinicao);
+    if (f && e.nome === f.nome) delete e.nome;
+    delete e.predefinicao; // a ficha é de outro tipo
     delete e.gpio; e._gpio_auto = true;
     delete e.ativo; e._ativo_auto = true;
     if ((e.tipo === "carga" || I2C.has(e.tipo)) && e.conector.includes(".")) e.conector = e.conector.split(".")[0];
@@ -1209,6 +1265,11 @@ function linhaEditor(e, i) {
   info.className = "tag c6";
   info.style.gridColumn = "span 6";
   const partes = [`id ${e.id}`, e.origem === "manual" ? "acrescentado à mão" : "encontrado na placa"];
+  if (e.predefinicao) {
+    const f = fichaDe(e.predefinicao);
+    partes.push(f ? `ficha ${f.nome}` : `ficha ${e.predefinicao} (não está no catálogo)`);
+    if (f && f.descricao) info.title = f.descricao;
+  }
   if (e._novo) partes.push("novo desde a última vez");
   if (e.ligado === false) partes.push("retirado da simulação");
   info.textContent = partes.join(" · ");
@@ -1298,6 +1359,11 @@ async function recarregarEstado() {
 $("editar").addEventListener("click", abrirEditor);
 $("ed-cancelar").addEventListener("click", () => ($("editor").hidden = true));
 $("ed-add").addEventListener("click", adicionarExterno);
+$("ed-catalogo").addEventListener("change", (ev) => {
+  const id = ev.target.value;
+  ev.target.value = "";
+  if (id) adicionarDoCatalogo(id);
+});
 $("ed-guardar").addEventListener("click", () => guardarEditor(null));
 $("ed-como").addEventListener("click", async () => {
   const f = await window.pywebview.api.guardar_como();

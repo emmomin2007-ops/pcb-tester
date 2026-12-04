@@ -1,0 +1,36 @@
+# Módulos I2C que o QEMU do pcbsim simula (ver qemu_patches/): ecrã SSD1306 e sensor SHT3x.
+# SDA e SCL procuram-se pelos nomes dos pinos do conector; se não der, põe sda/scl em parametros.
+
+[[periferico]]
+id = "oled-ssd1306-0x3c"
+motor = "ecra"
+nome = "OLED SSD1306 128x64 (0x3C)"
+categoria = "i2c"
+descricao = "Ecrã OLED monocromático 128x64 com o SSD1306. 0x3C é o endereço com SA0 a 0, o da maioria dos módulos."
+parametros = { endereco = 0x3C }
+
+[[periferico]]
+id = "oled-ssd1306-0x3d"
+motor = "ecra"
+nome = "OLED SSD1306 128x64 (0x3D)"
+categoria = "i2c"
+descricao = "Ecrã OLED monocromático 128x64 com o SSD1306, com SA0 a 1 (endereço 0x3D)."
+parametros = { endereco = 0x3D }
+
+[[periferico]]
+id = "sht31-0x44"
+motor = "sensor"
+nome = "SHT31 / SHT30 (0x44)"
+categoria = "i2c"
+descricao = "Sensor de temperatura e humidade da Sensirion, com o pino ADDR a GND (endereço 0x44). Arranca a 22 °C e 50 %."
+datasheet = "https://sensirion.com/file/datasheet_sht3x_digital"
+parametros = { endereco = 0x44, temperatura_c = 22.0, humidade = 50.0 }
+
+[[periferico]]
+id = "sht31-0x45"
+motor = "sensor"
+nome = "SHT31 / SHT30 (0x45)"
+categoria = "i2c"
+descricao = "Sensor de temperatura e humidade da Sensirion, com o pino ADDR a VDD (endereço 0x45). Arranca a 22 °C e 50 %."
+datasheet = "https://sensirion.com/file/datasheet_sht3x_digital"
+parametros = { endereco = 0x45, temperatura_c = 22.0, humidade = 50.0 }

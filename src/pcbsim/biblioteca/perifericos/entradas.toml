@@ -1,0 +1,25 @@
+# Entradas que o firmware lê: botões, interruptores e tensões analógicas.
+
+[[periferico]]
+id = "botao-pressao"
+motor = "botao"
+nome = "Botão de pressão"
+categoria = "entradas"
+descricao = "Botão normalmente aberto: só fica premido enquanto se carrega nele. O nível ativo vem da placa (pull-up ou pull-down)."
+parametros = { premido = false }
+
+[[periferico]]
+id = "interruptor-2-posicoes"
+motor = "interruptor"
+nome = "Interruptor de 2 posições"
+categoria = "entradas"
+descricao = "Interruptor que fica na posição em que se deixa (ligado ou desligado). Arranca desligado."
+parametros = { premido = false }
+
+[[periferico]]
+id = "potenciometro-3v3"
+motor = "analogico"
+nome = "Potenciómetro 10 kΩ a 3,3 V"
+categoria = "entradas"
+descricao = "Potenciómetro entre 3,3 V e GND, com o cursor no pino; arranca a meio (1,65 V). O valor da resistência não entra no modelo: o pcbsim põe a tensão do cursor no pino."
+parametros = { tensao_v = 1.65, tensao_max_v = 3.3 }
