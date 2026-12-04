@@ -176,6 +176,30 @@ pcbsim simular examples/blink --sem-interface --duracao 10 --esperar-transicoes 
 
 A primeira compilação demora (o PlatformIO descarrega o toolchain do ESP32).
 
+### Tempo da simulação
+
+Com o QEMU do patch, a simulação corre em **passos de tempo virtual**: o QEMU para
+sozinho no fim de cada passo, o pcbsim corre os modelos de fora do chip (sistema de
+tração, nó CAN, energia), aplica as entradas e manda continuar. O firmware e os
+modelos andam no mesmo relógio, por isso um Mac lento ou ocupado não muda o que o
+firmware vê. O passo é de 1 ms quando a placa tem sistema de tração, ADC isolado ou
+CAN, e de 5 ms nos outros casos. Uma entrada como `--entrada SW2=1@3` entra no fim
+do passo em que cai (3,000 s com passos de 1 ms).
+
+```sh
+pcbsim simular pasta --passo-ms 2          # outro passo
+pcbsim simular pasta --deterministico      # igual bit a bit em todas as corridas
+pcbsim simular pasta --tempo-real          # o modo antigo: o QEMU corre sem parar
+```
+
+Sem `--deterministico`, dentro de cada passo o firmware corre à velocidade do Mac:
+quantas instruções cabem num milissegundo virtual varia de corrida para corrida.
+Com `--deterministico` o QEMU usa `-icount` (4 ns por instrução, repartidos pelos
+dois núcleos) e duas corridas com as mesmas entradas dão exatamente o mesmo
+resultado. É mais lento: na cloud, com a ROM do S3 a escrever na porta série sem
+parar, 0,5 s de tempo virtual levaram 9 s reais; sem `--deterministico`, 0,59 s
+levaram 0,9 s. Com firmware real a diferença ainda está por medir.
+
 ## Projeto de simulação `.pcb_sim`
 
 Tudo o que a simulação precisa fica num ficheiro `.pcb_sim` (texto TOML): a placa,
@@ -231,9 +255,11 @@ pull request, em Linux, com Python 3.11 e 3.14.
   simulado e o resultado é ideal (sem ruído nem não-linearidade). A calibração por
   eFuse só existe no ESP32-S3.
 - No ESP32-S3 ainda não há interrupções de GPIO nem I2C.
-- O tempo dos modelos externos (sistema de tração, nó CAN, energia) segue o relógio
-  do Mac, não o relógio virtual do QEMU: tempos com pouca margem podem variar entre
-  corridas.
+- Com o QEMU oficial ou com `--tempo-real`, o tempo dos modelos externos (sistema
+  de tração, nó CAN, energia) segue o relógio do Mac, não o relógio virtual do QEMU:
+  tempos com pouca margem podem variar entre corridas.
+- Com `--deterministico`, quando os dois núcleos do ESP32 estão ocupados cada um
+  corre a cerca de metade da velocidade de um núcleo real de 240 MHz.
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
 - Só macOS (Apple Silicon); a app é assinada ad hoc (ver [docs/app-mac.md](docs/app-mac.md)).

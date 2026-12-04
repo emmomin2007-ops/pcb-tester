@@ -123,6 +123,7 @@ def install_qemu(log=print) -> str:
 
 
 QEMU_GIT = "https://github.com/espressif/qemu"
+RELOGIO = "/machine/pcbsim-relogio"  # relógio do patch (hw/xtensa/pcbsim_relogio.c)
 
 # Marca do patch com que o QEMU foi compilado, ao lado do binário (<prefixo>/share/).
 # Serve para avisar quando o repositório tem um patch mais novo do que o QEMU instalado.
@@ -191,7 +192,7 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
         subprocess.run(["git", "-C", str(src), "checkout", "--", "."], check=True)
         # Ficheiros novos de um patch anterior (o build/ fica, para recompilar mais depressa).
         subprocess.run(["git", "-C", str(src), "clean", "-fdq", "--", "hw", "include"], check=True)
-    log("A aplicar o patch do pcbsim (entradas, ADC, I2C)...")
+    log("A aplicar o patch do pcbsim (entradas, ADC, I2C, SPI2, CAN, USB, relógio por passos)...")
     subprocess.run(["git", "-C", str(src), "apply", "-"], input=patch, check=True)
     build = src / "build"
     build.mkdir(exist_ok=True)
@@ -229,6 +230,22 @@ def tem_usbjtag(exe: str | None) -> bool:
         except (OSError, subprocess.TimeoutExpired):
             _USBJTAG[exe] = False
     return _USBJTAG[exe]
+
+
+_RELOGIO: dict[str, bool] = {}
+
+
+def tem_relogio(exe: str | None) -> bool:
+    """Este QEMU tem o relógio do pcbsim (para correr em passos de tempo virtual)?"""
+    if not exe:
+        return False
+    if exe not in _RELOGIO:
+        try:
+            with open(exe, "rb") as f:
+                _RELOGIO[exe] = b"pcbsim-relogio\x00" in f.read()
+        except OSError:
+            _RELOGIO[exe] = False
+    return _RELOGIO[exe]
 
 
 def check_qemu(exe: str) -> str:
@@ -348,12 +365,17 @@ class GpioTracker:
 
 
 class Qmp:
-    """Cliente mínimo do QMP (JSON por um socket unix)."""
+    """Cliente mínimo do QMP (JSON por um socket unix).
+
+    Os eventos que chegam pelo meio (STOP, RESUME, RESET...) ficam numa fila, para
+    o modo por passos poder esperar pelo STOP de cada paragem do relógio.
+    """
 
     def __init__(self, path: str, timeout: float = 10.0):
         import json
 
         self._json = json
+        self._timeout = timeout
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -365,29 +387,64 @@ class Qmp:
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.02)
-        self._s.settimeout(timeout)
-        self._f = self._s.makefile("rwb")
+        self._buf = b""
         self._lock = threading.Lock()
+        self.eventos: list[str] = []
         self._read()  # saudação
         self.cmd("qmp_capabilities")
 
+    def _linha(self, timeout: float | None = None) -> bytes | None:
+        """Uma linha do socket; None se não chegar nada em `timeout` segundos."""
+        import select
+
+        fim = time.monotonic() + (self._timeout if timeout is None else timeout)
+        while b"\n" not in self._buf:
+            resto = fim - time.monotonic()
+            if resto <= 0 or not select.select([self._s], [], [], resto)[0]:
+                if timeout is None:
+                    raise QemuError("o QMP não respondeu a tempo")
+                return None
+            chunk = self._s.recv(65536)
+            if not chunk:
+                raise QemuError("o QMP fechou a ligação")
+            self._buf += chunk
+        linha, self._buf = self._buf.split(b"\n", 1)
+        return linha
+
     def _read(self) -> dict:
         while True:
-            line = self._f.readline()
-            if not line:
-                raise QemuError("o QMP fechou a ligação")
-            msg = self._json.loads(line)
-            if "event" not in msg:  # os eventos (RESET, STOP...) não interessam aqui
-                return msg
+            msg = self._json.loads(self._linha())
+            if "event" in msg:
+                self.eventos = (self.eventos + [msg["event"]])[-100:]
+                continue
+            return msg
 
     def cmd(self, execute: str, **args):
         with self._lock:
-            self._f.write(self._json.dumps({"execute": execute, "arguments": args} if args else {"execute": execute}).encode() + b"\n")
-            self._f.flush()
+            self._s.sendall(self._json.dumps({"execute": execute, "arguments": args} if args else {"execute": execute}).encode() + b"\n")
             r = self._read()
         if "error" in r:
             raise QemuError(f"{execute}: {r['error'].get('desc', r['error'])}")
         return r.get("return")
+
+    def esquecer_evento(self, nome: str) -> None:
+        with self._lock:
+            self.eventos = [e for e in self.eventos if e != nome]
+
+    def esperar_evento(self, nome: str, timeout: float = 10.0) -> bool:
+        """Espera pelo evento `nome` (e tira-o da fila). False se não chegar a tempo."""
+        fim = time.monotonic() + timeout
+        with self._lock:
+            while nome not in self.eventos:
+                resto = fim - time.monotonic()
+                linha = self._linha(resto) if resto > 0 else None
+                if linha is None:
+                    return False
+                msg = self._json.loads(linha)
+                if "event" in msg:
+                    self.eventos = (self.eventos + [msg["event"]])[-100:]
+            self.eventos.remove(nome)
+            return True
 
     def find_type(self, tipo: str, raiz: str = "/machine", fundo: int = 4) -> str | None:
         for item in self.cmd("qom-list", path=raiz) or []:
@@ -455,6 +512,16 @@ class QemuRunner:
         self.amc_inicial: dict = {}  # {"ativo", "drdy", "ain_uv": [ch0, ch1, ch2]}
         self.can = False
         self.can_inicial: dict = {}  # {"ativo", "periodicos": ["100#01@50", ...]}
+        # Modo por passos (relógio do pcbsim no QEMU): o QEMU para sozinho no fim de cada
+        # passo de tempo virtual e a simulação corre aí os modelos de fora do chip.
+        self.passo_s: float | None = None  # pedido antes de start(); None = tempo real
+        self.icount = False  # -icount: o mesmo resultado em todas as corridas (mais lento)
+        self.passos = False  # ficou ativo (o QEMU tem o relógio do pcbsim)
+        self.t_virtual = 0.0  # tempo virtual da última paragem (s)
+        self.paragens = 0  # paragens já vistas no registo do QEMU
+        self._cond_passo = threading.Condition()
+        self.em_reset = False  # EN a 0 ou brownout: o chip está parado
+        self.escritas_mmio = 0  # escritas do firmware em registos (todas), vistas no rasto
 
     def command(self) -> list[str]:
         return [
@@ -471,6 +538,9 @@ class QemuRunner:
             *self._efuse_args(),
             "-global", f"driver={MAQUINAS[self.familia][2]},property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
+            # Com -icount o relógio virtual anda com as instruções: duas corridas iguais dão o
+            # mesmo resultado (shift=2: 4 ns por instrução, ~240 MHz; sleep=off: sem esperas).
+            *(["-icount", "shift=2,sleep=off"] if self.icount and tem_relogio(self.qemu) else []),
             # Começa parado: liga-se o QMP, põem-se os níveis das entradas e só então arranca.
             "-S",
             "-qmp", f"unix:{self.qmp_socket},server=on,wait=off",
@@ -525,7 +595,12 @@ class QemuRunner:
                     self.set_amc(**self.amc_inicial)
                 if self.can and self.can_inicial:
                     self.set_can(**self.can_inicial)
-            self._qmp.cmd("cont")
+            self.passos = bool(self.passo_s) and self._qom_existe(RELOGIO)
+            if self.passos:
+                # Fica parado: quem corre o firmware é avancar(), um passo de cada vez.
+                self._qmp.cmd("qom-set", path=RELOGIO, property="passo-ns", value=max(1000, round(self.passo_s * 1e9)))
+            else:
+                self._qmp.cmd("cont")
         except (OSError, QemuError) as e:
             self.stop()
             raise QemuError(f"não consegui falar com o QEMU (QMP): {e}") from e
@@ -673,17 +748,38 @@ class QemuRunner:
     def reset(self) -> None:
         """Botão de reset (EN): reinicia o chip, como na placa."""
         if self._qmp is not None:
+            self.em_reset = False
             self._qmp.cmd("system_reset")
-            self._qmp.cmd("cont")
+            if not self.passos:  # no modo por passos é o próximo avancar() que o põe a correr
+                self._qmp.cmd("cont")
 
     def hold_reset(self) -> None:
         """EN a 0: o chip para e os pinos ficam soltos (saídas desligadas) até se largar."""
         if self._qmp is None:
             return
-        self._qmp.cmd("stop")
-        time.sleep(0.1)  # deixar chegar o rasto das escritas feitas antes de parar
+        self.em_reset = True
+        if not self.passos:  # no modo por passos o QEMU já está parado, no fim de um passo
+            self._qmp.cmd("stop")
+            time.sleep(0.1)  # deixar chegar o rasto das escritas feitas antes de parar
         self.tracker.write(GPIO_ENABLE, 0)
         self.tracker.write(GPIO_ENABLE1, 0)
+
+    def avancar(self, timeout: float = 30.0) -> bool:
+        """Modo por passos: deixa o firmware correr até à próxima paragem do relógio.
+
+        Volta com o QEMU parado, com `t_virtual` no tempo dessa paragem e com o rasto
+        dos GPIO já lido até lá. False se o QEMU terminou ou não parou a tempo.
+        """
+        if not self.passos or self._qmp is None or not self.running():
+            return False
+        alvo = self.paragens + 1
+        self._qmp.esquecer_evento("STOP")
+        self._qmp.cmd("cont")
+        if not self._qmp.esperar_evento("STOP", timeout):
+            return False
+        with self._cond_passo:
+            self._cond_passo.wait_for(lambda: self.paragens >= alvo or not self.running(), timeout)
+            return self.paragens >= alvo
 
     def _connect_serial(self, timeout: float = 10.0, caminho: str | None = None) -> socket.socket:
         caminho = caminho or self.serial_socket
@@ -729,10 +825,22 @@ class QemuRunner:
         assert self.proc and self.proc.stderr
         for line in self.proc.stderr:
             if line.startswith("memory_region_ops_write"):
+                self.escritas_mmio += 1
                 if line.endswith("'esp32.gpio'\n"):  # filtro rápido antes da regex
                     self.tracker.feed_line(line)
+            elif line.startswith("pcbsim-passo "):
+                # Paragem do relógio: tudo o que o firmware escreveu antes já passou por aqui.
+                try:
+                    _, n, ns = line.split()
+                    with self._cond_passo:
+                        self.paragens, self.t_virtual = int(n), int(ns) / 1e9
+                        self._cond_passo.notify_all()
+                except ValueError:
+                    pass
             else:
                 self.stderr_tail = (self.stderr_tail + [line.rstrip()])[-20:]
+        with self._cond_passo:
+            self._cond_passo.notify_all()
 
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None

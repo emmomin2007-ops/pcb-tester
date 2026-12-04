@@ -1,3 +1,145 @@
+diff --git a/accel/tcg/tcg-accel-ops-icount.c b/accel/tcg/tcg-accel-ops-icount.c
+index 9e1ae66..a677c3e 100644
+--- a/accel/tcg/tcg-accel-ops-icount.c
++++ b/accel/tcg/tcg-accel-ops-icount.c
+@@ -45,10 +45,16 @@ static int64_t icount_get_limit(void)
+          */
+         deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
+                                               QEMU_TIMER_ATTR_ALL);
+-        /* Check realtime timers, because they help with input processing */
+-        deadline = qemu_soonest_timeout(deadline,
+-                qemu_clock_deadline_ns_all(QEMU_CLOCK_REALTIME,
+-                                           QEMU_TIMER_ATTR_ALL));
++        /*
++         * Check realtime timers, because they help with input processing.
++         * pcbsim: não no modo determinístico, onde as fatias de instruções só
++         * podem depender do tempo virtual.
++         */
++        if (!pcbsim_rr_fixo) {
++            deadline = qemu_soonest_timeout(deadline,
++                    qemu_clock_deadline_ns_all(QEMU_CLOCK_REALTIME,
++                                               QEMU_TIMER_ATTR_ALL));
++        }
+ 
+         /*
+          * Maintain prior (possibly buggy) behaviour where if no deadline
+diff --git a/accel/tcg/tcg-accel-ops-rr.c b/accel/tcg/tcg-accel-ops-rr.c
+index 8ebadf8..96ddcba 100644
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -62,6 +62,29 @@ void rr_kick_vcpu_thread(CPUState *unused)
+ static QEMUTimer *rr_kick_vcpu_timer;
+ static CPUState *rr_current_cpu;
+ 
++/*
++ * pcbsim: com o relógio por passos e -icount (ver hw/xtensa/pcbsim_relogio.c),
++ * os núcleos correm sempre pela mesma ordem e cada um só cede a vez quando
++ * acaba a fatia de instruções, para ou espera (waiti). Um "kick" de outra
++ * thread (RCU, thread principal) chega num instante que depende da máquina:
++ * aqui não muda a ordem nem as fatias, e duas corridas iguais dividem as
++ * instruções entre os núcleos da mesma maneira.
++ */
++bool pcbsim_rr_fixo;
++
++/* Antes de um núcleo correr: faz já o trabalho pendente e esquece o pedido de saída. */
++static bool pcbsim_rr_prepara(CPUState *cpu)
++{
++    if (!pcbsim_rr_fixo || !icount_enabled()) {
++        return false;
++    }
++    if (!cpu_work_list_empty(cpu)) {
++        process_queued_cpu_work(cpu);
++    }
++    qatomic_set_mb(&cpu->exit_request, 0);
++    return true;
++}
++
+ static inline int64_t rr_next_kick_time(void)
+ {
+     return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TCG_KICK_PERIOD;
+@@ -242,7 +265,8 @@ static void *rr_cpu_thread_fn(void *arg)
+             cpu = first_cpu;
+         }
+ 
+-        while (cpu && cpu_work_list_empty(cpu) && !cpu->exit_request) {
++        while (cpu && (pcbsim_rr_prepara(cpu) ||
++                       (cpu_work_list_empty(cpu) && !cpu->exit_request))) {
+             /* Store rr_current_cpu before evaluating cpu_can_run().  */
+             qatomic_set_mb(&rr_current_cpu, cpu);
+ 
+@@ -253,10 +277,14 @@ static void *rr_cpu_thread_fn(void *arg)
+ 
+             if (cpu_can_run(cpu)) {
+                 int r;
++                int64_t fatia = cpu_budget, dado = 0, antes = 0;
+ 
++            pcbsim_continua:
+                 bql_unlock();
+                 if (icount_enabled()) {
+-                    icount_prepare_for_run(cpu, cpu_budget);
++                    icount_prepare_for_run(cpu, fatia);
++                    dado = cpu->icount_budget;
++                    antes = icount_get_raw();
+                 }
+                 r = tcg_cpu_exec(cpu);
+                 if (icount_enabled()) {
+@@ -273,6 +301,17 @@ static void *rr_cpu_thread_fn(void *arg)
+                     bql_lock();
+                     break;
+                 }
++                if (pcbsim_rr_fixo && icount_enabled() && r == EXCP_INTERRUPT) {
++                    int64_t feito = icount_get_raw() - antes;
++                    /* Saiu antes do fim da fatia sem parar nem esperar: continua. */
++                    if (feito < dado && !cpu->halted) {
++                        pcbsim_rr_prepara(cpu);
++                        if (cpu_can_run(cpu)) {
++                            fatia -= feito;
++                            goto pcbsim_continua;
++                        }
++                    }
++                }
+             } else if (cpu->stop) {
+                 if (cpu->unplug) {
+                     cpu = CPU_NEXT(cpu);
+diff --git a/accel/tcg/tcg-accel-ops-rr.h b/accel/tcg/tcg-accel-ops-rr.h
+index 2a76a29..ca0ed20 100644
+--- a/accel/tcg/tcg-accel-ops-rr.h
++++ b/accel/tcg/tcg-accel-ops-rr.h
+@@ -18,4 +18,7 @@ void rr_kick_vcpu_thread(CPUState *unused);
+ /* start the round robin vcpu thread */
+ void rr_start_vcpu_thread(CPUState *cpu);
+ 
++/* pcbsim: modo determinístico (relógio por passos com -icount) */
++extern bool pcbsim_rr_fixo;
++
+ #endif /* TCG_ACCEL_OPS_RR_H */
+diff --git a/hw/char/esp32_uart.c b/hw/char/esp32_uart.c
+index 103cd02..162755c 100644
+--- a/hw/char/esp32_uart.c
++++ b/hw/char/esp32_uart.c
+@@ -25,6 +25,8 @@
+ #include "hw/char/esp32_uart.h"
+ #include "trace.h"
+ 
++/* pcbsim: modo determinístico (relógio por passos com -icount), em accel/tcg/tcg-accel-ops-rr.c */
++extern bool pcbsim_rr_fixo;
+ 
+ static gboolean uart_transmit(void *do_not_use, GIOCondition cond, void *opaque);
+ static void uart_receive(void *opaque, const uint8_t *buf, int size);
+@@ -253,7 +255,12 @@ static gboolean uart_transmit(void *do_not_use, GIOCondition cond, void *opaque)
+ 
+     while (fifo8_num_used(&s->tx_fifo) > 0) {
+         uint8_t b = fifo8_peek(&s->tx_fifo);
+-        int r = qemu_chr_fe_write(&s->chr, &b, 1);
++        /*
++         * pcbsim: no modo determinístico a FIFO não pode ficar cheia por o
++         * outro lado do socket ler devagar (dependia da máquina): espera.
++         */
++        int r = pcbsim_rr_fixo ? qemu_chr_fe_write_all(&s->chr, &b, 1)
++                               : qemu_chr_fe_write(&s->chr, &b, 1);
+         if (r == 1) {
+             fifo8_pop(&s->tx_fifo);
+         } else {
 diff --git a/hw/gpio/esp32_gpio.c b/hw/gpio/esp32_gpio.c
 index 5e25782..948014e 100644
 --- a/hw/gpio/esp32_gpio.c
@@ -472,7 +614,7 @@ index 5e25782..948014e 100644
  
  static Property esp32_gpio_properties[] = {
 diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
-index c3cf32e..2b66c52 100644
+index c3cf32e..6312f89 100644
 --- a/hw/xtensa/esp32.c
 +++ b/hw/xtensa/esp32.c
 @@ -423,6 +423,15 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
@@ -523,8 +665,28 @@ index c3cf32e..2b66c52 100644
  }
  
  static void esp32_machine_init_openeth(Esp32SocState *ss)
+@@ -806,6 +833,9 @@ static void esp32_machine_init_sd(Esp32SocState *ss)
+     }
+ }
+ 
++/* pcbsim: hw/xtensa/pcbsim_relogio.c */
++void pcbsim_relogio_cria(Object *maquina);
++
+ static void esp32_machine_init(MachineState *machine)
+ {
+     BlockBackend* blk = NULL;
+@@ -847,6 +877,9 @@ static void esp32_machine_init(MachineState *machine)
+ 
+     esp32_machine_init_sd(ss);
+ 
++    /* pcbsim: relógio para correr em passos de tempo virtual */
++    pcbsim_relogio_cria(OBJECT(machine));
++
+     /* Need MMU initialized prior to ELF loading,
+      * so that ELF gets loaded into virtual addresses
+      */
 diff --git a/hw/xtensa/esp32s3.c b/hw/xtensa/esp32s3.c
-index 5a60acf..dce3134 100644
+index 5a60acf..7725281 100644
 --- a/hw/xtensa/esp32s3.c
 +++ b/hw/xtensa/esp32s3.c
 @@ -68,6 +68,8 @@
@@ -536,7 +698,7 @@ index 5a60acf..dce3134 100644
  #include "hw/display/esp_rgb.h"
  
  #define TYPE_ESP32S3_SOC "xtensa.esp32s3"
-@@ -387,6 +389,11 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
+@@ -387,6 +389,13 @@ static void esp32s3_init_spi_flash(Esp32s3SocState *ms, BlockBackend* blk)
                                  qdev_get_gpio_in_named(flash_dev, SSI_GPIO_CS, 0));
  }
  
@@ -544,11 +706,13 @@ index 5a60acf..dce3134 100644
 +void pcbsim_spi2_liga_gpio(DeviceState *dev, Esp32GpioState *gpio);
 +/* pcbsim: hw/xtensa/pcbsim_can.c */
 +void pcbsim_can_liga(Object *no, CanBusState *bus);
++/* pcbsim: hw/xtensa/pcbsim_relogio.c */
++void pcbsim_relogio_cria(Object *maquina);
 +
  static void esp32s3_machine_init_psram(Esp32s3SocState *ms, uint32_t size_mbytes)
  {
      /* PSRAM attached to SPI1, CS1 */
-@@ -553,6 +560,19 @@ static void esp32s3_soc_realize(DeviceState *dev, Error **errp)
+@@ -553,6 +562,19 @@ static void esp32s3_soc_realize(DeviceState *dev, Error **errp)
  
      qemu_register_reset((QEMUResetHandler*) esp32s3_soc_reset, dev);
  
@@ -568,7 +732,17 @@ index 5a60acf..dce3134 100644
      /* TWAI realization */
      {
          /* Initialize and realize the TWAI device */
-@@ -756,6 +776,16 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -733,6 +755,9 @@ static void esp32s3_machine_init(MachineState *machine)
+     object_initialize_child(OBJECT(ms), "soc", &ms->esp32s3, TYPE_ESP32S3_SOC);
+     Esp32s3SocState *ss = ESP32S3_SOC(&ms->esp32s3);
+ 
++    /* pcbsim: relógio para correr em passos de tempo virtual */
++    pcbsim_relogio_cria(OBJECT(machine));
++
+     MemoryRegion *dram = g_new(MemoryRegion, 1);
+     const struct MemmapEntry *memmap = esp32s3_memmap;
+ 
+@@ -756,6 +781,16 @@ static void esp32s3_machine_init(MachineState *machine)
      object_initialize_child(OBJECT(ss), "efuse", &ss->efuse, TYPE_ESP32S3_EFUSE);
      object_initialize_child(OBJECT(ss), "jtag", &ss->jtag, TYPE_ESP32C3_JTAG);
      object_initialize_child(OBJECT(ss), "gpio", &ss->gpio, TYPE_ESP32S3_GPIO);
@@ -585,7 +759,7 @@ index 5a60acf..dce3134 100644
      object_initialize_child(OBJECT(ss), "rng", &ss->rng, TYPE_ESP32S3_RNG);
  
      object_initialize_child(OBJECT(ss), "clock", &ss->clock, TYPE_ESP32S3_CLOCK);
-@@ -789,6 +819,20 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -789,6 +824,20 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->jtag), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->jtag), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_USB_SERIAL_JTAG_BASE, mr, 0);
@@ -606,7 +780,7 @@ index 5a60acf..dce3134 100644
      }
  
      /* SPI1 controller (SPI Flash) */
-@@ -889,6 +933,17 @@ static void esp32s3_machine_init(MachineState *machine)
+@@ -889,6 +938,17 @@ static void esp32s3_machine_init(MachineState *machine)
          sysbus_realize(SYS_BUS_DEVICE(&ss->gpio), &error_fatal);
          MemoryRegion *mr = sysbus_mmio_get_region(SYS_BUS_DEVICE(&ss->gpio), 0);
          memory_region_add_subregion_overlap(sys_mem, DR_REG_GPIO_BASE, mr, 0);
@@ -625,10 +799,15 @@ index 5a60acf..dce3134 100644
  
      {
 diff --git a/hw/xtensa/meson.build b/hw/xtensa/meson.build
-index c1deccb..c37c529 100644
+index c1deccb..65f76a2 100644
 --- a/hw/xtensa/meson.build
 +++ b/hw/xtensa/meson.build
-@@ -7,11 +7,14 @@ xtensa_ss.add(files(
+@@ -3,15 +3,19 @@ xtensa_ss.add(files(
+   'mx_pic.c',
+   'pic_cpu.c',
+   'xtensa_memory.c',
++  'pcbsim_relogio.c',
+ ))
  xtensa_ss.add(when: 'CONFIG_XTENSA_SIM', if_true: files('sim.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_VIRT', if_true: files('virt.c'))
  xtensa_ss.add(when: 'CONFIG_XTENSA_XTFPGA', if_true: files('xtfpga.c'))
@@ -1360,6 +1539,205 @@ index 0000000..9fddb57
 +};
 +
 +DEFINE_TYPES(pcbsim_i2c_types)
+diff --git a/hw/xtensa/pcbsim_relogio.c b/hw/xtensa/pcbsim_relogio.c
+new file mode 100644
+index 0000000..40051c0
+--- /dev/null
++++ b/hw/xtensa/pcbsim_relogio.c
+@@ -0,0 +1,193 @@
++/*
++ * pcbsim: relógio para simular a placa em passos certos de tempo virtual.
++ *
++ * As máquinas esp32 e esp32s3 criam-no em /machine/pcbsim-relogio, parado
++ * (passo-ns = 0). Propriedades, por QMP:
++ *
++ *  - ns (só leitura): o relógio virtual do QEMU, em ns;
++ *  - passo-ns: com um valor > 0, o QEMU para sozinho em cada múltiplo deste
++ *    tempo virtual (0 = corre sem parar). O pcbsim corre então os modelos de
++ *    fora do chip (sistema de tração, CAN, energia), põe as entradas e manda
++ *    "cont". Com -icount, o firmware e os modelos andam no mesmo relógio e
++ *    duas corridas iguais dão o mesmo resultado;
++ *  - paragens (só leitura): quantas vezes já parou.
++ *
++ * Em cada paragem escreve "pcbsim-passo <n> <ns>" no registo (o mesmo canal do
++ * rasto -trace): o pcbsim sabe assim que já leu todas as escritas nos GPIO
++ * feitas antes da paragem.
++ *
++ * Com -icount (sleep=off), um temporizador "travão" numa lista própria, que
++ * ninguém corre, fica expirado desde a paragem até o QEMU retomar: o orçamento
++ * de instruções fica a zero e o relógio virtual não salta para o próximo prazo
++ * enquanto a paragem pedida não chega à thread principal.
++ *
++ * Com -icount e um passo > 0 liga também pcbsim_rr_fixo: os núcleos só trocam
++ * de vez no fim da fatia de instruções (accel/tcg/tcg-accel-ops-rr.c) e a UART
++ * espera pelo socket em vez de encher a FIFO (hw/char/esp32_uart.c). Sem isto,
++ * duas corridas iguais dividiam as instruções entre os núcleos de outra forma.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/timer.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++#include "qapi/error.h"
++#include "qapi/visitor.h"
++#include "qom/object.h"
++#include "hw/core/cpu.h"
++#include "sysemu/runstate.h"
++#include "sysemu/cpu-timers.h"
++
++#define TYPE_PCBSIM_RELOGIO "pcbsim-relogio"
++
++extern bool pcbsim_rr_fixo; /* accel/tcg/tcg-accel-ops-rr.c */
++OBJECT_DECLARE_SIMPLE_TYPE(PcbsimRelogio, PCBSIM_RELOGIO)
++
++struct PcbsimRelogio {
++    Object parent_obj;
++    QEMUTimer *timer;
++    QEMUTimerListGroup grupo_travao;
++    QEMUTimer *travao;
++    uint64_t passo_ns;
++    uint64_t paragens;
++};
++
++static void relogio_arma(PcbsimRelogio *s)
++{
++    if (s->passo_ns == 0) {
++        timer_del(s->timer);
++        return;
++    }
++    int64_t agora = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    timer_mod(s->timer, agora - (agora % (int64_t)s->passo_ns) + (int64_t)s->passo_ns);
++}
++
++static void relogio_passo(void *opaque)
++{
++    PcbsimRelogio *s = opaque;
++    int64_t agora = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    CPUState *cpu;
++
++    s->paragens++;
++    timer_mod(s->travao, agora); /* antes de rearmar: nenhum salto do relógio a partir daqui */
++    relogio_arma(s);
++
++    FILE *f = qemu_log_trylock();
++    if (f) {
++        fprintf(f, "pcbsim-passo %" PRIu64 " %" PRId64 "\n", s->paragens, agora);
++        qemu_log_unlock(f);
++    } else {
++        fprintf(stderr, "pcbsim-passo %" PRIu64 " %" PRId64 "\n", s->paragens, agora);
++        fflush(stderr);
++    }
++
++    /*
++     * Parar já todos os CPUs, e não só o que está a correr: com -icount este
++     * temporizador corre na thread dos CPUs (round-robin), e nenhuma instrução
++     * de nenhum núcleo passa do prazo. Sem -icount corre na thread principal e
++     * os CPUs param logo a seguir, como num "stop" do QMP.
++     */
++    CPU_FOREACH(cpu) {
++        cpu->stop = true;
++        qemu_cpu_kick(cpu);
++    }
++    qemu_system_vmstop_request_prepare();
++    qemu_system_vmstop_request(RUN_STATE_PAUSED);
++}
++
++static void relogio_travao_cb(void *opaque)
++{
++    /* Nunca corre: a lista do travão não é corrida por ninguém. */
++}
++
++static void relogio_travao_notifica(void *opaque, QEMUClockType type)
++{
++    /*
++     * Ninguém tem de acordar quando o travão muda: sem isto o timerlist_notify
++     * chama qemu_notify_event(), que com -icount volta a notificar o relógio
++     * virtual e entra em recursão.
++     */
++}
++
++static void relogio_estado_vm(void *opaque, bool running, RunState state)
++{
++    PcbsimRelogio *s = opaque;
++    if (running) {
++        timer_del(s->travao); /* o QEMU retoma: o firmware corre até à próxima paragem */
++    }
++}
++
++static void get_ns(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    int64_t ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    visit_type_int64(v, name, &ns, errp);
++}
++
++static void get_passo(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    visit_type_uint64(v, name, &PCBSIM_RELOGIO(obj)->passo_ns, errp);
++}
++
++static void set_passo(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    PcbsimRelogio *s = PCBSIM_RELOGIO(obj);
++    uint64_t valor;
++    if (!visit_type_uint64(v, name, &valor, errp)) {
++        return;
++    }
++    if (valor != 0 && valor < 1000) {
++        error_setg(errp, "passo-ns: o passo mínimo é 1000 ns (1 µs)");
++        return;
++    }
++    s->passo_ns = valor;
++    pcbsim_rr_fixo = valor > 0 && icount_enabled();
++    relogio_arma(s);
++}
++
++static void get_paragens(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
++{
++    visit_type_uint64(v, name, &PCBSIM_RELOGIO(obj)->paragens, errp);
++}
++
++static void pcbsim_relogio_init(Object *obj)
++{
++    PcbsimRelogio *s = PCBSIM_RELOGIO(obj);
++    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, relogio_passo, s);
++    timerlistgroup_init(&s->grupo_travao, relogio_travao_notifica, s);
++    s->travao = timer_new_full(&s->grupo_travao, QEMU_CLOCK_VIRTUAL, SCALE_NS, 0, relogio_travao_cb, s);
++    qemu_add_vm_change_state_handler(relogio_estado_vm, s);
++    object_property_add(obj, "ns", "int64", get_ns, NULL, NULL, NULL);
++    object_property_add(obj, "passo-ns", "uint64", get_passo, set_passo, NULL, NULL);
++    object_property_add(obj, "paragens", "uint64", get_paragens, NULL, NULL, NULL);
++}
++
++static void pcbsim_relogio_finalize(Object *obj)
++{
++    PcbsimRelogio *s = PCBSIM_RELOGIO(obj);
++    timer_free(s->timer);
++}
++
++static const TypeInfo pcbsim_relogio_info = {
++    .name = TYPE_PCBSIM_RELOGIO,
++    .parent = TYPE_OBJECT,
++    .instance_size = sizeof(PcbsimRelogio),
++    .instance_init = pcbsim_relogio_init,
++    .instance_finalize = pcbsim_relogio_finalize,
++};
++
++void pcbsim_relogio_cria(Object *maquina);
++void pcbsim_relogio_cria(Object *maquina)
++{
++    Object *r = object_new(TYPE_PCBSIM_RELOGIO);
++    object_property_add_child(maquina, "pcbsim-relogio", r);
++    object_unref(r);
++}
++
++static void pcbsim_relogio_register_types(void)
++{
++    type_register_static(&pcbsim_relogio_info);
++}
++
++type_init(pcbsim_relogio_register_types)
 diff --git a/hw/xtensa/pcbsim_spi2.c b/hw/xtensa/pcbsim_spi2.c
 new file mode 100644
 index 0000000..9e7c3a4
