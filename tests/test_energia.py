@@ -109,3 +109,44 @@ def test_dois_caminhos_por_diodos_fica_o_de_tensao_mais_alta():
     e = en.passo({})
     assert e.tensoes["VIN"] == pytest.approx(11.7) and e.fontes["J1"]["corrente_ma"] == pytest.approx(50)
     assert e.fontes["USB"]["corrente_ma"] == 0
+
+
+def _sim_reles(amb):
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    sim.runner = r = _RunnerFalso()
+    r.parado = False
+    return sim, r, next(m for m in sim.models if m.p.ref == "D1")
+
+
+def test_led_de_alimentacao_apaga_sem_tensao(tmp_path):
+    """Regressão: o LED de alimentação ficava aceso com a fonte a 0 V (e o MCU em brownout)."""
+    amb = _com(tmp_path, "reles-4-canais", "USB1", parametros={"tensao_v": 5.0})
+    el = next(p for p in amb.perifericos if p.ref == "D1").detalhes["eletrico"]
+    assert el["rail"] == "+5V" and 2.0 < el["v_min"] < 5.0  # D1 + R4 de 1 kΩ ligados ao +5V
+    sim, r, d1 = _sim_reles(amb)
+    eventos = []
+    sim.listeners.append(eventos.append)
+    sim.passo_energia(0)
+    assert d1.ativo and not sim._brownout
+    fonte = amb.energia.fontes[0]
+    fonte.tensao = 0.0
+    sim.passo_energia(0)
+    assert not d1.ativo and d1.card()["texto"] == "apagado"
+    assert sim._brownout and r.parado
+    assert any(e.tipo == "periferico" and e.dados["ref"] == "D1" and not e.dados["aceso"] for e in eventos)
+    fonte.tensao = el["v_min"] - 0.1  # abaixo do limiar: ainda não se vê
+    sim.passo_energia(0)
+    assert not d1.ativo
+    fonte.tensao = 5.0
+    sim.passo_energia(0)
+    assert d1.ativo and not sim._brownout and r.resets == 1
+
+
+def test_fonte_a_zero_na_janela_apaga_o_led_logo(tmp_path):
+    """Mudar a fonte para 0 V no editor (com o firmware a correr) apaga o LED e para o chip."""
+    sim, r, _ = _sim_reles(_com(tmp_path / "a", "reles-4-canais", "USB1", parametros={"tensao_v": 5.0}))
+    sim.passo_energia(0)
+    sem = _com(tmp_path / "b", "reles-4-canais", "USB1", parametros={"tensao_v": 0.0})
+    sim.reconfigurar(sem)
+    d1 = next(m for m in sim.models if m.p.ref == "D1")
+    assert not d1.ativo and sim._brownout and r.parado and sem.energia.em_reset

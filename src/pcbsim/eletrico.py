@@ -562,9 +562,44 @@ def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
             st = _state_of(circ, ctx)
             if p.ref in st:
                 res.sempre[p.ref] = st[p.ref]
-                for rail, i in correntes_rails(circ.elementos, ctx).items():
+                por_rail = correntes_rails(circ.elementos, ctx)
+                for rail, i in por_rail.items():
                     res.consumo_fixo[rail] = res.consumo_fixo.get(rail, 0.0) + i
+                if por_rail:
+                    rail = max(por_rail, key=por_rail.get)
+                    res.sempre[p.ref]["rail"] = rail
+                    res.sempre[p.ref]["v_min"] = _v_min_led(circ, p.ref, rails, rail, _i_visivel(bib, comp))
     return res
+
+
+def _i_visivel(bib: Biblioteca, comp) -> float:
+    r = bib.identificar(comp)
+    return (r.peca.eletrico.get("i_visivel_a") if r else None) or 5e-4
+
+
+def _v_min_led(circ: Circuito, ref: str, rails: dict[str, float], rail: str, vis: float) -> float | None:
+    """Tensão mais baixa do `rail` com que o LED de alimentação ainda se vê aceso.
+
+    Os outros rails descem na mesma proporção (sem fonte, a placa toda fica sem tensão).
+    None se nem com a tensão nominal acende.
+    """
+    v_nom = rails.get(rail)
+    if not v_nom or v_nom <= 0:
+        return None
+    def corrente(k: float) -> float:
+        ctx, _ = solve(circ.elementos, circ.nos, {n: v * k for n, v in rails.items()})
+        return _state_of(circ, ctx)[ref]["i_a"]
+
+    if corrente(1.0) < vis:
+        return None
+    baixo, alto = 0.0, 1.0
+    for _ in range(20):
+        meio = (baixo + alto) / 2
+        if corrente(meio) >= vis:
+            alto = meio
+        else:
+            baixo = meio
+    return round(alto * v_nom, 3)
 
 
 def _supply_known(rails: dict[str, float]) -> bool:
@@ -597,10 +632,12 @@ def apply(amb: Ambiente, nl: Netlist, bib: Biblioteca, res: Resultado) -> None:
         if p.detalhes.get("avaria") or p.tipo in ("botao", "interruptor", "entrada", "reset"):
             continue
         if p.gpio == -1 and p.tipo == "led" and p.ref in res.sempre:
-            i = res.sempre[p.ref]["i_a"]
+            d = res.sempre[p.ref]
+            i = d["i_a"]
             p.detalhes["eletrico"] = {"i_ma": round(i * 1000, 2)}
-            r = bib.identificar(nl.components[p.ref])
-            vis = (r.peca.eletrico.get("i_visivel_a") if r else None) or 5e-4
+            if d.get("rail"):  # a simulação apaga-o quando este rail desce abaixo de v_min
+                p.detalhes["eletrico"].update(rail=d["rail"], v_min=d.get("v_min"))
+            vis = _i_visivel(bib, nl.components[p.ref])
             if i < vis:
                 p.ativo = "nunca"
                 avisos.append(Aviso("erro", f"{p.ref} (LED de alimentação) não acende: passam só {_fmt_ma(i)}.", [p.ref], "eletrico"))
