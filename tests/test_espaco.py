@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -144,8 +145,8 @@ def _pedido(url, caminho, corpo=None):
 
 def test_servidor_inicio(ambiente, placa_ro):
     estado = inicio.Estado()
-    fechou = []
-    estado.ao_abrir = lambda: fechou.append(True)
+    fechou = threading.Event()
+    estado.ao_abrir = fechou.set
     httpd = inicio.servir(estado)
     url = f"http://127.0.0.1:{httpd.server_address[1]}"
     try:
@@ -170,7 +171,8 @@ def test_servidor_inicio(ambiente, placa_ro):
         st, j = _pedido(url, "/tema", {"tema": "claro"})
         assert j["preferencias"]["tema"] == "claro"
         st, j = _pedido(url, "/abrir", {"id": "placa-a"})
-        assert st == 200 and j["abrir"].endswith("placa-a.pcb_sim") and estado.abrir == j["abrir"] and fechou
+        assert st == 200 and j["abrir"].endswith("placa-a.pcb_sim") and estado.abrir == j["abrir"]
+        assert fechou.wait(5)  # o servidor responde primeiro e só depois fecha a janela
         assert j["projetos"][0]["aberto"]
         st, j = _pedido(url, "/remover", {"id": "placa-a"})
         assert j["projetos"] == []
