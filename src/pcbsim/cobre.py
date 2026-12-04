@@ -323,7 +323,7 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
             ax, ay = to_abs(px, py)
             items.append(Item("pad", cams, _pad_shapes(p, ax, ay, prot), _net_name(p, nets), ref, p[1] if len(p) > 1 else "", ax, ay))
 
-        for kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"):
+        for kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"):
             for g in sx.children(fp, kind):
                 lay = _layer(g)
                 if lay in cu:
@@ -332,7 +332,7 @@ def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
                         b = shapes[0].bbox
                         items.append(Item("desenho", frozenset([lay]), shapes, "", ref, "", (b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
 
-    for kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly"):
+    for kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"):
         for g in sx.children(root, kind):
             lay = _layer(g)
             if lay in cu:
