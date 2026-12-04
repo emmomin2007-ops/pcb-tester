@@ -417,6 +417,13 @@ def cmd_mcp(args) -> int:
     return servidor_mcp.servir()
 
 
+def passo_automatico_ms(amb) -> float:
+    """Passo do relógio do pcbsim: 1 ms quando há modelos com tempos curtos (relés do
+    sistema de tração, timeouts do CAN), senão 5 ms (botões, LEDs, energia)."""
+    rapidos = {"pre_carga", "adc_isolado", "can"}
+    return 1.0 if any(p.tipo in rapidos for p in amb.perifericos) else 5.0
+
+
 def cmd_simular(args) -> int:
     from .sim import Simulacao
 
@@ -455,7 +462,14 @@ def cmd_simular(args) -> int:
     if aviso_qemu:
         print(f"Aviso: {aviso_qemu}")
         amb.avisos.insert(0, board.Aviso("aviso", aviso_qemu[0].upper() + aviso_qemu[1:], [], "qemu"))
-    sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name)
+    passo_s = None
+    if not args.tempo_real:
+        if qemu.tem_relogio(qemu.find_qemu()):
+            passo_s = (args.passo_ms or passo_automatico_ms(amb)) / 1000
+    if args.deterministico and passo_s is None:
+        print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
+    sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
+                    icount=bool(args.deterministico and passo_s), ritmo_real=not args.sem_interface)
 
     ultimo_texto: dict[str, str] = {}
 
@@ -486,7 +500,6 @@ def cmd_simular(args) -> int:
         signal.signal(signal.SIGTERM, _terminar)
     if args.acelerar_bateria and getattr(amb, "energia", None) is not None:
         amb.energia.acelerar = args.acelerar_bateria
-    sim.start()
     for txt in args.entrada or []:
         # --entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)
         try:
@@ -509,9 +522,11 @@ def cmd_simular(args) -> int:
                 val["humidade"] = float(h.replace(",", "."))
         else:
             val = float(valor.replace(",", ".")) if getattr(m, "analogico", False) else valor.strip() not in ("0", "false", "solto")
-        t = threading.Timer(atraso, sim.entrada, (ref, val))
-        t.daemon = True
-        t.start()
+        sim.agendar(atraso, ref, val)
+    sim.start()
+    if sim.runner.proc is not None:
+        sem_relogio = not args.tempo_real and not sim.runner.passos
+        print(f"Relógio: {sim.relogio()}" + (" (este QEMU não tem o relógio do pcbsim; corre `pcbsim instalar-qemu --compilar`)" if sem_relogio else ""))
     if not sim.runner.entradas and any(hasattr(m, "nivel") for m in sim.models) and sim.runner.proc is not None:
         print("Aviso: este QEMU não recebe entradas; o firmware não vê os botões. Corre `pcbsim instalar-qemu --compilar`.")
     try:
@@ -544,6 +559,8 @@ def cmd_simular(args) -> int:
         if janela_api.reabrir == INICIO:
             os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "inicio"])
         os.execv(sys.executable, [sys.executable, "-m", "pcbsim", "simular", janela_api.reabrir])
+    if sim.erro:
+        print(f"Erro: {sim.erro}", file=sys.stderr)
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
@@ -716,6 +733,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--falhar-com-brownout", action="store_true", help="sai com o código 3 se o MCU ficar sem tensão")
     s.add_argument("--acelerar-bateria", type=float, metavar="N", help="as baterias descarregam N vezes mais depressa")
     s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%, BAT1=20@5 %% de carga); pode repetir-se")
+    s.add_argument("--passo-ms", type=float, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
+    s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
+    s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
     s.set_defaults(fn=cmd_simular)
 
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
