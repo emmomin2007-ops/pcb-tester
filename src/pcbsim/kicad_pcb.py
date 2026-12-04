@@ -86,6 +86,22 @@ def _shape_polylines(node, kind: str) -> list[list[tuple[float, float]]]:
         a0 = math.atan2(p[1] - c[1], p[0] - c[0])
         n = max(4, int(abs(ang) / (2 * math.pi) * 64))
         return [[(c[0] + r * math.cos(a0 + ang * i / n), c[1] + r * math.sin(a0 + ang * i / n)) for i in range(n + 1)]]
+    if k in ("curve", "bezier"):
+        # curva de Bézier cúbica (KiCad 6+: 4 pontos em pts); 32 segmentos chegam para cantos de placa
+        pts = sx.child(node, "pts")
+        cp = [_xy(p) for p in sx.children(pts, "xy")] if pts else []
+        if len(cp) != 4:
+            return [cp] if len(cp) >= 2 else []
+        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = cp
+        n = 32
+        out = []
+        for i in range(n + 1):
+            t = i / n
+            u = 1 - t
+            a, b, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
+            out.append((a * x0 + b * x1 + c * x2 + d * x3, a * y0 + b * y1 + c * y2 + d * y3))
+        out[0], out[-1] = cp[0], cp[3]  # pontas exatas, para encadear com as linhas vizinhas
+        return [out]
     if k in ("poly", "polygon"):
         pts = sx.child(node, "pts")
         out = [_xy(p) for p in sx.children(pts, "xy")] if pts else []
@@ -180,7 +196,7 @@ def parse_pcb(path: str | Path) -> dict:
     holes: list[dict] = []
     footprints: list[dict] = []
 
-    for kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly"):
+    for kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"):
         for g in sx.children(root, kind):
             lay = _layer(g)
             polys = _shape_polylines(g, kind)
@@ -211,7 +227,7 @@ def parse_pcb(path: str | Path) -> dict:
 
         fab: list = []
         crt: list = []
-        for kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"):
+        for kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve"):
             for g in sx.children(fp, kind):
                 lay = _layer(g)
                 polys = _shape_polylines(g, kind)

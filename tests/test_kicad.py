@@ -80,3 +80,34 @@ def test_rotacao_espelho_igual_ao_kicad(tmp_path, ang, mir):
     nl = kicad.load(_rotated_example(tmp_path, ang, mir), use_kicad_cli=True)
     assert nl.components["D1"].pins["1"].net == "GND"
     assert nl.components["D1"].pins["2"].net == nl.components["R1"].pins["2"].net
+
+
+def test_contorno_com_cantos_bezier(tmp_path):
+    # Edge.Cuts com cantos arredondados em gr_curve (Bézier), como desenha o KiCad 10,
+    # e um rasgo interno: o contorno é o retângulo de 100 mm, não o rasgo.
+    from pcbsim.kicad_pcb import parse_pcb
+
+    k = 2.761424
+    linhas = [
+        (5, 0, 95, 0), (100, 5, 100, 95), (95, 100, 5, 100), (0, 95, 0, 5),
+    ]
+    curvas = [
+        ((95, 0), (95 + k, 0), (100, 5 - k), (100, 5)),
+        ((100, 95), (100, 95 + k), (95 + k, 100), (95, 100)),
+        ((5, 100), (5 - k, 100), (0, 95 + k), (0, 95)),
+        ((0, 5), (0, 5 - k), (5 - k, 0), (5, 0)),
+    ]
+    g = []
+    for x1, y1, x2, y2 in linhas:
+        g.append(f'(gr_line (start {x1} {y1}) (end {x2} {y2}) (layer "Edge.Cuts"))')
+    for c in curvas:
+        pts = " ".join(f"(xy {x} {y})" for x, y in c)
+        g.append(f'(gr_curve (pts {pts}) (layer "Edge.Cuts"))')
+    g.append('(gr_rect (start 60 40) (end 98 43) (layer "Edge.Cuts"))')
+    pcb = tmp_path / "p.kicad_pcb"
+    pcb.write_text('(kicad_pcb (version 20240108) (general (thickness 1.6))\n' + "\n".join(g) + ")\n")
+    d = parse_pcb(pcb)
+    xs = [p[0] for p in d["contorno"]]
+    ys = [p[1] for p in d["contorno"]]
+    assert (min(xs), max(xs), min(ys), max(ys)) == pytest.approx((0, 100, 0, 100), abs=1e-6)
+    assert len(d["recortes"]) == 1
