@@ -134,6 +134,14 @@ def cmd_verificar(args) -> int:
         if aviso:
             ok = False
             print(f"QEMU: {aviso}")
+    from . import spice
+
+    try:
+        sp = spice.Ngspice.carregar()
+        cm = f", {len(sp.codemodels)} modelos XSPICE" if sp.codemodels else ""
+        print(f"ngspice: {sp.caminho} ({sp.versao or 'versão desconhecida'}{cm})")
+    except spice.ErroSpice as e:  # ainda não é preciso para simular: só para o osciloscópio analógico
+        print(f"ngspice: {e}")
     return 0 if ok else 1
 
 

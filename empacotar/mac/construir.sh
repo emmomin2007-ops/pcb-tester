@@ -5,13 +5,15 @@
 #
 # Dentro do .app: Python 3.14 (python-build-standalone, via uv), o pcbsim com o
 # pywebview e o PlatformIO, o QEMU da Espressif com o patch do pcbsim (com as
-# bibliotecas do Homebrew lá dentro) e o arduino-cli.
+# bibliotecas do Homebrew lá dentro), o arduino-cli e a libngspice (o ngspice como
+# biblioteca, carregado no mesmo processo: sem programa externo).
 # Fora do .app (descarregados na primeira compilação, como hoje): a toolchain do
 # PlatformIO (~/.platformio), o core esp32 do arduino-cli (~/Library/Arduino15),
 # os modelos 3D (~/.pcbsim/modelos3d) e o KiCad (opcional, para o kicad-cli).
 #
 # Precisa de: uv, o QEMU com o patch já compilado (`pcbsim instalar-qemu --compilar`,
-# ou PCBSIM_QEMU=<qemu-system-xtensa>), arduino-cli e as Xcode Command Line Tools.
+# ou PCBSIM_QEMU=<qemu-system-xtensa>), arduino-cli, libngspice (brew install libngspice,
+# ou PCBSIM_NGSPICE_DIR=<prefixo>) e as Xcode Command Line Tools.
 # Assinatura só ad hoc (sem conta de programador da Apple).
 set -eu
 
@@ -22,6 +24,7 @@ PY_VERSAO="${PY_VERSAO:-3.14}"
 QEMU="${PCBSIM_QEMU:-$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa}"
 QEMU_DIR="$(cd "$(dirname "$QEMU")/.." && pwd)"
 ARDUINO_CLI="${PCBSIM_ARDUINO_CLI:-$(command -v arduino-cli || true)}"
+NGSPICE_DIR="${PCBSIM_NGSPICE_DIR:-$(brew --prefix libngspice 2>/dev/null || true)}"
 VERSAO="$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/pyproject.toml")"
 OBRA="$SAIDA/.obra"
 APP="$SAIDA/PCBSim.app"
@@ -29,6 +32,7 @@ APP="$SAIDA/PCBSim.app"
 [ -x "$QEMU" ] || { echo "Falta o QEMU com o patch: corre 'pcbsim instalar-qemu --compilar'"; exit 1; }
 [ -n "$ARDUINO_CLI" ] || { echo "Falta o arduino-cli: brew install arduino-cli"; exit 1; }
 command -v uv >/dev/null || { echo "Falta o uv: brew install uv"; exit 1; }
+[ -f "$NGSPICE_DIR/lib/libngspice.0.dylib" ] || { echo "Falta a libngspice: brew install libngspice (ou PCBSIM_NGSPICE_DIR=<prefixo>)"; exit 1; }
 
 echo "== Python $PY_VERSAO"
 mkdir -p "$OBRA"
@@ -76,6 +80,22 @@ if [ "$(cat "$QEMU_DIR/share/pcbsim-patch.sha256" 2>/dev/null)" != "$PATCH_ATUAL
 fi
 [ -f "$QEMU_DIR/share/pcbsim-patch.sha256" ] && cp "$QEMU_DIR/share/pcbsim-patch.sha256" "$R/ferramentas/qemu/share/"
 "$PY" "$AQUI/relocar_dylibs.py" "$R/ferramentas/qemu/bin/qemu-system-xtensa" "$R/ferramentas/qemu/lib"
+
+echo "== ngspice (libngspice)"
+NG="$R/ferramentas/ngspice"
+mkdir -p "$NG/lib" "$NG/share/ngspice/scripts"
+cp -L "$NGSPICE_DIR/lib/libngspice.0.dylib" "$NG/lib/"
+chmod 755 "$NG/lib/libngspice.0.dylib"
+# Modelos de código do XSPICE (*.cm): o pcbsim carrega-os com `codemodel` (spice.py),
+# porque o spinit do Homebrew tem os caminhos absolutos de lá.
+if [ -d "$NGSPICE_DIR/lib/ngspice" ]; then
+  ditto "$NGSPICE_DIR/lib/ngspice" "$NG/lib/ngspice"
+  for CM in "$NG"/lib/ngspice/*.cm; do [ -f "$CM" ] && "$PY" "$AQUI/relocar_dylibs.py" "$CM" "$NG/lib/ngspice" >/dev/null; done
+fi
+printf '* spinit do PCBSim: os modelos XSPICE carregam-se no arranque (src/pcbsim/spice.py)\nset ngbehavior=kicad\n' > "$NG/share/ngspice/scripts/spinit"
+"$PY" "$AQUI/relocar_dylibs.py" "$NG/lib/libngspice.0.dylib" "$NG/lib"
+PCBSIM_NGSPICE="$NG/lib/libngspice.0.dylib" PCBSIM_NGSPICE_CM="$NG/lib/ngspice" SPICE_SCRIPTS="$NG/share/ngspice/scripts" \
+  "$PY" -c "from pcbsim import spice; s = spice.Ngspice.carregar(); r = s.correr('t\nV1 a 0 1\nR1 a 0 1k', 'op'); print('ngspice', s.versao, 'ok:', r['v(a)'])"
 
 echo "== arduino-cli e pio"
 cp "$(cd "$(dirname "$ARDUINO_CLI")" && pwd -P)/$(basename "$ARDUINO_CLI")" "$R/ferramentas/bin/arduino-cli" 2>/dev/null || cp -L "$ARDUINO_CLI" "$R/ferramentas/bin/arduino-cli"
