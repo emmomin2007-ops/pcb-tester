@@ -459,7 +459,15 @@ def t_temperaturas(a: dict) -> str:
         if d.get("t_c") is None:
             linhas.append(f"{ref}: {n(d['p_w'] * 1000)} mW, sem ficha térmica")
         else:
-            linhas.append(f"{ref}: {n(d['t_c'])} °C ({n(d['p_w'] * 1000)} mW, máx. {n(d['t_max_c'], 0)} °C, ficha {d['ficha']}){' · ' + d['estado'].upper() if d['estado'] != 'ok' else ''}")
+            viz = f", +{n(d['vizinhos_c'])} °C das vizinhas" if d.get("vizinhos_c", 0) >= 0.05 else ""
+            linhas.append(f"{ref}: {n(d['t_c'])} °C ({n(d['p_w'] * 1000)} mW{viz}, máx. {n(d['t_max_c'], 0)} °C, ficha {d['ficha']}){' · ' + d['estado'].upper() if d['estado'] != 'ok' else ''}")
+    ult = amb.termica.ultima
+    if ult is not None:
+        ta_ = float(ta) if isinstance(ta, (int, float)) else amb.termica.t_ambiente
+        m = ult.mapa(ta_)
+        linhas.append(f"Placa (grelha de {n(m['h'], 2)} mm): {n(m['min_c'])} a {n(m['max_c'])} °C")
+    elif amb.termica._sem_grelha:
+        linhas.append(f"Sem grelha térmica ({amb.termica._sem_grelha}): cada peça como se estivesse sozinha.")
     for av in termica.avisos(temps):
         linhas.append(f"[{av.gravidade}] {av.mensagem}")
     return "\n".join(linhas)

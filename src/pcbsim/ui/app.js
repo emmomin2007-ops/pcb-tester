@@ -147,6 +147,7 @@ function buildBoard(pcb) {
   geo.rotateX(Math.PI / 2); // y do KiCad -> z; extrusão para baixo
   const pcbMesh = new THREE.Mesh(geo, [M.mask, M.core]);
   pcbMesh.receiveShadow = true;
+  pcbMesh.userData.placa = true; // a câmara térmica pinta o mapa da grelha nas faces (uv = x, y do KiCad)
   root.add(pcbMesh);
 
   // Cobre sob a máscara (zonas e pistas), em verde mais claro.
@@ -1824,7 +1825,9 @@ function terMat(ref) {
 }
 
 // Pinta tudo (placa e peças) com a cor da temperatura; guarda o material original.
-// Chamado a cada leitura: os modelos 3D que chegam depois também ficam pintados.
+// A placa leva o mapa da grelha térmica (textura nas faces); o cobre e os pads, sem peça,
+// escondem-se para o mapa se ver. Chamado a cada leitura: os modelos 3D que chegam depois
+// também ficam pintados.
 function terPintar() {
   markers.traverse((o) => (o.userData.terIgnorar = true));
   for (const b of hlBoxes.values()) b.userData.terIgnorar = true;
@@ -1832,6 +1835,12 @@ function terPintar() {
     if (!o.isMesh || o.userData.terIgnorar) return;
     if (o.material && o.material.isSpriteMaterial) return;
     if (!o.userData.terOrig) o.userData.terOrig = o.material;
+    if (o.userData.placa) { o.material = ter.mapaMat ? [ter.mapaMat, terMat("")] : terMat(""); return; }
+    if (!o.userData.ref && ter.mapaMat) {
+      if (o.userData.terVis === undefined) o.userData.terVis = o.visible;
+      o.visible = false;
+      return;
+    }
     o.material = terMat(o.userData.ref || "");
   });
 }
@@ -1839,22 +1848,67 @@ function terPintar() {
 function terRepor() {
   root.traverse((o) => {
     if (o.isMesh && o.userData.terOrig) { o.material = o.userData.terOrig; delete o.userData.terOrig; }
+    if (o.isMesh && o.userData.terVis !== undefined) { o.visible = o.userData.terVis; delete o.userData.terVis; }
   });
+}
+
+// Mapa da grelha (°C por célula, null fora da placa) numa textura: 1 píxel por célula,
+// filtrada; as células de fora tomam a média das vizinhas para a borda não escurecer.
+function terMapa(m, lo, hi) {
+  const { nx, ny } = m;
+  let t = m.t.map((l) => l.slice());
+  for (let passo = 0; passo < 3; passo++) {
+    const n = t.map((l) => l.slice());
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      if (t[j][i] != null) continue;
+      let s = 0, c = 0;
+      for (const [a, b] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+        const v = (t[j + a] || [])[i + b];
+        if (v != null) { s += v; c++; }
+      }
+      if (c) n[j][i] = s / c;
+    }
+    t = n;
+  }
+  let cv = ter.canvas;
+  if (!cv || cv.width !== nx || cv.height !== ny) {
+    cv = ter.canvas = document.createElement("canvas");
+    cv.width = nx; cv.height = ny;
+    if (ter.tex) ter.tex.dispose();
+    ter.tex = new THREE.CanvasTexture(cv);
+    ter.tex.flipY = false; // linha 0 do canvas = y mínimo da placa (v = y do KiCad)
+    ter.tex.wrapS = ter.tex.wrapT = THREE.ClampToEdgeWrapping;
+    ter.tex.magFilter = ter.tex.minFilter = THREE.LinearFilter;
+    ter.tex.generateMipmaps = false;
+    ter.tex.colorSpace = THREE.SRGBColorSpace;
+    ter.mapaMat = new THREE.MeshBasicMaterial({ map: ter.tex });
+  }
+  const g = cv.getContext("2d"), img = g.createImageData(nx, ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const v = t[j][i] ?? lo, c = terCor(0.04 + 0.96 * (v - lo) / (hi - lo)), k = 4 * (j * nx + i);
+    img.data[k] = c.r * 255; img.data[k + 1] = c.g * 255; img.data[k + 2] = c.b * 255; img.data[k + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  // uv das faces = (x, y) em mm; a textura cobre [x0, x0 + nx·h] × [y0, y0 + ny·h].
+  ter.tex.repeat.set(1 / (nx * m.h), 1 / (ny * m.h));
+  ter.tex.offset.set(-m.x0 / (nx * m.h), -m.y0 / (ny * m.h));
+  ter.tex.needsUpdate = true;
 }
 
 async function terLer() {
   if (!ter.aberto) return;
   try {
     const amb = parseFloat($("ter-amb").value);
-    const r = await fetch("/termica", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ambiente_c: isNaN(amb) ? null : amb }) });
+    const r = await fetch("/termica", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ambiente_c: isNaN(amb) ? null : amb, mapa: true }) });
     if (!r.ok) return;
     const d = await r.json();
-    const lo = d.ambiente_c, hi = Math.max(d.max_c ?? lo, lo + 10);
+    const lo = d.ambiente_c, hi = Math.max(d.max_c ?? lo, d.mapa ? d.mapa.max_c : lo, lo + 10);
     const fmt = (x) => x.toFixed(1).replace(".", ",") + " °C";
     $("ter-min").textContent = fmt(lo);
     $("ter-max").textContent = fmt(hi);
     const pintar = (m, c) => { m.color.copy(c).multiplyScalar(0.55); m.emissive.copy(c).multiplyScalar(0.6); };
     pintar(terMat(""), terCor(0.04));
+    if (d.mapa) terMapa(d.mapa, lo, hi);
     ter.pecas = d.pecas;
     for (const [ref] of byRef) {
       const p = d.pecas[ref];

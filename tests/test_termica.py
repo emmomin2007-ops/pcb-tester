@@ -47,9 +47,13 @@ def test_reles_aquecem_quando_ligados():
     ligados, desligados = _temps(amb, "0"), _temps(amb, "1")
     k1 = ligados["K1"]
     assert k1["p_w"] == pytest.approx(5 * 5 / 70, rel=0.05)
-    assert k1["t_c"] == pytest.approx(25 + k1["p_w"] * 60, rel=1e-6) and k1["estado"] == "ok"
-    assert desligados["K1"]["t_c"] == pytest.approx(25)
-    assert max(d.get("t_c") or 0 for d in ligados.values()) == pytest.approx(k1["t_c"])  # as bobinas são o mais quente
+    # θJA da bobina (60 °C/W) mais o que os outros relés aquecem a placa por baixo (grelha térmica).
+    assert 2 < k1["vizinhos_c"] < 20
+    assert k1["t_c"] == pytest.approx(25 + k1["p_w"] * 60 + k1["vizinhos_c"], rel=1e-6) and k1["estado"] == "ok"
+    kd = desligados["K1"]
+    assert kd["vizinhos_c"] < 3 and kd["t_c"] == pytest.approx(25 + kd["vizinhos_c"])
+    quente = max(ligados, key=lambda r: ligados[r].get("t_c") or 0)
+    assert quente.startswith("K")  # as bobinas são o mais quente
     assert not [a for a in amb.avisos if a.tipo == "termica" and a.gravidade == "erro"]
 
 
@@ -73,11 +77,18 @@ def test_janela_e_mcp():
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req) as r:
             d = json.loads(r.read())
-        assert d["ambiente_c"] == 40 and d["pecas"]["K1"]["t_c"] == pytest.approx(40 + 0.357 * 60, abs=1)
-        assert d["max_c"] == pytest.approx(d["pecas"]["K1"]["t_c"], abs=0.01)
+        k1 = d["pecas"]["K1"]
+        assert d["ambiente_c"] == 40 and k1["t_c"] == pytest.approx(40 + 0.357 * 60 + k1["vizinhos_c"], abs=1)
+        assert "mapa" not in d  # só quando a janela o pede
+        assert d["max_c"] == pytest.approx(max(p["t_c"] for p in d["pecas"].values() if p.get("t_c") is not None), abs=0.01)
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/termica", json.dumps({"ambiente_c": 40, "mapa": True}).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            m = json.loads(r.read())["mapa"]
+        assert len(m["t"]) == m["ny"] and len(m["t"][0]) == m["nx"] and 40 < m["max_c"] < d["max_c"]
     finally:
         httpd.shutdown()
     r = servidor_mcp.tratar({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "temperaturas", "arguments": {"projeto": str(EX / "reles-4-canais"), "gpios": {"21": "0"}}}})
     texto = r["result"]["content"][0]["text"]
-    assert not r["result"]["isError"] and texto.splitlines()[1].startswith("K1: 45,")
+    assert not r["result"]["isError"] and texto.splitlines()[1].startswith("K1: 4") and "das vizinhas" in texto and "Placa (grelha de" in texto

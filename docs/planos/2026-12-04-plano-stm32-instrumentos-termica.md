@@ -112,6 +112,12 @@ PRs, por esta ordem:
   **H745/H747 (dois núcleos) num PR à parte.**
 - **Grelha térmica**: condução no cobre e no FR4 (grelha 2D da placa), câmara térmica
   com mapa contínuo.
+  *Feito (2026-12-05, `grelha_termica.py`):* células de 0,5 mm ou mais (≤ 12 000), k do FR4
+  0,81 W/(m·K) no plano, cobre 385 W/(m·K) com a espessura do stackup (0,035 mm sem ele),
+  h = 10 W/(m²·K) por face (suposição: convecção natural + radiação). Validado contra a
+  aleta infinita (ΔT0 = P / (w·√(2·h·k·t)), erro < 5 %) e o balanço de energia. Na placa
+  de relés de 4 canais com 2 relés ligados, a bobina K1 passa de 45,6 °C (sozinha) para
+  ~52 °C. Pessimista: a potência entra toda na placa. STM32 no Renode feito antes (commit local).
 
 ## 4. Suposições por verificar
 - O KiCad embute o ngspice da mesma forma (biblioteca partilhada) — não verificado.
