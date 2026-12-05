@@ -770,7 +770,7 @@ function applyCard(card) {
 
 // Ícones dos cartões: um .svg por tipo em ui/icones/ (regras e modelo em ui/icones/LEIA-ME.md),
 // servidos em /icones/<nome>.svg e carregados no init. Desenham-se com currentColor: a cor vem
-// da categoria (variáveis --icone-* do global.css, com uma cor de recurso que serve nos dois temas).
+// da categoria (variáveis --icone-* da barra.css, com uma cor de recurso que serve nos dois temas).
 const CATEGORIA_ICONE = {
   fonte: "energia", bateria: "energia", pre_carga: "energia",
   carga: "saida", sinal: "saida", led: "saida", rele: "saida",

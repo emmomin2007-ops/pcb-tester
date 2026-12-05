@@ -24,7 +24,7 @@ nesta pasta, um por ícone. O servidor serve-os em `/icones/<nome>.svg`
 ## Cores por categoria
 
 Os ícones dos periféricos têm a cor da categoria; os das ferramentas e dos separadores usam a
-cor do texto à volta (herdam `color`). As variáveis estão no `global.css`; o `app.js` tem uma
+cor do texto à volta (herdam `color`). As variáveis estão na `barra.css` (por tema); o `app.js` tem uma
 cor de recurso que serve nos dois temas.
 
 | Categoria | Variável | Claro | Escuro | Tipos |
