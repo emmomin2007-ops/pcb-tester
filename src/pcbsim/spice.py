@@ -1,0 +1,230 @@
+"""ngspice dentro do pcbsim: a biblioteca partilhada (libngspice) no mesmo processo.
+
+Sem programa externo (decisão do dono): o PCBSim.app traz a libngspice em
+`Resources/ferramentas/ngspice/` e carrega-a com `ctypes`. Fora da app procura-se em
+`PCBSIM_NGSPICE` (caminho da biblioteca), `~/.pcbsim/ngspice/lib`, no Homebrew
+(`brew install libngspice`) e nas pastas do sistema.
+
+Os modelos de código do XSPICE (`*.cm`) carregam-se de `PCBSIM_NGSPICE_CM` (pasta)
+ou da pasta `ngspice` ao lado da biblioteca, com o comando `codemodel`, para não
+depender dos caminhos absolutos gravados no `spinit` de quem a compilou.
+
+A libngspice é um estado global do processo: uma simulação de cada vez (há um
+cadeado). Usa-se assim:
+
+    sp = spice.Ngspice.carregar()            # ErroSpice se não houver biblioteca
+    res = sp.correr(texto_da_netlist)        # com .tran/.op/.dc na netlist, ou analise="tran 1u 1m"
+    res.vetores["v(saida)"]                  # lista de floats
+
+Este módulo é a peça 12a do plano (docs/planos/2026-12-04-...). A netlist a partir do
+cobre e os modelos dos fabricantes vêm nos passos seguintes.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import sys
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class ErroSpice(RuntimeError):
+    pass
+
+
+class _VectorInfo(ctypes.Structure):
+    _fields_ = [
+        ("v_name", ctypes.c_char_p),
+        ("v_type", ctypes.c_int),
+        ("v_flags", ctypes.c_short),
+        ("v_realdata", ctypes.POINTER(ctypes.c_double)),
+        ("v_compdata", ctypes.c_void_p),
+        ("v_length", ctypes.c_int),
+    ]
+
+
+_SendChar = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_SendStat = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_ControlledExit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+_BGThreadRunning = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+
+NOMES = {"darwin": ["libngspice.0.dylib", "libngspice.dylib"], "win32": ["ngspice.dll"]}.get(sys.platform, ["libngspice.so.0", "libngspice.so"])
+
+
+def candidatos() -> list[Path]:
+    """Onde procurar a libngspice, por ordem."""
+    out: list[Path] = []
+    if os.environ.get("PCBSIM_NGSPICE"):
+        out.append(Path(os.environ["PCBSIM_NGSPICE"]).expanduser())
+    casa = Path(os.environ.get("PCBSIM_CASA") or Path.home() / ".pcbsim").expanduser()
+    pastas = [casa / "ngspice" / "lib", Path("/opt/homebrew/lib"), Path("/usr/local/lib"), Path("/usr/lib/x86_64-linux-gnu"),
+              Path("/usr/lib/aarch64-linux-gnu"), Path("/usr/lib"), Path("/usr/lib64")]
+    out += [p / n for p in pastas for n in NOMES]
+    achada = ctypes.util.find_library("ngspice")
+    if achada:
+        out.append(Path(achada))
+    return out
+
+
+def encontrar() -> Path | None:
+    for c in candidatos():
+        if c.is_file():
+            return c
+    achada = ctypes.util.find_library("ngspice")  # no Linux devolve só o nome (o carregador sabe onde está)
+    return Path(achada) if achada else None
+
+
+def pasta_codemodels(lib: Path) -> Path | None:
+    if os.environ.get("PCBSIM_NGSPICE_CM"):
+        p = Path(os.environ["PCBSIM_NGSPICE_CM"]).expanduser()
+        return p if p.is_dir() else None
+    for p in (lib.parent / "ngspice", lib.parent.parent / "lib" / "ngspice"):
+        if p.is_dir() and any(p.glob("*.cm")):
+            return p
+    return None
+
+
+@dataclass
+class Resultado:
+    vetores: dict[str, list[float]] = field(default_factory=dict)
+    plot: str = ""
+    saida: list[str] = field(default_factory=list)  # o que o ngspice escreveu (stdout/stderr)
+
+    def __getitem__(self, nome: str) -> list[float]:
+        chave = nome.lower()
+        for k, v in self.vetores.items():
+            if k.lower() == chave:
+                return v
+        raise KeyError(nome)
+
+
+class Ngspice:
+    """A libngspice carregada no processo (uma só instância)."""
+
+    _instancia: Ngspice | None = None
+    _cadeado = threading.Lock()
+
+    def __init__(self, caminho: Path):
+        self.caminho = caminho
+        try:
+            self.lib = ctypes.CDLL(str(caminho))
+        except OSError as e:
+            raise ErroSpice(f"não consegui carregar a libngspice em {caminho}: {e}") from e
+        L = self.lib
+        L.ngSpice_Init.argtypes = [_SendChar, _SendStat, _ControlledExit, ctypes.c_void_p, ctypes.c_void_p, _BGThreadRunning, ctypes.c_void_p]
+        L.ngSpice_Init.restype = ctypes.c_int
+        L.ngSpice_Command.argtypes = [ctypes.c_char_p]
+        L.ngSpice_Command.restype = ctypes.c_int
+        L.ngSpice_Circ.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+        L.ngSpice_Circ.restype = ctypes.c_int
+        L.ngSpice_CurPlot.restype = ctypes.c_char_p
+        L.ngSpice_AllVecs.argtypes = [ctypes.c_char_p]
+        L.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
+        L.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
+        L.ngGet_Vec_Info.restype = ctypes.POINTER(_VectorInfo)
+        self._saida: list[str] = []
+        self._saiu = False
+        # As funções de retorno têm de ficar vivas enquanto a biblioteca existir.
+        self._cb = (
+            _SendChar(self._char),
+            _SendStat(lambda *_: 0),
+            _ControlledExit(self._exit),
+            _BGThreadRunning(lambda *_: 0),
+        )
+        if L.ngSpice_Init(self._cb[0], self._cb[1], self._cb[2], None, None, self._cb[3], None) != 0:
+            raise ErroSpice("ngSpice_Init falhou")
+        self.versao = self._versao()
+        cm = pasta_codemodels(caminho)
+        self.codemodels = []
+        if cm is not None:
+            for f in sorted(cm.glob("*.cm")):
+                self._cmd(f"codemodel {f}")
+                self.codemodels.append(f.name)
+
+    # --- retorno -----------------------------------------------------------------------
+    def _char(self, texto, _id, _user) -> int:
+        self._saida.append((texto or b"").decode("utf-8", "replace"))
+        return 0
+
+    def _exit(self, estado, _unload, _quit, _id, _user) -> int:
+        self._saiu = True
+        return 0
+
+    def _cmd(self, c: str) -> int:
+        return self.lib.ngSpice_Command(c.encode())
+
+    def _versao(self) -> str:
+        self._saida.clear()
+        self._cmd("version -s")
+        for linha in self._saida:
+            if "ngspice-" in linha.lower():
+                return linha.split("stdout", 1)[-1].strip()
+        return ""
+
+    # --- uso ---------------------------------------------------------------------------
+    @classmethod
+    def carregar(cls, caminho: str | Path | None = None) -> Ngspice:
+        with cls._cadeado:
+            if cls._instancia is None:
+                c = Path(caminho) if caminho else encontrar()
+                if c is None:
+                    raise ErroSpice("não encontrei a libngspice (no Mac: brew install libngspice; ou PCBSIM_NGSPICE=<caminho>)")
+                cls._instancia = cls(c)
+            return cls._instancia
+
+    def correr(self, netlist: str, analise: str | None = None) -> Resultado:
+        """Carrega a netlist (texto SPICE; a 1.ª linha é o título) e corre-a.
+
+        `analise` (ex.: "tran 1u 1m", "op") junta-se como `.analise` se a netlist não
+        tiver nenhuma. Devolve os vetores do plot criado."""
+        linhas = [x.rstrip() for x in netlist.strip().splitlines()]
+        if not linhas:
+            raise ErroSpice("netlist vazia")
+        if linhas[-1].strip().lower() == ".end":
+            linhas.pop()
+        if analise and not any(x.strip().lower().startswith((".tran", ".op", ".dc", ".ac")) for x in linhas):
+            linhas.append("." + analise.strip().lstrip("."))
+        linhas.append(".end")
+        with self._cadeado:
+            self._cmd("destroy all")  # os vetores da simulação anterior
+            self._cmd("remcirc")  # e o circuito anterior (sem circuito, só avisa)
+            self._saida.clear()
+            self._saiu = False
+            arr = (ctypes.c_char_p * (len(linhas) + 1))(*[x.encode() for x in linhas], None)
+            if self.lib.ngSpice_Circ(arr) != 0 or self._erro_carregar():
+                raise ErroSpice("o ngspice não aceitou a netlist:\n" + self._texto_erros())
+            if self._cmd("run") != 0 or self._saiu:
+                raise ErroSpice("a simulação falhou:\n" + self._texto_erros())
+            erros = [x for x in self._saida if x.startswith("stderr") and ("error" in x.lower() or "singular" in x.lower())]
+            if erros:
+                raise ErroSpice("a simulação falhou:\n" + self._texto_erros())
+            plot = (self.lib.ngSpice_CurPlot() or b"").decode()
+            res = Resultado(plot=plot, saida=list(self._saida))
+            nomes = self.lib.ngSpice_AllVecs(plot.encode())
+            i = 0
+            while nomes and nomes[i]:
+                nome = nomes[i].decode()
+                info = self.lib.ngGet_Vec_Info(f"{plot}.{nome}".encode())
+                if info and info.contents.v_realdata:
+                    n = info.contents.v_length
+                    res.vetores[nome] = info.contents.v_realdata[:n]
+                i += 1
+            return res
+
+    def _erro_carregar(self) -> bool:
+        return any(x.startswith("stderr") and ("error" in x.lower() or "unknown" in x.lower()) for x in self._saida)
+
+    def _texto_erros(self) -> str:
+        linhas = [x.split(" ", 1)[-1] for x in self._saida if x.startswith("stderr")]
+        return "\n".join(linhas[-15:]) or "(sem mensagens)"
+
+
+def disponivel() -> bool:
+    try:
+        Ngspice.carregar()
+        return True
+    except ErroSpice:
+        return False

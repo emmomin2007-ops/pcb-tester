@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: ngspice (biblioteca partilhada, para os testes de spice.py)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libngspice0
       - name: Instalar o pcbsim
         run: python -m pip install -e . pytest
       - name: pytest

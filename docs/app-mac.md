@@ -41,7 +41,7 @@ empacotar/mac/construir.sh ~/Downloads/PCB_SIM
 
 Dá `PCBSim.app` e `PCBSim-<versão>.dmg` (Apple Silicon) nessa pasta. Sem pasta, a
 saída vai para `dist/` dentro do repositório; fora de `~/Documents` é melhor, por
-causa do iCloud. Precisa de `uv`, das Xcode Command Line Tools, do `arduino-cli` e
+causa do iCloud. Precisa de `uv`, das Xcode Command Line Tools, do `arduino-cli`, da `libngspice` (`brew install libngspice`) e
 do QEMU com o patch já compilado (`pcbsim instalar-qemu --compilar`). Demora cerca
 de um minuto. Pode correr-se com o venv do pcbsim ativo: o Python que vai para
 dentro da app é sempre o do uv.
@@ -68,6 +68,7 @@ instalação.
 | pcbsim, pywebview, PlatformIO (o programa) | Core esp32 do arduino-cli (`~/Library/Arduino15`); a app instala-o sozinha se faltar |
 | QEMU da Espressif com o patch do pcbsim e as bibliotecas do Homebrew | Modelos 3D (`~/.pcbsim/modelos3d`) e os do KiCad instalado |
 | arduino-cli | KiCad (opcional: sem ele usa-se o leitor próprio, só uma folha) |
+| ngspice como biblioteca (`libngspice`, com os modelos XSPICE), carregado no mesmo processo | |
 
 A toolchain fica fora porque é enorme, muda com a versão da placa e o PlatformIO
 e o arduino-cli já a gerem sozinhos.

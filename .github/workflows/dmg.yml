@@ -21,6 +21,7 @@ on:
       - "empacotar/mac/**"
       - "src/pcbsim/qemu_patches/**"
       - "src/pcbsim/app_mac.py"
+      - "src/pcbsim/spice.py"
       - ".github/workflows/dmg.yml"
 
 permissions:
@@ -45,7 +46,7 @@ jobs:
           python-version: "3.14"
 
       - name: Dependências (Homebrew)
-        run: brew install ninja pkg-config glib pixman libgcrypt libslirp uv arduino-cli
+        run: brew install ninja pkg-config glib pixman libgcrypt libslirp uv arduino-cli libngspice
 
       - name: Versão e chave do QEMU
         id: versao
@@ -93,6 +94,11 @@ jobs:
           "$APP/Contents/Resources/ferramentas/qemu/bin/qemu-system-xtensa" --version
           "$APP/Contents/Resources/python/bin/python3" -c "import pcbsim, webview; print('pcbsim', pcbsim.__file__)"
           "$APP/Contents/Resources/ferramentas/bin/arduino-cli" version
+          # ngspice dentro da app, sem o Homebrew por perto
+          PCBSIM_NGSPICE="$APP/Contents/Resources/ferramentas/ngspice/lib/libngspice.0.dylib" \
+          PCBSIM_NGSPICE_CM="$APP/Contents/Resources/ferramentas/ngspice/lib/ngspice" \
+          SPICE_SCRIPTS="$APP/Contents/Resources/ferramentas/ngspice/share/ngspice/scripts" \
+            "$APP/Contents/Resources/python/bin/python3" -c "from pcbsim import spice; s = spice.Ngspice.carregar(); print(s.versao, s.correr('t\\nV1 a 0 1\\nR1 a 0 1k', 'op')['v(a)'])"
           hdiutil detach -quiet "$PONTO"
 
       - name: Guardar o .dmg na corrida

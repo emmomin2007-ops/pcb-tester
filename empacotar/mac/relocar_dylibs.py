@@ -1,6 +1,7 @@
 """Copia as bibliotecas do Homebrew de que um executável precisa para ao pé dele.
 
     python relocar_dylibs.py <executável> <pasta lib>
+    python relocar_dylibs.py <pasta lib>/libX.dylib <pasta lib>   (uma biblioteca, ex.: a libngspice)
 
 Fica <executável> -> @executable_path/../lib/X e cada lib -> @loader_path/X, para o
 QEMU compilado com o Homebrew correr num Mac sem o Homebrew. Assinatura ad hoc no fim
@@ -34,6 +35,9 @@ def resolver(dep: str, origem: Path) -> Path:
 def main() -> None:
     exe, lib = Path(sys.argv[1]), Path(sys.argv[2])
     lib.mkdir(parents=True, exist_ok=True)
+    e_biblioteca = exe.suffix in (".dylib", ".cm", ".so")  # carregada pelo Python (ctypes): as dependências ficam ao lado dela
+    if e_biblioteca:
+        subprocess.run(["install_name_tool", "-id", f"@loader_path/{exe.name}", str(exe)], check=True, capture_output=True)
     origem_de: dict[Path, Path] = {}  # cópia -> original (para resolver @rpath)
     fila = [(exe, exe.resolve())]
     feitos = set()
@@ -42,11 +46,11 @@ def main() -> None:
         if f in feitos:
             continue
         feitos.add(f)
-        prefixo = "@executable_path/../lib/" if f == exe else "@loader_path/"
+        prefixo = "@executable_path/../lib/" if f == exe and not e_biblioteca else "@loader_path/"
         for dep in dependencias(f):
             if dep.startswith(SISTEMA) or dep.startswith("@executable_path"):
                 continue
-            if f != exe and Path(dep).name == f.name:  # o próprio id
+            if (f != exe or e_biblioteca) and Path(dep).name == f.name:  # o próprio id
                 continue
             real = resolver(dep, orig)
             copia = lib / Path(dep).name

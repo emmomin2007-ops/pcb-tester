@@ -2,7 +2,7 @@
 
     PCBSim.app/Contents/MacOS/PCBSim                  executável (Python embutido)
     PCBSim.app/Contents/Resources/python              Python com o pcbsim e as dependências
-    PCBSim.app/Contents/Resources/ferramentas         QEMU com o patch, arduino-cli, pio
+    PCBSim.app/Contents/Resources/ferramentas         QEMU com o patch, arduino-cli, pio, ngspice (libngspice)
 
 O que faz, por esta ordem:
 
@@ -50,6 +50,9 @@ def preparar_ambiente() -> None:
             ("PCBSIM_QEMU", f / "qemu" / "bin" / "qemu-system-xtensa"),
             ("PCBSIM_PIO", f / "bin" / "pio"),
             ("PCBSIM_ARDUINO_CLI", f / "bin" / "arduino-cli"),
+            ("PCBSIM_NGSPICE", f / "ngspice" / "lib" / "libngspice.0.dylib"),
+            ("PCBSIM_NGSPICE_CM", f / "ngspice" / "lib" / "ngspice"),
+            ("SPICE_SCRIPTS", f / "ngspice" / "share" / "ngspice" / "scripts"),
         ):
             if caminho.exists() and not os.environ.get(var):
                 os.environ[var] = str(caminho)
