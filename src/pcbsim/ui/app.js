@@ -108,6 +108,10 @@ function halo() {
   return haloTex;
 }
 
+// Nome do pino de um GPIO: "GPIO5" num ESP32, "PC13" num STM32 (o servidor manda os nomes).
+let nomesGpio = {};
+function nomeGpio(g) { return nomesGpio[g] || `GPIO${g}`; }
+
 // ---------------------------------------------------------------------------
 // Construção da placa
 
@@ -854,7 +858,7 @@ function renderExternal(card) {
   const titulo = card.local === "placa" ? (TITULOS_PLACA[card.tipo] || TITULOS[card.tipo]) : TITULOS[card.tipo];
   el.querySelector(".t").textContent = `${titulo || card.tipo} · ${conn}`;
   let sub = d.nome || "";
-  const gp = card.gpio >= 0 ? `GPIO${card.gpio}` : d.gpio_esquema >= 0 ? `GPIO${d.gpio_esquema} sem ligação` : "";
+  const gp = card.gpio >= 0 ? nomeGpio(card.gpio) : d.gpio_esquema >= 0 ? `${nomeGpio(d.gpio_esquema)} sem ligação` : "";
   if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
   else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? "pela bobina, no circuito" : "no circuito da placa";
   else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = `${d.nome || ""} · ${card.conector} · ${gp || "sem GPIO"}`;
@@ -1275,7 +1279,7 @@ function linhaEditor(e, i) {
       const s = p.pino === e.conector;
       achou ||= s;
       const net = (p.net || "sem ligação").replace(/^\//, "");
-      g.appendChild(opt(p.pino, `${p.pino}${p.nome && p.nome !== p.pino.split(".")[1] ? " (" + p.nome + ")" : ""} · ${net}${p.gpio != null ? " · GPIO" + p.gpio : ""}`, s));
+      g.appendChild(opt(p.pino, `${p.pino}${p.nome && p.nome !== p.pino.split(".")[1] ? " (" + p.nome + ")" : ""} · ${net}${p.gpio != null ? " · " + nomeGpio(p.gpio) : ""}`, s));
     }
     onde.appendChild(g);
   }
@@ -1326,9 +1330,9 @@ function linhaEditor(e, i) {
     // GPIO: automático (pelas pistas da placa) ou escolhido à mão
     const gp = document.createElement("select");
     const pin = e.conector.includes(".") ? pinoInfo(e.conector) : null;
-    const auto = e.tipo === "carga" ? "pelo relé" : pin && pin.gpio != null ? `GPIO${pin.gpio}` : "nenhum";
+    const auto = e.tipo === "carga" ? "pelo relé" : pin && pin.gpio != null ? nomeGpio(pin.gpio) : "nenhum";
     gp.appendChild(opt("auto", `Pela placa (${auto})`, e._gpio_auto !== false));
-    for (const g of edCfg.gpios) gp.appendChild(opt(String(g), `GPIO${g}`, e._gpio_auto === false && e.gpio === g));
+    for (const g of edCfg.gpios) gp.appendChild(opt(String(g), nomeGpio(g), e._gpio_auto === false && e.gpio === g));
     gp.onchange = () => {
       if (gp.value === "auto") { e._gpio_auto = true; delete e.gpio; } else { e._gpio_auto = false; e.gpio = Number(gp.value); }
     };
@@ -1628,7 +1632,7 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
   const st = states.get(ref);
   const extra = [...states.values()].filter((c) => c.local === "externo" && (c.conector || "").split(".")[0] === ref);
   tip.innerHTML = `<b>${ref}</b> ${e ? e.fp.valor : ""}` +
-    (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · GPIO" + st.gpio : ""}</div>` : "") +
+    (st ? `<div class="st">${st.tipo} · ${st.texto}${st.gpio >= 0 ? " · " + nomeGpio(st.gpio) : ""}</div>` : "") +
     (st && st.avaria ? `<div class="st" style="color:var(--err)">${st.avaria}</div>` : "") +
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
     (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
@@ -1965,7 +1969,7 @@ function oscVolt(v) {
   if (a < 1 && a > 0) return `${(v * 1000).toFixed(a < 0.01 ? 2 : 1).replace(".", ",")} mV`;
   return `${v.toFixed(3).replace(".", ",")} V`;
 }
-function oscNome(id) { return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : id; }
+function oscNome(id) { return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
 function oscPreencher(disp) {
   const atual = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
@@ -2294,6 +2298,7 @@ async function init() {
   if (s.fase === "inicio" && urlInicio) { location.href = urlInicio; return; } // nenhum projeto aberto
   $("nome").textContent = s.nome || "pcbsim";
   $("mcu").textContent = s.mcu ? `${s.mcu_ref} · ${s.mcu}` : "sem MCU";
+  nomesGpio = s.nomes_gpio || {};
   document.title = s.nome ? `${s.nome} — pcbsim` : "pcbsim";
   $("sep-preparar").hidden = !comFases;
   $("inicio").hidden = !urlInicio;

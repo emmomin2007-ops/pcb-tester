@@ -80,6 +80,27 @@ nvic2: IRQControllers.NVIC @ sysbus new Bus.BusPointRegistration {{ address: 0xE
     systickFrequency: {relogio}
     -> cpu2@0
 """
+# ADC: o Renode não tem ADC no stm32f4.repl; junta-se o STM32_ADC (registos SR/CR1/CR2/
+# SQR/DR do F2/F4/F7, conversão por SWSTART) no endereço do ADC1. A tensão entra com
+# `FeedSample <valor> <canal> -1` (valor bruto de 12 bits, repetido até mudar).
+# Canais do ADC1 do F407 (RM0090; PinMap_ADC do stm32duino): PA0-7 = IN0-7, PB0/PB1 =
+# IN8/IN9, PC0-5 = IN10-15. As outras famílias ainda não (outros modelos de ADC no Renode).
+ADC_VREF_V = 3.3  # VDDA/VREF+ suposto
+ADC_STM32 = {
+    "stm32f4": {
+        "nome": "adc1",
+        "repl": "adc1: Analog.STM32_ADC @ sysbus 0x40012000\n    -> nvic@18\n",
+        "canais": {**{g: g for g in range(8)}, 16: 8, 17: 9, **{32 + i: 10 + i for i in range(6)}},
+        "texto": "PA0-PA7, PB0, PB1, PC0-PC5",
+    },
+}
+
+
+def adc_gpio(familia: str) -> tuple[int, ...]:
+    """GPIO com ADC que o Renode lê nesta família (vazio se ainda não há)."""
+    return tuple(sorted(ADC_STM32.get(familia, {}).get("canais", {})))
+
+
 ELF_M4 = "cm4.elf"  # o ELF do Cortex-M4 fica ao lado do do M7 (cli._build_flash)
 PORTOS = "ABCDEFGHIJK"
 UARTS = ("usart1", "usart2", "usart3", "uart4", "uart5", "usart6", "uart7", "uart8", "lpuart1")
@@ -246,6 +267,9 @@ class RenodeRunner:
         self._impostos: dict[int, int] = {}  # GPIO -> nível que o circuito impõe
         self._enviados: dict[int, bool] = {}  # o que o Renode tem em cada entrada
         self._pull: dict[str, int] = {}  # porto -> PUPDR
+        self.adc = familia in ADC_STM32 and self.elf_m4 is None
+        self._adc_enviado: dict[int, int] = {}  # canal -> valor bruto no Renode
+        self._adc_tensoes: dict[int, float] = {}
         self._dir = Path(tempfile.mkdtemp(prefix="pcbsim-renode-"))
         self._parar = False
         self._lock = threading.Lock()
@@ -281,6 +305,9 @@ class RenodeRunner:
             d = DOIS_NUCLEOS[self.familia]
             plataforma = self._dir / "dois-nucleos.repl"
             plataforma.write_text(REPL_M4.format(base=self.plataforma, relogio=d["relogio_m4_hz"]), encoding="utf-8")
+        elif self.adc:
+            plataforma = self._dir / "com-adc.repl"
+            plataforma.write_text(f'using "{self.plataforma}"\n\n' + ADC_STM32[self.familia]["repl"], encoding="utf-8")
         r = self.mon.lote(["mach create", f"machine LoadPlatformDescription @{plataforma}", f"sysbus LoadELF @{self.elf}",
                            f"sysbus.nvic Frequency {self.relogio_hz}"])
         for c, resp in zip(("plataforma", "firmware"), r[1:3]):
@@ -298,6 +325,8 @@ class RenodeRunner:
                 threading.Thread(target=self._ler_uart, args=(ficheiro,), daemon=True).start()
         self._ler_pull()
         self.set_inputs(self.niveis_iniciais)
+        if self.adc and self.adc_inicial:
+            self.set_adc(self.adc_inicial)
 
     def _cmds_m4(self) -> list[str]:
         """Carrega o ELF do M4 no cpu2 (o PC e a pilha vêm da tabela de vetores no banco 2
@@ -428,8 +457,25 @@ class RenodeRunner:
             self._mandar()
         return True
 
-    def set_adc(self, tensoes) -> bool:
-        return False  # o ADC dos STM32 no Renode fica para depois
+    def set_adc(self, tensoes: dict[int, float]) -> bool:
+        """Tensão (V) em cada pino com ADC; o firmware lê-a com analogRead / HAL_ADC."""
+        if not self.adc or self.mon is None:
+            return False
+        a = ADC_STM32[self.familia]
+        self._adc_tensoes = dict(tensoes)
+        cmds = []
+        for g, v in sorted(tensoes.items()):
+            canal = a["canais"].get(g)
+            if canal is None:
+                continue
+            bruto = round(min(max(float(v), 0.0), ADC_VREF_V) / ADC_VREF_V * 4095)
+            if self._adc_enviado.get(canal) != bruto:
+                self._adc_enviado[canal] = bruto
+                cmds.append(f"sysbus.{a['nome']} FeedSample {bruto} {canal} -1")
+        if cmds:
+            with self._lock:
+                self.mon.lote(cmds)
+        return True
 
     def set_i2c(self, *a, **k) -> bool:
         return False
@@ -451,6 +497,8 @@ class RenodeRunner:
                               + ([f"sysbus.nvic2 Frequency {DOIS_NUCLEOS[self.familia]['relogio_m4_hz']}"] if self.elf_m4 else []))
             self._enviados.clear()
             self._mandar()
+            self._adc_enviado.clear()  # o reset apaga as amostras dos canais
+            self.set_adc(self._adc_tensoes)
 
     def hold_reset(self) -> None:
         """NRST a 0: o chip para e os pinos ficam soltos até se largar (o `_ciclo` não chama
