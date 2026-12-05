@@ -1,0 +1,11 @@
+# Projeto de simulação do pcbsim (formato em docs/formato-pcb_sim.md).
+# Placa sem MCU: o botão SW1 acende o D1; o interruptor SW2 liga a bobina do relé K1,
+# que acende o D2 pelo contacto NO; o D3 é o LED de alimentação.
+
+formato = "pcb_sim"
+versao = 1
+nome = "sem-mcu"
+
+[placa]
+esquematico = "sem-mcu.net"
+ligacoes = "esquema"

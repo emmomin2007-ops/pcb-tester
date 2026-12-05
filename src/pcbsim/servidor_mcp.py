@@ -97,7 +97,10 @@ def _texto_ambiente(nl, amb, ver) -> str:
 
 def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
     nl, amb, ver, _ = _ambiente(cfg, sch, pcb, usar_cobre)
-    erros = sum(a.gravidade == "erro" for a in amb.avisos) + (amb.mcu is None)
+    from .cli import so_circuito
+
+    circuito = so_circuito(amb)  # placa sem MCU que se simula só pelo circuito
+    erros = sum(a.gravidade == "erro" for a in amb.avisos) + (amb.mcu is None and not circuito)
     linhas = [
         f"Ficheiro: {cfg.caminho}" if cfg.caminho else "",
         f"Firmware: {fw or '(não indicado)'}{' · env ' + cfg.env if cfg.env else ''}",
@@ -105,7 +108,7 @@ def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
     if cfg.pecas:
         linhas.append(f"Fichas de peças no ficheiro: {', '.join(p.get('id', '?') for p in cfg.pecas)}")
     texto = "\n".join(x for x in linhas if x) + "\n" + _texto_ambiente(nl, amb, ver)
-    texto += f"\nResultado: {'sem erros' if not erros else f'{erros} erro(s)'}" + ("" if amb.mcu else " (não encontrei o MCU)")
+    texto += f"\nResultado: {'sem erros' if not erros else f'{erros} erro(s)'}" + ("" if amb.mcu else " (sem MCU: simula-se só o circuito)" if circuito else " (não encontrei o MCU)")
     return texto, erros
 
 

@@ -744,10 +744,11 @@ function highlight(ref, on) {
 }
 
 const states = new Map(); // ref -> card
+let semPlaca = false; // sem .kicad_pcb (só o esquemático): as peças da placa vão para o painel
 function applyCard(card) {
   states.set(card.ref, card);
   if (card.avaria || card.modo === "nunca") markBroken(card.ref);
-  if (card.local === "placa" && card.tipo !== "adc_isolado") {
+  if (card.local === "placa" && card.tipo !== "adc_isolado" && !semPlaca) {
     const e = byRef.get(card.ref);
     if (e) {
       if (card.tipo === "led") setLed(e, card.aceso, card.cor);
@@ -783,6 +784,7 @@ const TITULOS = {
   analogico: "Sinal analógico", ecra: "Ecrã OLED", sensor: "Sensor",
   can: "Nó CAN", pre_carga: "Sistema de tração", adc_isolado: "ADC isolado",
 };
+const TITULOS_PLACA = { led: "LED", rele: "Relé" }; // peças da placa no painel (sem .kicad_pcb)
 const ENTRADAS = new Set(["botao", "interruptor", "entrada", "reset", "analogico"]);
 const I2C = new Set(["ecra", "sensor"]);
 const volts = (x) => Number(x).toFixed(2).replace(".", ",") + " V";
@@ -848,10 +850,12 @@ function renderExternal(card) {
   const conn = (card.conector || card.ref).split(".")[0];
   el.dataset.conn = conn;
   const d = card.detalhes || {};
-  el.querySelector(".t").textContent = `${TITULOS[card.tipo] || card.tipo} · ${conn}`;
+  const titulo = card.local === "placa" ? (TITULOS_PLACA[card.tipo] || TITULOS[card.tipo]) : TITULOS[card.tipo];
+  el.querySelector(".t").textContent = `${titulo || card.tipo} · ${conn}`;
   let sub = d.nome || "";
   const gp = card.gpio >= 0 ? `GPIO${card.gpio}` : d.gpio_esquema >= 0 ? `GPIO${d.gpio_esquema} sem ligação` : "";
   if (card.tipo === "carga") sub = `${d.nome || ""} · relé ${d.rele} · ${gp}`;
+  else if (card.modo === "circuito") sub = card.local === "placa" && card.tipo === "rele" ? "pela bobina, no circuito" : "no circuito da placa";
   else if (card.tipo === "led" || card.tipo === "sinal" || ENTRADAS.has(card.tipo)) sub = `${d.nome || ""} · ${card.conector} · ${gp || "sem GPIO"}`;
   else if (card.tipo === "fonte" || card.tipo === "bateria") sub = `${d.nome || ""} · net ${String(d.net || "").replace(/^\//, "")}`;
   el.querySelector(".s").textContent = sub;
@@ -866,6 +870,11 @@ function renderExternal(card) {
   } else if (card.tipo === "led") {
     ico.innerHTML = `<div class="lamp ${card.aceso ? "on" : ""}" style="--c:${CSS_COLORS[card.cor] || CSS_COLORS.verde}"></div>`;
     v.textContent = card.texto;
+    v.className = "v" + (card.aceso ? " on" : "");
+  } else if (card.tipo === "rele") {
+    ico.innerHTML = ICONS.carga;
+    const e = card.eletrico || {};
+    v.textContent = card.texto + (e.i_bobina_ma != null ? ` · bobina ${Math.round(e.i_bobina_ma)} mA` : "");
     v.className = "v" + (card.aceso ? " on" : "");
   } else if (card.tipo === "carga") {
     ico.innerHTML = ICONS.carga;
@@ -1461,9 +1470,9 @@ async function guardarEditor(caminho) {
 
 async function recarregarEstado() {
   const s = await fetch("/estado").then((r) => r.json());
-  for (const [ref, c] of [...states]) if (c.local === "externo") states.delete(ref);
+  for (const [ref, c] of [...states]) if (c.local === "externo" || semPlaca) states.delete(ref);
   $("externos").innerHTML = "";
-  if (!s.perifericos.some((p) => p.local === "externo")) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
   markers.clear();
@@ -1522,7 +1531,7 @@ async function aoMudarFase(d) {
   // Preparar novo ou simulação nova: outros cartões, outros avisos.
   const s = await recarregarEstado();
   if (fase === "simular") {
-    addSerial("── firmware a correr ──");
+    addSerial(s.mcu ? "── firmware a correr ──" : "── placa sem MCU: o circuito a correr ──");
     setRunning(s.a_correr);
     if (s.alimentacao) setUnpowered(s.alimentacao);
   }
@@ -2204,7 +2213,8 @@ async function init() {
   }
   $("loading").remove();
 
-  if (!s.perifericos.some((p) => p.local === "externo")) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
+  semPlaca = !(pcb && pcb.contorno);
+  if (!s.perifericos.some((p) => p.local === "externo" || semPlaca)) $("externos").innerHTML = '<div class="empty">Nenhum periférico ligado aos conectores.</div>';
   s.perifericos.forEach(applyCard);
   renderAvisos(s);
   if (pcb && pcb.contorno) buildMarkers(s.avisos);

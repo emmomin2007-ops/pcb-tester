@@ -50,6 +50,10 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         onde = "na placa" if p.local == "placa" else f"externo, no conector {p.conector}"
         if p.detalhes.get("avaria"):
             print(f"  Periférico: {p.ref} {p.tipo} NÃO FUNCIONA na placa ({onde})")
+        elif p.ativo == "circuito":
+            nomes = {"led": "LED", "rele": "relé", "botao": "botão", "interruptor": "interruptor"}
+            como = "comandado pelo circuito" if p.tipo in ("led", "rele") else "entrada do circuito"
+            print(f"  Periférico: {p.ref} {nomes.get(p.tipo, p.tipo)}{extra}, {como} ({onde})")
         elif p.gpio < 0 and p.tipo == "led":
             print(f"  Periférico: {p.ref} LED de alimentação{extra}, sempre aceso ({onde})")
         elif p.tipo == "reset":
@@ -406,7 +410,7 @@ def cmd_validar(args) -> int:
     if cfg.pecas:
         print(f"  Fichas de peças no ficheiro: {', '.join(p['id'] for p in cfg.pecas)}")
     _print_ambiente(nl, amb, ver)
-    return 1 if amb.mcu is None else 0
+    return 1 if amb.mcu is None and not so_circuito(amb) else 0
 
 
 def cmd_mcp(args) -> int:
@@ -481,6 +485,14 @@ def mostrar_eventos(serie: bool = False):
     return show
 
 
+PASSO_SEM_MCU_MS = 10  # placa sem MCU: o circuito resolve-se a cada 10 ms (DC)
+
+
+def so_circuito(amb) -> bool:
+    """Placa sem MCU que mesmo assim se simula: tem entradas ou saídas do circuito."""
+    return amb.mcu is None and any(p.ativo == "circuito" for p in amb.perifericos)
+
+
 def cmd_simular(args) -> int:
     if not args.sem_interface:
         # Com a janela: Início, Preparar e Simular na mesma janela (janela.py).
@@ -500,7 +512,7 @@ def cmd_simular(args) -> int:
     _print_ambiente(nl, amb, ver)
     _indexar(nl, sch, amb)
     (work / "ambiente.json").write_text(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if amb.mcu is None:
+    if amb.mcu is None and not so_circuito(amb):
         return 1
 
     placa = None
@@ -511,6 +523,12 @@ def cmd_simular(args) -> int:
         placa = kicad_pcb.parse_pcb(pcb)
         print(f"Placa: {pcb.name} ({len(placa['componentes'])} componentes)")
 
+    if amb.mcu is None:
+        # Placa sem MCU: só o circuito, com o relógio do pcbsim (sem firmware nem QEMU).
+        print("Sem MCU: simula-se só o circuito.")
+        flash, passo_s = None, (args.passo_ms or PASSO_SEM_MCU_MS) / 1000
+        sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s, ritmo_real=not args.duracao)
+        return _correr(sim, args, amb)
     if not args.flash and cfg.flash and cfg.flash_path and cfg.flash_path.exists():
         args.flash = str(cfg.flash_path)
     args.env = args.env or cfg.env or None
@@ -529,6 +547,11 @@ def cmd_simular(args) -> int:
         print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
                     icount=bool(args.deterministico and passo_s), ritmo_real=False)
+    return _correr(sim, args, amb)
+
+
+def _correr(sim, args, amb) -> int:
+    """Corre a simulação no terminal até ao fim (`--duracao`) ou ao Ctrl+C e mostra o resumo."""
     sim.listeners.append(mostrar_eventos(args.serie))
     import signal
 
@@ -568,7 +591,8 @@ def cmd_simular(args) -> int:
             print(f"Ecrã {m.p.ref} no fim:")
             print(ecra_texto(m.imagem, m.estado))
     # Periféricos que deviam mudar: os comandados por GPIO e os que o cobre deixou sem ligação.
-    mudam = [m for m in sim.models if (m.p.gpio >= 0 or m.p.detalhes.get("avaria")) and m.p.tipo not in ("ecra", "sensor")]
+    mudam = [m for m in sim.models if (m.p.gpio >= 0 or m.p.detalhes.get("avaria") or m.p.ativo == "circuito")
+             and m.p.tipo not in ("ecra", "sensor", "botao", "interruptor")]
     if amb.alimentacao:
         print(f"A placa não arranca: {amb.alimentacao}")
     if sim.houve_brownout:

@@ -10,12 +10,17 @@ dá nesse instante. É o que o multímetro lê e de onde sai a potência para a 
   rail); cada ilha resolve-se sozinha, o que mantém as matrizes pequenas.
 - Uma net que não chega a nenhum rail nem a um GPIO a 0/1 fica «flutuante» (None).
 - Condensadores abertos, bobines e fusíveis curtos (como em `eletrico`).
+- Botões, interruptores e contactos de relé são interruptores: fechados, uma
+  resistência de contacto (`R_CONTACTO`); abertos, nada. O relé fecha pela tensão na
+  bobina (`operar`/`libertar` da ficha, com histerese), por isso uma pista em falta na
+  bobina deixa a carga desligada como na placa real.
 
 Não chama a IA nem o QEMU: recebe os níveis dos GPIOs e as tensões dos rails.
 """
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 from .biblioteca import Biblioteca, nao_montado
@@ -30,11 +35,14 @@ from .eletrico import (
     _Ctx,
     _elements,
     _gpio_drive,
+    correntes_rails,
     solve,
 )
 from .netlist import Netlist
 
 _TERMINAIS = ("a", "b", "k", "c", "e", "d", "g", "s")
+R_CONTACTO = 0.05  # Ω: botão, interruptor ou contacto de relé fechado
+MAX_ITER_RELES = 6  # um relé que fecha pode mudar a bobina de outro (cadeias de relés)
 
 
 def _nets_de(el) -> list[str]:
@@ -53,6 +61,8 @@ class Solucao:
     componentes: dict[str, dict]  # ref -> {"pinos": {num: V|None}, "i_a", "p_w", ...}
     rails: dict[str, float]  # rail -> V usado
     convergiu: bool = True
+    reles: dict[str, bool] = field(default_factory=dict)  # relé -> fechado (COM–NO)
+    i_rails: dict[str, float] = field(default_factory=dict)  # corrente que cada rail dá às peças simuladas (A)
 
     def tensao(self, net: str) -> float | None:
         return self.nets.get(net)
@@ -72,6 +82,7 @@ class Solucao:
                 for ref, c in sorted(self.componentes.items())
             },
             "convergiu": self.convergiu,
+            "reles": dict(sorted(self.reles.items())),
         }
 
 
@@ -96,7 +107,20 @@ class PlacaDC:
     i_mcu: float = 0.0
     passa: dict[str, tuple[str, str, float]] = field(default_factory=dict)  # fusível/bobine entre dois rails: (a, b, R)
     reguladores: set[str] = field(default_factory=set)
+    interruptores: dict[str, tuple[str, str]] = field(default_factory=dict)  # botão/interruptor: (net, net)
+    contactos: dict[str, dict] = field(default_factory=dict)  # relé -> {"com", "no", "nc", "operar_v", "libertar_v"}
+    reles: dict[str, bool] = field(default_factory=dict)  # estado atual de cada relé (fechado = COM–NO)
     _palpite: dict[str, float] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)  # o ciclo e a janela resolvem ao mesmo tempo
+
+    def __getstate__(self) -> dict:  # a janela copia o ambiente (deepcopy): o lock não se copia
+        d = dict(self.__dict__)
+        d.pop("_lock", None)
+        return d
+
+    def __setstate__(self, d: dict) -> None:
+        self.__dict__.update(d)
+        self._lock = threading.Lock()
 
     @classmethod
     def construir(cls, nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, float]) -> PlacaDC:
@@ -109,6 +133,19 @@ class PlacaDC:
                 continue
             if r.tipo == "regulador":
                 placa.reguladores.add(comp.ref)
+            if r.tipo in ("botao", "interruptor"):
+                nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
+                if len(nets) == 2:
+                    placa.interruptores[comp.ref] = (nets[0], nets[1])
+                continue
+            if r.tipo == "rele":
+                e = r.peca.eletrico
+                vnom = e.get("v_bobina_v", 5.0)
+                cont = {k: p.net for k in ("com", "no", "nc") if (p := r.pino(k)) is not None and p.net}
+                if "com" in cont and ("no" in cont or "nc" in cont):
+                    placa.contactos[comp.ref] = {**cont, "operar_v": e.get("operar", 0.75) * vnom,
+                                                 "libertar_v": e.get("libertar", 0.10) * vnom}
+                    placa.reles[comp.ref] = False
             if r.tipo not in _SIMULA:
                 continue
             els = _elements(comp, r, pior=False)
@@ -131,7 +168,7 @@ class PlacaDC:
         return placa
 
     # --- ilhas -------------------------------------------------------------------
-    def _ilhas(self, fixos: dict[str, float], fontes: list[Source]) -> list[_Ilha]:
+    def _ilhas(self, fixos: dict[str, float], fontes: list[Source], extra: list | None = None) -> list[_Ilha]:
         pai: dict[str, str] = {}
 
         def raiz(x: str) -> str:
@@ -140,7 +177,7 @@ class PlacaDC:
                 x = pai[x]
             return x
 
-        todos = [el for els in self.elementos.values() for el in els] + fontes
+        todos = [el for els in self.elementos.values() for el in els] + fontes + list(extra or [])
         for el in todos:
             ns = [n for n in _nets_de(el) + ([el.net] if isinstance(el, Source) else []) if n not in fixos]
             for n in ns:
@@ -160,12 +197,50 @@ class PlacaDC:
         return list(grupos.values())
 
     # --- resolver ----------------------------------------------------------------
+    def _fechados(self, fechados: dict[str, bool]) -> list[Resistor]:
+        """Os interruptores fechados (botões, interruptores, contactos dos relés) como resistências."""
+        out = [Resistor(ref, a, b, R_CONTACTO) for ref, (a, b) in self.interruptores.items() if fechados.get(ref)]
+        for ref, c in self.contactos.items():
+            lado = "no" if self.reles.get(ref) else "nc"
+            if lado in c:
+                out.append(Resistor(f"{ref}:{lado}", c["com"], c[lado], R_CONTACTO))
+        return out
+
+    def _bobinas(self, comps: dict[str, dict]) -> bool:
+        """Atualiza o estado dos relés pela tensão na bobina; True se algum mudou."""
+        mudou = False
+        for ref, c in self.contactos.items():
+            v = abs(comps.get(ref, {}).get("i_a") or 0.0) * self._r_bobina(ref)
+            antes = self.reles.get(ref, False)
+            novo = v >= c["operar_v"] if not antes else v > c["libertar_v"]
+            if novo != antes:
+                self.reles[ref] = novo
+                mudou = True
+        return mudou
+
+    def _r_bobina(self, ref: str) -> float:
+        el = next((e for e in self.elementos.get(ref, []) if isinstance(e, Resistor)), None)
+        return el.r if el is not None else 0.0
+
     def resolver(self, niveis: dict[int, str | int] | None = None, tensoes: dict[str, float] | None = None,
-                 energia=None) -> Solucao:
+                 energia=None, fechados: dict[str, bool] | None = None) -> Solucao:
         """`niveis`: GPIO -> "0", "1" ou "z" (o que faltar fica solto).
         `tensoes`: tensões dos rails neste instante (energia.Estado.tensoes); as que
         faltarem ficam as nominais. `energia`: o energia.Estado, para as correntes dos
-        reguladores, fusíveis e do MCU."""
+        reguladores, fusíveis e do MCU. `fechados`: botão/interruptor -> premido/ligado.
+
+        Os relés guardam o estado entre chamadas (histerese); quando um muda, a placa
+        volta a resolver-se com os contactos novos."""
+        with self._lock:
+            sol = self._resolver(niveis, tensoes, energia, fechados or {})
+            for _ in range(MAX_ITER_RELES):
+                if not self._bobinas(sol.componentes):
+                    break
+                sol = self._resolver(niveis, tensoes, energia, fechados or {})
+            sol.reles = dict(self.reles)
+            return sol
+
+    def _resolver(self, niveis, tensoes, energia, fechados: dict[str, bool]) -> Solucao:
         niveis = {g: str(v) for g, v in (niveis or {}).items()}
         fixos = dict(self.rails)
         if tensoes:
@@ -178,7 +253,8 @@ class PlacaDC:
         nets: dict[str, float | None] = {}
         ok_total = True
         ctxs: list[_Ctx] = []
-        for ilha in self._ilhas(fixos, fontes):
+        contactos = self._fechados(fechados)
+        for ilha in self._ilhas(fixos, fontes, contactos):
             tem_ancora = any(isinstance(el, Source) for el in ilha.elementos) or any(
                 n in fixos for el in ilha.elementos for n in _nets_de(el))
             ctx, ok = solve(ilha.elementos, sorted(ilha.nos), fixos, {n: self._palpite.get(n, 0.0) for n in ilha.nos})
@@ -196,7 +272,18 @@ class PlacaDC:
         self._palpite.update({n: v for n, v in nets.items() if v is not None})
         ctx_global = _Ctx({}, {**{n: (v or 0.0) for n, v in nets.items()}}, [])
         comps = self._componentes(nets, ctx_global, fontes, energia)
-        return Solucao(nets, comps, fixos, ok_total)
+        for el in contactos:  # corrente no botão/interruptor/contacto fechado
+            ref = el.ref.split(":")[0]
+            d = comps.setdefault(ref, {"pinos": {}})
+            i = el.corrente(ctx_global)
+            if ref in self.contactos:
+                d["i_contacto_a"] = i
+                d["p_w"] = d.get("p_w", 0.0) + i * i * el.r
+            else:
+                d.update(i_a=i, p_w=i * i * el.r)
+        todos = [el for els in self.elementos.values() for el in els] + contactos
+        i_rails = {n: i for n, i in correntes_rails(todos, ctx_global).items() if n in fixos}
+        return Solucao(nets, comps, fixos, ok_total, i_rails=i_rails)
 
     def _componentes(self, nets, c: _Ctx, fontes: list[Source], energia) -> dict[str, dict]:
         out: dict[str, dict] = {}

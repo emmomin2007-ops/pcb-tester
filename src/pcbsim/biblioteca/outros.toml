@@ -7,6 +7,14 @@ reconhecer.lib = ["SW_Push", "SW_SPST", "Button", "SW_SKQG", "TACT"]
 reconhecer.valor = ["SKQG", "T1107", "TACT", "SW_Push", "B3F", "TS-"]
 
 [[peca]]
+id = "interruptor"
+tipo = "interruptor"
+descricao = "Interruptor de duas posições (deslizante, alavanca, DIP, basculante): fica onde o puseram"
+prioridade = 21
+reconhecer.lib = ["SW_Slide", "SW_DIP", "SW_Toggle", "SW_Lever", "SW_Rocker", "Switch_Toggle"]
+reconhecer.valor = ["SS-?12", "MSS22", "Toggle", "Rocker"]
+
+[[peca]]
 id = "CH340"
 tipo = "ci"
 descricao = "Conversor USB-série CH340 (não simulado; os pinos ficam em alta impedância)"

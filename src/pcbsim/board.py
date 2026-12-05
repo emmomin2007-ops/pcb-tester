@@ -522,9 +522,16 @@ def _analyse(nl: Netlist) -> Ambiente:
                     [ref],
                 )
             )
-        else:
-            avisos.append(Aviso("erro", "Não encontrei nenhum ESP32 no esquemático."))
-        return Ambiente(None, [], avisos)
+        perifericos = _circuito_sem_mcu(nl, avisos)
+        if not outro:
+            avisos.append(
+                Aviso(
+                    "info",
+                    "Placa sem microcontrolador: simula-se só o circuito (botões, interruptores, relés, LEDs e "
+                    "alimentação), sem firmware." if perifericos else "Não encontrei nenhum ESP32 no esquemático.",
+                )
+            )
+        return Ambiente(None, perifericos, avisos)
 
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         if not _is_led(comp) or _biblioteca.nao_montado(comp):
@@ -655,6 +662,44 @@ def _entrada_por_buffer(nl: Netlist, mcu: Mcu, comp: Component, num: str, pin) -
                     vistas.add(n2)
                     fila.append((n2, d + 1, b2))
     return None
+
+
+def _circuito_sem_mcu(nl: Netlist, avisos: list[Aviso]) -> list[Periferico]:
+    """Placa sem MCU que o pcbsim simule: as entradas e as saídas são do circuito.
+
+    Botões e interruptores são interruptores do circuito (o utilizador carrega na
+    janela); LEDs e relés mostram o que a solução DC da placa dá em cada passo
+    (`ativo = "circuito"`); fontes e baterias nos conectores alimentam a placa.
+    """
+    out: list[Periferico] = []
+    for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
+        if _biblioteca.nao_montado(comp):
+            continue
+        t = _tipo(comp)
+        if t in ("botao", "interruptor"):
+            nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
+            if len(nets) == 2:
+                out.append(Periferico(t, comp.ref, -1, "circuito", nets[0], {"nets": nets}))
+            else:
+                avisos.append(Aviso("aviso", f"{comp.ref}: {t} sem duas ligações; não entra no circuito.", [comp.ref]))
+        elif _is_led(comp):
+            a, k = _led_pins(comp)
+            if not a or not k or not a.net or not k.net:
+                avisos.append(Aviso("aviso", f"{comp.ref}: LED com pinos por ligar.", [comp.ref]))
+                continue
+            det = {"cor": _led_colour(comp.value)}
+            res = _series_resistor(nl, a.net, {comp.ref}) or _series_resistor(nl, k.net, {comp.ref})
+            if res is not None:
+                det["resistencia"] = {"ref": res.ref, "valor": res.value}
+            out.append(Periferico("led", comp.ref, -1, "circuito", a.net, det))
+        elif _is_relay(comp):
+            contactos = {k.upper(): p.net for k in ("com", "no", "nc") if (p := _papel(comp, k)) is not None}
+            out.append(Periferico("rele", comp.ref, -1, "circuito", "", {"modelo": comp.value, "contactos": contactos}))
+        elif _is_connector(comp):
+            fonte = _power_input(comp)
+            if fonte:
+                out.append(fonte)
+    return out
 
 
 def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:

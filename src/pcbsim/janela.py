@@ -234,8 +234,8 @@ class Aplicacao:
                 raise ErroJanela("não há nenhum projeto aberto")
             if self.fase in ("a compilar", "simular"):
                 return
-            if p.editor.amb.mcu is None:
-                raise ErroJanela("a placa não tem um MCU que o pcbsim simule (ESP32 ou ESP32-S3)")
+            if p.editor.amb.mcu is None and not cli.so_circuito(p.editor.amb):
+                raise ErroJanela("a placa não tem um MCU que o pcbsim simule (ESP32 ou ESP32-S3) nem um circuito com entradas e saídas")
             self._geracao += 1
             g = self._geracao
             self.fase = "a compilar"
@@ -309,6 +309,10 @@ class Aplicacao:
 
     def _compilar_e_arrancar(self, g: int, p: Projeto) -> None:
         try:
+            if p.editor.amb.mcu is None:  # placa sem MCU: só o circuito, nada a compilar
+                self._log(g, "Placa sem MCU: simula-se só o circuito, sem firmware.")
+                self._arrancar(g, p, None, None)
+                return
             exe = qemu.find_qemu()
             if exe is None:
                 raise ErroJanela("falta o QEMU da Espressif: corre `pcbsim instalar-qemu --compilar` no Terminal")
@@ -346,7 +350,7 @@ class Aplicacao:
                 self._vivo(g)
             return cli._build_flash(fw, p.env or cfg.env or None, work, amb.mcu.familia, log=log, saida=log)
 
-    def _arrancar(self, g: int, p: Projeto, flash: Path, exe: str) -> None:
+    def _arrancar(self, g: int, p: Projeto, flash: Path | None, exe: str | None) -> None:
         o = self.opcoes
         with self.lock:
             self._vivo(g)
@@ -355,7 +359,9 @@ class Aplicacao:
             iniciais = list(self.iniciais)
             amb = self._copia(p.editor.amb)
         passo_s = None
-        if not o.tempo_real and qemu.tem_relogio(exe):
+        if amb.mcu is None:
+            passo_s = (o.passo_ms or cli.PASSO_SEM_MCU_MS) / 1000
+        elif not o.tempo_real and qemu.tem_relogio(exe):
             passo_s = (o.passo_ms or cli.passo_automatico_ms(amb)) / 1000
         if o.deterministico and passo_s is None:
             print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
