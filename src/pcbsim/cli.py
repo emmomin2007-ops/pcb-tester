@@ -186,6 +186,9 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     from . import energia
 
     amb.energia = energia.construir(usada, bib, amb, res)
+    from . import dc
+
+    amb.dc = dc.construir(usada, bib, amb, res.rails)
     if not amb.alimentacao:
         res.avisos.extend(energia.avisos_estaticos(amb.energia))
     vistos = {a.mensagem for a in amb.avisos}

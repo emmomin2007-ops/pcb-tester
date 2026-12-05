@@ -78,6 +78,7 @@ class Ambiente:
     pecas: dict[str, str] = field(default_factory=dict)  # ref -> ficha da biblioteca
     nao_reconhecidas: list[str] = field(default_factory=list)  # o que a IA terá de descrever
     energia: object = None  # energia.Energia: consumos, reguladores e baterias (preenchido em cli._build)
+    dc: object = None  # dc.PlacaDC: o circuito da placa inteira, para o multímetro e a térmica (cli._build)
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
     sem_fonte_ok: set[str] = field(default_factory=set)  # nets de fontes desligadas no .pcb_sim (ex.: USB por ligar)
 

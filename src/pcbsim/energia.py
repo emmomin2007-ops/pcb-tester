@@ -86,6 +86,7 @@ class Estado:
     mcu_v: float | None
     brownout: bool
     avisos: list[str] = field(default_factory=list)
+    totais: dict[str, float] = field(default_factory=dict)  # rail -> A, com o que os rails a jusante tiram
 
     def para_dict(self) -> dict:
         return {
@@ -242,7 +243,7 @@ class Energia:
         if brown:
             n = lambda x: f"{x:.2f}".replace(".", ",")  # noqa: E731
             avisos.append(f"{self.mcu_ref or 'MCU'} com {n(mcu_v)} V, abaixo do mínimo ({n(self.mcu_v_min)} V): o chip reinicia (brownout).")
-        return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos)
+        return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos, total)
 
     def resumo(self) -> str:
         """Consumo típico e máximo, para o `pcbsim validar`."""

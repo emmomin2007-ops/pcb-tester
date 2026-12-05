@@ -795,6 +795,25 @@ class Simulacao:
         en = self.ambiente.energia
         return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in (en.consumo_gpio if en else {})}
 
+    def niveis_todos(self) -> dict[int, str]:
+        """Nível de todos os GPIOs ligados na placa: "0", "1" ou "z" (entrada ou ainda não configurado)."""
+        placa = getattr(self.ambiente, "dc", None)
+        st = self.runner.tracker.state
+        gpios = set(placa.gpio_net) if placa is not None else set()
+        return {g: (str(st.level(g)) if st.is_output(g) else "z") for g in gpios}
+
+    def solucao_dc(self):
+        """Tensões e correntes da placa inteira agora (dc.Solucao), ou None sem placa."""
+        placa = getattr(self.ambiente, "dc", None)
+        if placa is None:
+            return None
+        est = self.energia
+        tensoes = dict(est.tensoes) if est is not None else {}
+        if self.ambiente.alimentacao or (est is not None and est.brownout and not tensoes):
+            tensoes = {n: 0.0 for n in placa.rails}
+        niveis = {} if self._brownout else self.niveis_todos()
+        return placa.resolver(niveis, tensoes, est)
+
     def passo_energia(self, dt: float) -> None:
         """Atualiza correntes, tensões e baterias; brownout se o MCU ficar sem tensão."""
         en = getattr(self.ambiente, "energia", None)
