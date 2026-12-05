@@ -94,11 +94,18 @@ class Resultado:
     saida: list[str] = field(default_factory=list)  # o que o ngspice escreveu (stdout/stderr)
 
     def __getitem__(self, nome: str) -> list[float]:
-        chave = nome.lower()
-        for k, v in self.vetores.items():
-            if k.lower() == chave:
-                return v
-        raise KeyError(nome)
+        """Pelo nome do ngspice ("b", "v1#branch", "time") ou à SPICE: "v(b)", "i(v1)"."""
+        chave = nome.strip().lower()
+        alternativas = [chave]
+        if chave.startswith("v(") and chave.endswith(")"):
+            alternativas.append(chave[2:-1])
+        elif chave.startswith("i(") and chave.endswith(")"):
+            alternativas.append(chave[2:-1] + "#branch")
+        por_nome = {k.lower(): v for k, v in self.vetores.items()}
+        for a in alternativas:
+            if a in por_nome:
+                return por_nome[a]
+        raise KeyError(f"{nome} (há: {', '.join(sorted(self.vetores)[:20])})")
 
 
 class Ngspice:

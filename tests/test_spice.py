@@ -29,6 +29,7 @@ def test_ponto_de_funcionamento(ng):
     r = ng.correr("divisor\nV1 a 0 DC 5\nR1 a b 1k\nR2 b 0 1k", "op")
     assert r["v(b)"][0] == pytest.approx(2.5)
     assert ng.versao
+    assert r["b"] == r["v(b)"] and r["i(v1)"][0] == pytest.approx(-2.5e-3)  # a corrente entra no + da fonte
 
 
 def test_transitorio_rc(ng):
@@ -42,6 +43,6 @@ def test_transitorio_rc(ng):
 
 def test_netlist_errada(ng):
     with pytest.raises(spice.ErroSpice):
-        ng.correr("mau\nR1 a\nV1 a 0 1", "op")
+        ng.correr("mau\nX1 a 0 naoexiste\nV1 a 0 1\nR1 a 0 1k", "op")
     # depois de um erro continua a funcionar
     assert ng.correr("bom\nV1 a 0 1\nR1 a 0 1k", "op")["v(a)"][0] == pytest.approx(1)
