@@ -420,10 +420,8 @@ def t_associar_modelo3d(a: dict) -> str:
                     "com substituir = true, ou edita o modelos3d.toml.")
 
 
-def t_medir(a: dict) -> str:
-    """Multímetro sobre a solução DC da placa (sem correr o firmware)."""
-    from . import multimetro
-
+def _solucao(a: dict):
+    """Placa, ambiente e solução DC com os níveis de GPIO pedidos (para medir e temperaturas)."""
     alvo = _caminho(a.get("projeto", ""))
     cfg, sch, pcb, fw, usar = _projeto(alvo)
     _, amb, _, _ = _ambiente(cfg, sch, pcb, usar)
@@ -435,13 +433,40 @@ def t_medir(a: dict) -> str:
         try:
             niveis[int(str(g).upper().removeprefix("GPIO"))] = str(v).lower() if str(v).lower() in ("0", "1", "z") else "z"
         except ValueError:
-            raise ErroFerramenta(f"GPIO inválido: {g}")
+            raise ErroFerramenta(f"GPIO inválido: {g}") from None
     en = amb.energia
     est = en.passo({g: niveis.get(g, "z") for g in en.consumo_gpio}) if en is not None else None
     tensoes = est.tensoes if est is not None else None
     if amb.alimentacao:
         tensoes = {n: 0.0 for n in placa.rails}
-    sol = placa.resolver(niveis, tensoes, est)
+    return amb, placa, niveis, placa.resolver(niveis, tensoes, est)
+
+
+def t_temperaturas(a: dict) -> str:
+    """Câmara térmica: temperatura de cada peça em regime permanente."""
+    from . import termica
+
+    amb, _, niveis, sol = _solucao(a)
+    ta = a.get("ambiente_c")
+    temps = amb.termica.calcular(sol, float(ta) if isinstance(ta, (int, float)) else None)
+    n = lambda x, c=1: f"{x:.{c}f}".replace(".", ",")  # noqa: E731
+    linhas = [f"Ambiente {n(float(ta) if isinstance(ta, (int, float)) else amb.termica.t_ambiente)} °C · "
+              f"GPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos em entrada'}"]
+    for ref, d in sorted(temps.items(), key=lambda kv: -(kv[1].get("t_c") or 0)):
+        if d.get("t_c") is None:
+            linhas.append(f"{ref}: {n(d['p_w'] * 1000)} mW, sem ficha térmica")
+        else:
+            linhas.append(f"{ref}: {n(d['t_c'])} °C ({n(d['p_w'] * 1000)} mW, máx. {n(d['t_max_c'], 0)} °C, ficha {d['ficha']}){' · ' + d['estado'].upper() if d['estado'] != 'ok' else ''}")
+    for av in termica.avisos(temps):
+        linhas.append(f"[{av.gravidade}] {av.mensagem}")
+    return "\n".join(linhas)
+
+
+def t_medir(a: dict) -> str:
+    """Multímetro sobre a solução DC da placa (sem correr o firmware)."""
+    from . import multimetro
+
+    amb, placa, niveis, sol = _solucao(a)
     modo = a.get("modo") or "v"
     try:
         m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "")
@@ -456,7 +481,6 @@ def t_medir(a: dict) -> str:
     if m.nota:
         linha += f"\n{m.nota}"
     if m.modo in ("v", "a"):
-        soltos = sorted(g for g in placa.gpio_net if niveis.get(g, "z") == "z")
         linha += f"\nGPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
         if amb.alimentacao:
             linha += f"\nA placa não tem energia: {amb.alimentacao}"
@@ -535,6 +559,17 @@ FERRAMENTAS = {
          "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
                    "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"}},
+        ["projeto"],
+    ),
+    "temperaturas": (
+        t_temperaturas,
+        "Câmara térmica: temperatura de cada peça em regime permanente (T = ambiente + P·θJA, com a potência da solução DC "
+        "pelo cobre e as fichas térmicas por encapsulamento), com avisos acima da temperatura ou potência máxima. As peças "
+        "que dissipam sem ficha térmica precisam de uma [[termico]] (formato em biblioteca/termicos/LEIA-ME.md).",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim"),
+         "ambiente_c": {"type": "number", "description": "Temperatura ambiente (°C, por omissão 25)"},
+         "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
+                   "description": "Nível de cada GPIO, ex.: {\"21\": \"0\"} (os outros ficam em entrada)"}},
         ["projeto"],
     ),
     "inspecionar_placa": (

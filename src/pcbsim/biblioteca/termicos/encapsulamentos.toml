@@ -1,0 +1,279 @@
+# Fichas térmicas por encapsulamento (valores típicos; ver LEIA-ME.md).
+# Placa FR4 com pouco cobre à volta da peça; com planos de cobre grandes aquece menos.
+
+# --- Resistências SMD: θ = (155 - 70) / P_nominal (curva de derating, IEC 60115-1) ---
+[[termico]]
+id = "R_0402"
+descricao = "Resistência SMD 0402 (1/16 W)"
+reconhecer.footprint = ["(^|:)R_0402"]
+theta_ja_c_w = 1360
+t_max_c = 155
+p_max_w = 0.0625
+fonte = "derating IEC 60115-1: 1/16 W a 70 °C, 0 W a 155 °C"
+
+[[termico]]
+id = "R_0603"
+descricao = "Resistência SMD 0603 (1/10 W)"
+reconhecer.footprint = ["(^|:)R_0603"]
+theta_ja_c_w = 850
+t_max_c = 155
+p_max_w = 0.1
+fonte = "derating IEC 60115-1: 1/10 W a 70 °C, 0 W a 155 °C"
+
+[[termico]]
+id = "R_0805"
+descricao = "Resistência SMD 0805 (1/8 W)"
+reconhecer.footprint = ["(^|:)R_0805"]
+theta_ja_c_w = 680
+t_max_c = 155
+p_max_w = 0.125
+fonte = "derating IEC 60115-1: 1/8 W a 70 °C, 0 W a 155 °C"
+
+[[termico]]
+id = "R_1206"
+descricao = "Resistência SMD 1206 (1/4 W)"
+reconhecer.footprint = ["(^|:)R_1206"]
+theta_ja_c_w = 340
+t_max_c = 155
+p_max_w = 0.25
+fonte = "derating IEC 60115-1: 1/4 W a 70 °C, 0 W a 155 °C"
+
+[[termico]]
+id = "R_2512"
+descricao = "Resistência SMD 2512 (1 W)"
+reconhecer.footprint = ["(^|:)R_2512"]
+theta_ja_c_w = 85
+t_max_c = 155
+p_max_w = 1.0
+fonte = "derating IEC 60115-1: 1 W a 70 °C, 0 W a 155 °C"
+
+[[termico]]
+id = "R_THT_0207"
+descricao = "Resistência THT 0207 (1/4 W)"
+reconhecer.footprint = ["R_Axial_DIN0207"]
+theta_ja_c_w = 340
+t_max_c = 155
+p_max_w = 0.25
+fonte = "derating de resistência de filme 1/4 W"
+
+# --- Fusíveis SMD ---
+[[termico]]
+id = "fusivel_1206"
+descricao = "Fusível / polyfuse SMD 1206"
+reconhecer.footprint = ["(^|:)Fuse_1206"]
+theta_ja_c_w = 340
+t_max_c = 125
+fonte = "típico de um 1206"
+
+# --- LEDs ---
+[[termico]]
+id = "LED_0603"
+descricao = "LED SMD 0603"
+reconhecer.footprint = ["(^|:)LED_0603"]
+theta_ja_c_w = 500
+t_max_c = 100
+p_max_w = 0.075
+fonte = "típico de LEDs 0603 (Tj máx. 95-110 °C)"
+
+[[termico]]
+id = "LED_0805"
+descricao = "LED SMD 0805"
+reconhecer.footprint = ["(^|:)LED_0805"]
+theta_ja_c_w = 450
+t_max_c = 100
+p_max_w = 0.08
+fonte = "típico de LEDs 0805"
+
+[[termico]]
+id = "LED_THT_5mm"
+descricao = "LED THT 3 mm / 5 mm"
+reconhecer.footprint = ["LED_D[35]\\.0mm"]
+theta_ja_c_w = 300
+t_max_c = 100
+p_max_w = 0.1
+fonte = "típico de LEDs de 5 mm"
+
+# --- Díodos ---
+[[termico]]
+id = "SOD-123"
+descricao = "Díodo SOD-123"
+reconhecer.footprint = ["(^|:)D_SOD-123"]
+theta_ja_c_w = 340
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SOD-323"
+descricao = "Díodo SOD-323"
+reconhecer.footprint = ["(^|:)D_SOD-323"]
+theta_ja_c_w = 500
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "MELF"
+descricao = "Díodo MELF / MiniMELF"
+reconhecer.footprint = ["MELF"]
+theta_ja_c_w = 150
+t_max_c = 150
+fonte = "típico de DO-213AB com pads mínimos"
+
+[[termico]]
+id = "SMA"
+descricao = "Díodo SMA (DO-214AC)"
+reconhecer.footprint = ["(^|:)D_SMA", "DO-214AC"]
+theta_ja_c_w = 100
+t_max_c = 150
+fonte = "típico de DO-214AC com pads mínimos"
+
+[[termico]]
+id = "SMB"
+descricao = "Díodo SMB (DO-214AA)"
+reconhecer.footprint = ["(^|:)D_SMB", "DO-214AA"]
+theta_ja_c_w = 75
+t_max_c = 150
+fonte = "típico de DO-214AA com pads mínimos"
+
+[[termico]]
+id = "DO-41"
+descricao = "Díodo THT DO-41"
+reconhecer.footprint = ["DO-41"]
+theta_ja_c_w = 100
+t_max_c = 150
+fonte = "típico de DO-41 com terminais de 10 mm"
+
+# --- Transístores e CIs pequenos ---
+[[termico]]
+id = "SOT-23"
+descricao = "SOT-23 / TSOT-23"
+reconhecer.footprint = ["(^|:)T?SOT-23(?!-[5-8])", "(^|:)SOT-23-3"]
+theta_ja_c_w = 350
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SOT-23-5-6"
+descricao = "SOT-23-5 / SOT-23-6"
+reconhecer.footprint = ["(^|:)T?SOT-23-[56]"]
+theta_ja_c_w = 250
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SC-70"
+descricao = "SC-70 / SOT-323 / SOT-363"
+reconhecer.footprint = ["SC-70", "SOT-323", "SOT-363"]
+theta_ja_c_w = 400
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SOT-143"
+descricao = "SOT-143"
+reconhecer.footprint = ["SOT-143"]
+theta_ja_c_w = 400
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SOT-89"
+descricao = "SOT-89"
+reconhecer.footprint = ["SOT-89"]
+theta_ja_c_w = 125
+t_max_c = 150
+fonte = "típico JEDEC (placa 1s)"
+
+[[termico]]
+id = "SOT-223"
+descricao = "SOT-223 (ex.: AMS1117)"
+reconhecer.footprint = ["SOT-223"]
+theta_ja_c_w = 90
+theta_jc_c_w = 15
+t_max_c = 125
+fonte = "AMS1117: θJA 90 °C/W, θJC 15 °C/W; Tj máx. 125 °C"
+
+[[termico]]
+id = "TO-252"
+descricao = "TO-252 (DPAK)"
+reconhecer.footprint = ["TO-252"]
+theta_ja_c_w = 50
+theta_jc_c_w = 3
+t_max_c = 150
+fonte = "típico de DPAK com 1 pol² de cobre"
+
+[[termico]]
+id = "TO-220"
+descricao = "TO-220 sem dissipador"
+reconhecer.footprint = ["TO-220"]
+theta_ja_c_w = 62
+theta_jc_c_w = 2
+t_max_c = 150
+fonte = "típico de TO-220 ao ar, sem dissipador"
+
+[[termico]]
+id = "SOIC-8"
+descricao = "SOIC-8"
+reconhecer.footprint = ["SOIC-8(?!\\d)", "SO-8(?!\\d)"]
+theta_ja_c_w = 125
+t_max_c = 150
+fonte = "típico JEDEC JESD51-7"
+
+[[termico]]
+id = "SOIC-14-16"
+descricao = "SOIC-14 / SOIC-16"
+reconhecer.footprint = ["SOIC-1[46]"]
+theta_ja_c_w = 90
+t_max_c = 150
+fonte = "típico JEDEC JESD51-7"
+
+[[termico]]
+id = "TSSOP"
+descricao = "TSSOP / MSOP"
+reconhecer.footprint = ["TSSOP", "MSOP"]
+theta_ja_c_w = 150
+t_max_c = 150
+fonte = "típico JEDEC JESD51-7"
+
+[[termico]]
+id = "QFN"
+descricao = "QFN / DFN com pad exposto soldado"
+reconhecer.footprint = ["QFN", "DFN"]
+theta_ja_c_w = 45
+t_max_c = 125
+fonte = "típico JEDEC JESD51-7 com pad exposto e vias"
+
+# --- Optoacopladores ---
+[[termico]]
+id = "DIP-4"
+descricao = "Optoacoplador DIP-4 / SMDIP-4"
+reconhecer.footprint = ["DIP-4", "SOP-4"]
+theta_ja_c_w = 400
+t_max_c = 100
+p_max_w = 0.2
+fonte = "típico de optoacopladores (P total 200 mW, ambiente máx. 100 °C)"
+
+# --- Relés ---
+[[termico]]
+id = "rele-cubo"
+descricao = "Relé cubo (SRD, JQC, HF46...)"
+reconhecer.footprint = ["(?i)relay"]
+theta_ja_c_w = 60
+t_max_c = 85
+fonte = "subida de temperatura típica da bobina (~20 °C com 0,36 W); ambiente máx. 85 °C"
+
+# --- Módulos e MCUs ---
+[[termico]]
+id = "ESP32-WROOM"
+descricao = "Módulo ESP32-WROOM / WROVER / S3-WROOM"
+reconhecer.footprint = ["ESP32-(S3-)?WROOM", "ESP32-WROVER"]
+theta_ja_c_w = 30
+t_max_c = 85
+fonte = "módulo com blindagem; ambiente de funcionamento máx. 85 °C (datasheet do módulo)"
+
+[[termico]]
+id = "LQFP"
+descricao = "LQFP (MCU)"
+reconhecer.footprint = ["LQFP"]
+theta_ja_c_w = 50
+t_max_c = 125
+fonte = "típico JEDEC JESD51-7 (LQFP-48 a LQFP-144)"

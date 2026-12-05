@@ -1623,6 +1623,8 @@ renderer.domElement.addEventListener("pointermove", (ev) => {
     (st && st.eletrico ? `<div class="st" style="color:var(--muted)">${eletricoTexto(st.eletrico)}</div>` : "") +
     (st && st.entrada ? `<div class="st" style="color:var(--muted)">carrega para premir${st.firmware ? "" : " (o firmware não vê: falta o QEMU com entradas)"}</div>` : "") +
     extra.map((c) => `<div class="st">ligado: ${TITULOS[c.tipo] || c.tipo} · ${c.texto}</div>`).join("") +
+    (ter.aberto && ter.pecas[ref] && ter.pecas[ref].t_c != null
+      ? `<div class="st">${ter.pecas[ref].t_c.toFixed(1).replace(".", ",")} °C · ${(ter.pecas[ref].p_w * 1000).toFixed(1).replace(".", ",")} mW</div>` : "") +
     (e && (window.__pcbsimModelos || {}).feito && !(e.pecas3d || []).length ? '<div class="st" style="color:var(--muted)">sem modelo 3D (forma simples)</div>' : "");
   tip.style.display = "block";
   tip.style.left = `${ev.clientX - r.left + 14}px`;
@@ -1681,6 +1683,7 @@ function mmMarca(qual, pad) {
   const cabo = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 7, 16), new THREE.MeshStandardMaterial({ color: cor, roughness: 0.5 }));
   cabo.position.y = 2.2 + 3.5;
   g.add(ponta, cabo);
+  g.traverse((o) => (o.userData.terIgnorar = true));
   const y = pad.topo ? 0.04 : -T - 0.04;
   g.position.set(pad.x, y, pad.y);
   if (!pad.topo) g.rotation.x = Math.PI;
@@ -1790,6 +1793,82 @@ renderer.domElement.addEventListener("pointerup", (ev) => {
   }
   mmLer();
 });
+
+
+// ---------------------------------------------------------------------------
+// Câmara térmica: cor de cada peça pela temperatura (POST /termica)
+
+const ter = { aberto: false, t: null, pecas: {} };
+const TER_CORES = [[0, 0, 16], [59, 15, 112], [140, 41, 129], [222, 73, 104], [254, 159, 109], [252, 253, 191]]; // "inferno"
+
+function terCor(k) {
+  k = Math.max(0, Math.min(1, k)) * (TER_CORES.length - 1);
+  const i = Math.min(Math.floor(k), TER_CORES.length - 2), f = k - i, a = TER_CORES[i], b = TER_CORES[i + 1];
+  return new THREE.Color((a[0] + (b[0] - a[0]) * f) / 255, (a[1] + (b[1] - a[1]) * f) / 255, (a[2] + (b[2] - a[2]) * f) / 255);
+}
+
+const terMats = new Map(); // ref (ou "" para a placa) -> material da cor da temperatura
+function terMat(ref) {
+  let m = terMats.get(ref);
+  if (!m) { m = new THREE.MeshLambertMaterial({ color: 0x000010, emissive: 0x000000 }); terMats.set(ref, m); }
+  return m;
+}
+
+// Pinta tudo (placa e peças) com a cor da temperatura; guarda o material original.
+// Chamado a cada leitura: os modelos 3D que chegam depois também ficam pintados.
+function terPintar() {
+  markers.traverse((o) => (o.userData.terIgnorar = true));
+  for (const b of hlBoxes.values()) b.userData.terIgnorar = true;
+  root.traverse((o) => {
+    if (!o.isMesh || o.userData.terIgnorar) return;
+    if (o.material && o.material.isSpriteMaterial) return;
+    if (!o.userData.terOrig) o.userData.terOrig = o.material;
+    o.material = terMat(o.userData.ref || "");
+  });
+}
+
+function terRepor() {
+  root.traverse((o) => {
+    if (o.isMesh && o.userData.terOrig) { o.material = o.userData.terOrig; delete o.userData.terOrig; }
+  });
+}
+
+async function terLer() {
+  if (!ter.aberto) return;
+  try {
+    const amb = parseFloat($("ter-amb").value);
+    const r = await fetch("/termica", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ambiente_c: isNaN(amb) ? null : amb }) });
+    if (!r.ok) return;
+    const d = await r.json();
+    const lo = d.ambiente_c, hi = Math.max(d.max_c ?? lo, lo + 10);
+    const fmt = (x) => x.toFixed(1).replace(".", ",") + " °C";
+    $("ter-min").textContent = fmt(lo);
+    $("ter-max").textContent = fmt(hi);
+    const pintar = (m, c) => { m.color.copy(c).multiplyScalar(0.55); m.emissive.copy(c).multiplyScalar(0.6); };
+    pintar(terMat(""), terCor(0.04));
+    ter.pecas = d.pecas;
+    for (const [ref] of byRef) {
+      const p = d.pecas[ref];
+      const t = p && p.t_c != null ? p.t_c : lo;
+      pintar(terMat(ref), terCor(0.08 + 0.92 * (t - lo) / (hi - lo)));
+    }
+    terPintar();
+    const top = Object.entries(d.pecas).filter(([, p]) => p.t_c != null).sort((a, b) => b[1].t_c - a[1].t_c).slice(0, 6);
+    $("ter-lista").innerHTML = top.map(([ref, p]) =>
+      `<li class="${p.estado}">${ref} ${fmt(p.t_c)} · ${(p.p_w * 1000).toFixed(0)} mW</li>`).join("");
+  } catch (e) { /* a janela pode estar a mudar de fase */ }
+}
+
+function terAbrir(on) {
+  ter.aberto = on;
+  $("termica").hidden = !on;
+  $("ter-abrir").classList.toggle("sel", on);
+  clearInterval(ter.t);
+  if (on) { ter.t = setInterval(terLer, 500); terLer(); }
+  else terRepor();
+}
+$("ter-abrir").addEventListener("click", () => terAbrir(!ter.aberto));
+$("ter-amb").addEventListener("change", terLer);
 
 // ---------------------------------------------------------------------------
 // Arranque
