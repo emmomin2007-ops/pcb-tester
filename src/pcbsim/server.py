@@ -211,6 +211,13 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     self._json(400, {"erro": str(e)})
                     return
                 self._json(200, m.para_dict())
+            elif path == "/osciloscopio/ponta":
+                from . import osciloscopio
+
+                try:
+                    self._json(200, osciloscopio.ponta(ctx.atual(), str(body.get("ponta") or "")))
+                except osciloscopio.ErroPonta as e:
+                    self._json(400, {"erro": str(e)})
             elif path == "/osciloscopio":
                 from . import osciloscopio
 

@@ -307,6 +307,53 @@ def _num(x, padrao: float, lo: float, hi: float) -> float:
     return padrao
 
 
+class ErroPonta(ValueError):
+    pass
+
+
+def _gpio_tx(familia: str | None) -> int | None:
+    """O GPIO do TX da UART0, onde o canal UART (sintetizado a partir da série) faz sentido."""
+    from .board import ESP32_SPECIAL, ESP32S3_SPECIAL
+
+    if familia == "esp32s3":
+        return ESP32S3_SPECIAL["TXD0"]
+    if familia in (None, "esp32"):
+        return ESP32_SPECIAL["TXD0"]
+    return None
+
+
+def ponta(sim, alvo: str) -> dict:
+    """Uma ponta do osciloscópio num pad (POST /osciloscopio/ponta), como as do multímetro.
+
+    alvo: 'REF.pino' (ou o nome de uma net). Diz a net e os canais que se podem ver lá:
+    lógico (o GPIO do MCU nessa net), UART (se a net é a do TX) e analógico (V:<net>, ngspice).
+    `padrao` é o que a janela escolhe primeiro: UART no TX, senão lógico, senão analógico.
+    """
+    from . import multimetro
+
+    placa = getattr(getattr(sim, "ambiente", None), "dc", None)
+    if placa is None:
+        raise ErroPonta("Sem placa para pôr a ponta.")
+    try:
+        net = multimetro.net_de(placa, alvo)
+    except multimetro.ErroMedida as e:
+        raise ErroPonta(str(e)) from None
+    mcu = getattr(sim.ambiente, "mcu", None)
+    gpios = sorted(g for g, n in placa.gpio_net.items() if n == net)
+    canais: dict[str, str | None] = {"logico": gpio(gpios[0]) if gpios else None, "uart": None, "analogico": None}
+    if _gpio_tx(getattr(mcu, "familia", None)) in gpios:
+        canais["uart"] = UART
+    if hasattr(sim, "nets_analogicas") and net in sim.nets_analogicas():
+        canais["analogico"] = canal_v(net)
+    padrao = canais["uart"] or canais["logico"] or canais["analogico"]
+    if padrao is None:
+        if net in getattr(placa, "rails", {}) and placa.rails[net] == 0.0:
+            raise ErroPonta(f"{net.lstrip('/')} é a massa (a referência do osciloscópio).")
+        raise ErroPonta(f"Na net {net.lstrip('/')} não há nenhum GPIO e o osciloscópio analógico não está disponível"
+                        " (precisa da biblioteca de peças e do ngspice).")
+    return {"ponta": alvo, "net": net.lstrip("/"), "canais": canais, "padrao": padrao}
+
+
 def pedido(sim, body: dict) -> dict:
     """O pedido da janela (POST /osciloscopio): janela de tempo, trigger e canais.
 
