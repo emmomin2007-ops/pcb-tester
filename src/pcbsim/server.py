@@ -211,6 +211,18 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     self._json(400, {"erro": str(e)})
                     return
                 self._json(200, m.para_dict())
+            elif path == "/termica":
+                from . import termica
+
+                atual = ctx.atual()
+                amb = getattr(atual, "ambiente", None)
+                if amb is None or getattr(amb, "termica", None) is None:
+                    self._json(404, {"erro": "sem placa"})
+                    return
+                ta = body.get("ambiente_c")
+                ta = float(ta) if isinstance(ta, (int, float)) and not isinstance(ta, bool) and -60 <= ta <= 200 else None
+                temps = atual.temperaturas(ta) or {}
+                self._json(200, {**termica.resumo(temps), "ambiente_c": ta if ta is not None else amb.termica.t_ambiente})
             elif path == "/fase" and ctx.fases:
                 r = ctx.mudar_fase(str(body.get("fase") or ""))
                 self._json(400 if r.get("erro") else 200, r)

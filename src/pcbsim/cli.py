@@ -156,6 +156,17 @@ def build_environment(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Pat
     return amb, ver, pcb
 
 
+def _temperaturas_pior(amb) -> dict:
+    """Temperaturas com cada GPIO no nível que mais consome (como os avisos da energia)."""
+    en = amb.energia
+    pior = {}
+    for g, por_nivel in en.consumo_gpio.items():
+        pior[g] = max(("0", "1", "z"), key=lambda n, d=por_nivel: sum(max(v, 0) for v in d.get(n, {}).values()))
+    est = en.passo(pior)
+    sol = amb.dc.resolver(pior, est.tensoes, est)
+    return amb.termica.calcular(sol)
+
+
 def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = None):
     from . import biblioteca, eletrico, projeto_sim
 
@@ -189,6 +200,15 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     from . import dc
 
     amb.dc = dc.construir(usada, bib, amb, res.rails)
+    from . import termica
+
+    pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None
+    amb.termica = termica.Termica.construir(usada, termica.catalogo(pasta or Path(sch).parent))
+    if not amb.alimentacao:
+        try:
+            res.avisos.extend(termica.avisos(_temperaturas_pior(amb), " (com todas as saídas ligadas)"))
+        except Exception:  # noqa: BLE001 — a térmica é informativa: nunca impede a simulação
+            pass
     if not amb.alimentacao:
         res.avisos.extend(energia.avisos_estaticos(amb.energia))
     vistos = {a.mensagem for a in amb.avisos}

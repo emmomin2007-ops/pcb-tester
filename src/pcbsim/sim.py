@@ -814,6 +814,12 @@ class Simulacao:
         niveis = {} if self._brownout else self.niveis_todos()
         return placa.resolver(niveis, tensoes, est)
 
+    def temperaturas(self, t_ambiente: float | None = None) -> dict | None:
+        """Temperatura de cada peça agora (termica.Termica.calcular), ou None sem placa."""
+        ter = getattr(self.ambiente, "termica", None)
+        sol = self.solucao_dc() if ter is not None else None
+        return ter.calcular(sol, t_ambiente) if sol is not None else None
+
     def passo_energia(self, dt: float) -> None:
         """Atualiza correntes, tensões e baterias; brownout se o MCU ficar sem tensão."""
         en = getattr(self.ambiente, "energia", None)
