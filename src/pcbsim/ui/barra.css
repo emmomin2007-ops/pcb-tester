@@ -1,39 +1,52 @@
-/* Barra de separadores e cores das janelas do pcbsim, no estilo do OrcaSlicer.
-   Os valores vêm do código C++ do OrcaSlicer (AGPL-3.0, ver orca/ORIGEM.md):
-   barra e separadores de src/slic3r/GUI/Notebook.cpp (fundo #3B4446 no macOS, botões de
-   132×36 px ou 40×36 px só com ícone, separador escolhido #009688, cinzento ao passar);
-   versões escuras de Widgets/StateColor.cpp; fundo da vista 3D de GLCanvas3D.cpp
-   (#E7E7E7 / #54545A); barra de ferramentas de ImGuiWrapper.cpp (#FAFAFA / #393C42).
-   --ok-color e --info-color são do pcbsim (estados dos periféricos).
-   Usa-se com orca/global.css, que tem as variáveis base (--main-color, --bg-color, ...). */
+/* Barra de separadores e cores das janelas do pcbsim, com a disposição do OrcaSlicer.
+   Medidas do código C++ do OrcaSlicer (AGPL-3.0, ver orca/ORIGEM.md):
+   barra e separadores de src/slic3r/GUI/Notebook.cpp (botões de 132×36 px ou 40×36 px só
+   com ícone); botões de ação à direita da barra como o "Slice plate"/"Print plate" de
+   MainFrame::create_side_tools (SideButton: 24 px de altura, cantos de 12 px, texto à
+   esquerda com 15 px); fundo da vista 3D de GLCanvas3D.cpp (#E7E7E7 / #54545A); barra de
+   ferramentas de ImGuiWrapper.cpp (#FAFAFA / #393C42); títulos do painel lateral de
+   Plater.cpp (#F8F8F8 → #F1F1F1, 30 px).
+   Cores do pcbsim (2026-12-05, escolha do Rafael): destaque azul #2F7FD8 em vez do verde
+   #009688 do Orca, e barra cinzento-ardósia neutra em vez do #3B4446 esverdeado.
+   --ok-color e --info-color são do pcbsim (estados dos periféricos); --icone-* são as cores
+   dos ícones dos cartões por categoria (regras em icones/LEIA-ME.md). */
 
 :root {
-  --barra-bg: #3B4446; --barra-sel: #009688; --barra-hover: #6B6B6B; --barra-fg: #FEFEFE;
+  --barra-bg: #353A40; --barra-sel: #2F7FD8; --barra-hover: #4A5058; --barra-fg: #FEFEFE;
+  --acao-bg: #2F7FD8; --acao-hover: #4A93E3; --acao-premido: #2468B5;
   --vista-bg: #E7E7E7; --ferramentas-bg: #FAFAFA;
-  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #EEEEEE;
-  --ok-color: #00AE42; --info-color: #1F8EEA;
+  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #E4E4E4;
+  --ok-color: #00AE42; --info-color: #139FC0;
+  --icone-energia: #C98A12; --icone-saida: #2F7FD8; --icone-entrada: #8A5CD6; --icone-comunicacao: #139FC0;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --barra-bg: #2D2D30; --barra-sel: #00675B; --barra-hover: #4D4D54;
+    --barra-bg: #2D2D30; --barra-sel: #2466B0; --barra-hover: #4D4D54;
+    --acao-bg: #2466B0; --acao-hover: #2F7FD8; --acao-premido: #1D5591;
     --vista-bg: #54545A; --ferramentas-bg: #393C42;
     --titulo-bg: linear-gradient(#36363C, #36363B); --separador: #4C4C55;
-    --ok-color: #4CC774; --info-color: #2778D2;
+    --ok-color: #4CC774; --info-color: #34BED8;
+    --icone-energia: #E6B04A; --icone-saida: #5A9BE6; --icone-entrada: #B592F2; --icone-comunicacao: #34BED8;
   }
 }
 :root[data-tema="claro"] {
-  --barra-bg: #3B4446; --barra-sel: #009688; --barra-hover: #6B6B6B;
+  --barra-bg: #353A40; --barra-sel: #2F7FD8; --barra-hover: #4A5058;
+  --acao-bg: #2F7FD8; --acao-hover: #4A93E3; --acao-premido: #2468B5;
   --vista-bg: #E7E7E7; --ferramentas-bg: #FAFAFA;
-  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #EEEEEE;
-  --ok-color: #00AE42; --info-color: #1F8EEA;
+  --titulo-bg: linear-gradient(#F8F8F8, #F1F1F1); --separador: #E4E4E4;
+  --ok-color: #00AE42; --info-color: #139FC0;
+  --icone-energia: #C98A12; --icone-saida: #2F7FD8; --icone-entrada: #8A5CD6; --icone-comunicacao: #139FC0;
 }
 :root[data-tema="escuro"] {
-  --barra-bg: #2D2D30; --barra-sel: #00675B; --barra-hover: #4D4D54;
+  --barra-bg: #2D2D30; --barra-sel: #2466B0; --barra-hover: #4D4D54;
+  --acao-bg: #2466B0; --acao-hover: #2F7FD8; --acao-premido: #1D5591;
   --vista-bg: #54545A; --ferramentas-bg: #393C42;
   --titulo-bg: linear-gradient(#36363C, #36363B); --separador: #4C4C55;
-  --ok-color: #4CC774; --info-color: #2778D2;
+  --ok-color: #4CC774; --info-color: #34BED8;
+  --icone-energia: #E6B04A; --icone-saida: #5A9BE6; --icone-entrada: #B592F2; --icone-comunicacao: #34BED8;
 }
 
+/* Barra de cima: separadores à esquerda, estado e botões de ação à direita (OrcaSlicer) */
 #Barra {
   flex: 0 0 36px; height: 36px; display: flex; align-items: stretch; background: var(--barra-bg); color: var(--barra-fg);
   font: 14px/36px system-ui, -apple-system, "Helvetica Neue", sans-serif; user-select: none; -webkit-user-select: none;
@@ -46,15 +59,34 @@
 #Barra .Separador:hover:not(.Sel):not(:disabled) { background: var(--barra-hover); }
 #Barra .Separador.Sel { background: var(--barra-sel); }
 #Barra .Separador:disabled { opacity: .45; cursor: default; }
-#Barra .Separador img { width: 20px; height: 20px; display: block; }
+#Barra .Separador img, #Barra .Separador svg { width: 20px; height: 20px; display: block; }
 #Barra .Espaco { flex: 1; }
-#Barra .Lado { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 12px; color: #C9CBCC; min-width: 0; }
-#Barra .Lado .Projeto { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; color: var(--barra-fg); }
+#Barra .Lado { display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 12px; color: #C9CBCC; min-width: 0; }
+#Barra .Lado.Acoes { gap: 15px; padding: 0 19px 0 6px; }
 #Barra .BotaoBarra {
   height: 24px; line-height: 22px; padding: 0 10px; border-radius: 12px; border: 1px solid rgba(255,255,255,.25);
   background: transparent; color: var(--barra-fg); font: 12px system-ui, -apple-system, sans-serif; cursor: pointer; white-space: nowrap;
 }
 #Barra .BotaoBarra:hover { background: var(--barra-hover); }
+/* Botão só com ícone (tema), 24×24 como o "sidebutton_dropdown" do Orca */
+#Barra .BotaoIcone {
+  width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 6px;
+  background: transparent; color: #C9CBCC; cursor: pointer;
+}
+#Barra .BotaoIcone:hover { background: var(--barra-hover); color: var(--barra-fg); }
+#Barra .BotaoIcone svg { width: 18px; height: 18px; display: block; }
+/* Botões de ação (SideButton do Orca): pílula de 24 px com a cor de destaque */
+#Barra .BotaoAcao {
+  height: 24px; min-width: 112px; padding: 0 19px 0 15px; border: 0; border-radius: 12px; background: var(--acao-bg); color: #FEFEFE;
+  font: 600 13px/24px system-ui, -apple-system, sans-serif; text-align: left; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 7px;
+}
+#Barra .BotaoAcao:hover:not(:disabled) { background: var(--acao-hover); }
+#Barra .BotaoAcao:active:not(:disabled) { background: var(--acao-premido); }
+#Barra .BotaoAcao:disabled { background: #6B6B6B; color: #ACACAC; cursor: default; }
+#Barra .BotaoAcao.Secundario { background: transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); font-weight: 400; }
+#Barra .BotaoAcao.Secundario:hover:not(:disabled) { background: var(--barra-hover); }
+#Barra .BotaoAcao svg { width: 12px; height: 12px; flex: none; }
 
 /* Diálogos no estilo dos do OrcaSlicer (botões ButtonTypeChoice do global.css) */
 .Fundo { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 50; }

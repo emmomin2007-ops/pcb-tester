@@ -1519,12 +1519,24 @@ function mostrarFase(f, erro) {
   $("sep-simular").title = preparar ? "Simular: compila o firmware e corre-o no QEMU" : "A simular (Preparar para parar)";
   $("dica-preparar").hidden = !preparar;
   $("tempo").hidden = f !== "simular";
-  $("serie").dataset.vazio = preparar ? "O firmware ainda não corre. Carrega em Simular para o compilar e arrancar."
+  $("serie").dataset.vazio = preparar ? "O firmware ainda não corre. Carrega em Simular placa (em cima, à direita) para o compilar e arrancar."
     : f === "a compilar" ? "A compilar o firmware…" : "";
   const e = $("estado");
   if (preparar) { e.textContent = "a preparar"; e.className = "pill preparar"; }
   else if (f === "a compilar") { e.textContent = "a compilar…"; e.className = "pill ocupado"; }
   mostrarErro(erro || "");
+  mostrarAcoes();
+}
+
+// Botões de ação à direita da barra (como o "Slice plate" / "Print plate" do OrcaSlicer):
+// Preparar → "Simular placa"; a compilar → "A compilar…" e "Parar"; simular → "Reiniciar" e "Parar".
+function mostrarAcoes() {
+  $("acoes").hidden = !comFases;
+  const sim = $("acao-simular"), rot = sim.querySelector("span");
+  $("acao-parar").hidden = fase === "preparar";
+  sim.disabled = fase === "a compilar";
+  rot.textContent = fase === "preparar" ? "Simular placa" : fase === "a compilar" ? "A compilar…" : "Reiniciar";
+  sim.title = fase === "simular" ? "Para a simulação, compila outra vez e arranca do início" : "Compila o firmware e corre-o no QEMU";
 }
 
 async function aoMudarFase(d) {
@@ -1554,6 +1566,19 @@ async function pedirFase(f) {
 
 $("sep-preparar").addEventListener("click", () => { if (comFases && fase !== "preparar") pedirFase("preparar"); });
 $("sep-simular").addEventListener("click", () => { if (comFases && fase === "preparar") pedirFase("simular"); });
+$("acao-simular").addEventListener("click", async () => {
+  if (!comFases || fase === "a compilar") return;
+  if (fase === "simular") await pedirFase("preparar"); // reiniciar: volta ao Preparar e compila de novo
+  pedirFase("simular");
+});
+$("acao-parar").addEventListener("click", () => { if (comFases && fase !== "preparar") pedirFase("preparar"); });
+
+// Secções do painel lateral: um clique no título fecha e abre (como no OrcaSlicer).
+document.querySelectorAll("aside .Seccao > h2").forEach((h) =>
+  h.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return;
+    h.parentElement.classList.toggle("Fechada");
+  }));
 
 $("editar").addEventListener("click", abrirEditor);
 $("sm-fechar").addEventListener("click", () => ($("sem-modelo").hidden = true));
@@ -1574,11 +1599,16 @@ $("abrir").addEventListener("click", async () => {
   if (r && r.ir) location.href = r.ir; // o projeto novo já está no Preparar
   else if (r && r.erro) window.pcbsimErro(r.erro);
 });
+const ICONE_SOL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>';
+const ICONE_LUA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
 // Tema escuro/claro (o mesmo do Início, guardado no espaço de trabalho)
 function aplicarTema(t) {
   const claro = t === "claro";
   document.documentElement.dataset.tema = claro ? "claro" : "escuro";
-  $("BotaoTema").textContent = claro ? "Tema escuro" : "Tema claro";
+  const b = $("BotaoTema"), texto = claro ? "Tema escuro" : "Tema claro";
+  b.title = texto;
+  b.setAttribute("aria-label", texto);
+  b.innerHTML = claro ? ICONE_LUA : ICONE_SOL;
 }
 aplicarTema(document.documentElement.dataset.tema);
 $("BotaoTema").addEventListener("click", () => {
@@ -2304,6 +2334,7 @@ async function init() {
   $("inicio").hidden = !urlInicio;
   if (comFases) mostrarFase(s.fase, s.erro);
   else setRunning(s.a_correr);
+  mostrarAcoes();
 
   if (pcb && pcb.contorno) {
     buildBoard(pcb);
