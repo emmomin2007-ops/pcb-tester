@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,15 @@ name = "pcbsim"
 version = "0.0.1"
 description = "Simulador de PCBs: importa KiCad, compila o firmware e corre a placa virtual"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: MacOS",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+  "Topic :: System :: Emulators",
+]
 dependencies = [
   "pywebview>=5; sys_platform == 'darwin'",
   "pypdf[crypto]>=5",  # texto das datasheets (índice de componentes); crypto: PDFs cifrados sem palavra-passe
@@ -16,6 +24,10 @@ dependencies = [
 [project.optional-dependencies]
 firmware = ["platformio"]
 dev = ["pytest", "graphifyy"]
+
+[project.urls]
+Repository = "https://github.com/rafaelandresmaio2005-ui/pcb-tester"
+Issues = "https://github.com/rafaelandresmaio2005-ui/pcb-tester/issues"
 
 [project.scripts]
 pcbsim = "pcbsim.cli:main"

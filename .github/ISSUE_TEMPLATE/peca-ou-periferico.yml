@@ -1,0 +1,36 @@
+name: Peça ou periférico novo
+description: Pedir (ou propor) uma ficha para a biblioteca de peças ou o catálogo de periféricos
+labels: ["biblioteca"]
+body:
+  - type: dropdown
+    id: tipo
+    attributes:
+      label: Tipo
+      options:
+        - Peça da placa (src/pcbsim/biblioteca/)
+        - Periférico externo (src/pcbsim/biblioteca/perifericos/)
+    validations:
+      required: true
+  - type: input
+    id: mpn
+    attributes:
+      label: Fabricante e MPN
+      placeholder: ex. Omron G5LE-1-24
+    validations:
+      required: true
+  - type: input
+    id: datasheet
+    attributes:
+      label: Link para a datasheet
+    validations:
+      required: true
+  - type: textarea
+    id: valores
+    attributes:
+      label: Valores relevantes
+      description: Os valores que o modelo elétrico precisa (Vf, hFE, bobina do relé, dropout, tensão, corrente...).
+  - type: textarea
+    id: ficha
+    attributes:
+      label: Ficha TOML (se já a tiveres)
+      render: toml

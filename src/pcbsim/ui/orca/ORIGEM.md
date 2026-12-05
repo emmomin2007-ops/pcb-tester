@@ -35,9 +35,9 @@ falta é `../sem-placa.svg`, do pcbsim).
 
 ## O que isto implica
 
-Para uso interno do Rafael, nada muda. Se a app (ou o `.dmg`) for dada a outra pessoa,
-tem de ir com o código-fonte do pcbsim sob a AGPL-3.0 (o repositório inteiro, porque a
-interface faz parte do mesmo programa).
+A interface faz parte do mesmo programa, por isso o pcbsim inteiro é distribuído sob a
+AGPL-3.0-or-later (`LICENSE` na raiz do repositório). Quem distribuir a app (ou o `.dmg`)
+tem de dar também o código-fonte do pcbsim.
 
 ## Atualizar ou tirar
 

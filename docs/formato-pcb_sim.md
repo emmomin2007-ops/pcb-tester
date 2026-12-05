@@ -18,6 +18,10 @@ firmware. **Abrir…** (no topo) troca de projeto.
 
 ## Exemplo
 
+Há ficheiros completos nos exemplos: [`blink.pcb_sim`](../examples/blink/blink.pcb_sim),
+[`estacao.pcb_sim`](../examples/estacao/estacao.pcb_sim) (ecrã e sensor I2C) e
+[`reles-4-canais.pcb_sim`](../examples/reles-4-canais/reles-4-canais.pcb_sim).
+
 ```toml
 formato = "pcb_sim"
 versao = 1
@@ -76,7 +80,7 @@ Sem nenhum `[[externo]]`, o pcbsim usa o que encontra sozinho na placa. Com eles
 | Campo | Para quê |
 |---|---|
 | `id` | Identificador único. Para os encontrados é a referência (`J1`, `USB1`, `J3.2`). |
-| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`, `ecra`, `sensor`. |
+| `tipo` | `fonte`, `bateria`, `carga` (num relé), `led`, `sinal` (saída), `botao`, `interruptor`, `entrada`, `analogico`, `ecra`, `sensor`, `can`, `pre_carga` (estes dois só no ESP32-S3). |
 | `predefinicao` | Opcional: o `id` de uma ficha do catálogo de periféricos (ver abaixo). O tipo e os parâmetros vêm da ficha. |
 | `conector` | Onde liga: um pino (`J3.2`) ou, para a carga de um relé e para o ecrã/sensor I2C, o conector (`J1`). |
 | `gpio` | Opcional. Sem ele, o GPIO vem das pistas da placa. Se for diferente do que as pistas dão, a simulação usa-o, mas fica um aviso. |
