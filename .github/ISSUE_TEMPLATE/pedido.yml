@@ -1,6 +1,6 @@
 name: Pedido de funcionalidade
 description: Uma ideia ou melhoria (feature request)
-labels: ["melhoria"]
+labels: ["enhancement"]
 body:
   - type: textarea
     id: problema
