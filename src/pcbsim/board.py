@@ -36,14 +36,16 @@ FAMILIAS = {
 }
 # STM32 (no Renode, `renode.py`): GPIO = porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45).
 # Nenhum pino é só de entrada; o arranque escolhe-se pelo BOOT0, que não é um GPIO.
-for _f in ("stm32f0", "stm32f1", "stm32f4", "stm32f7", "stm32g0", "stm32h7", "stm32l0", "stm32l1", "stm32l5"):
+for _f in ("stm32f0", "stm32f1", "stm32f4", "stm32f7", "stm32g0", "stm32h7", "stm32h745", "stm32l0", "stm32l1", "stm32l5"):
     FAMILIAS[_f] = {"so_entrada": (), "strapping": (), "maquina": "renode"}
 # Série do MPN (STM32F407 -> F4) -> família do pcbsim. As outras séries (F2, F3, G4, L4,
-# U5, WB...) e os de dois núcleos (H745/H747/H755/H757, WL5x) ainda não correm firmware.
+# U5, WB...) e os de dois núcleos WL5x/MP1 ainda não correm firmware. O H745/H747/H755/H757
+# (Cortex-M7 + Cortex-M4) é a família "stm32h745": dois ELF, um por núcleo (`renode.py`).
 _SERIES_STM32 = {"F0": "stm32f0", "F1": "stm32f1", "F4": "stm32f4", "F7": "stm32f7", "G0": "stm32g0",
                  "H7": "stm32h7", "L0": "stm32l0", "L1": "stm32l1", "L5": "stm32l5"}
 _STM32_RE = re.compile(r"STM32([A-Z]{1,2}\d)(\d{2,3})?")
-_DOIS_NUCLEOS = re.compile(r"STM32(H7[45][57]|WL5|MP1)")
+_DOIS_NUCLEOS = re.compile(r"STM32(WL5|MP1)")
+_H7_DOIS_NUCLEOS = re.compile(r"STM32H7[45][57]")
 
 
 @dataclass
@@ -141,6 +143,8 @@ def nome_gpio(familia: str | None, g: int) -> str:
 def nome_familia(familia: str | None) -> str:
     if familia == "esp32s3":
         return "ESP32-S3"
+    if familia == "stm32h745":
+        return "STM32H745/H747"
     if familia and familia.startswith("stm32"):
         return familia.upper()
     return "ESP32"
@@ -151,6 +155,8 @@ def _stm32(comp: Component) -> str | None:
     text = f"{comp.lib_id} {comp.value}".upper().replace(" ", "")
     if _DOIS_NUCLEOS.search(text):
         return None
+    if _H7_DOIS_NUCLEOS.search(text):
+        return "stm32h745"
     m = _STM32_RE.search(text)
     return _SERIES_STM32.get(m.group(1)) if m else None
 

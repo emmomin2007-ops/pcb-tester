@@ -90,8 +90,10 @@ def test_nomes_dos_pinos_e_familias():
     nl = Netlist({"U1": u})
     mcu = board.find_mcu(nl)
     assert mcu.familia == "stm32f4" and mcu.gpio_por_pino == {"1": 66, "2": 45}
-    dois = Netlist({"U1": Component("U1", "STM32H747XIH6", "MCU_ST_STM32H7:STM32H747XIHx")})
+    dois = Netlist({"U1": Component("U1", "STM32WL55JC", "MCU_ST_STM32WL:STM32WL55JCIx")})
     assert board.find_mcu(dois) is None and "dois núcleos" in board._outro_mcu(dois)[1]
+    h7 = Netlist({"U1": Component("U1", "STM32H747XIH6", "MCU_ST_STM32H7:STM32H747XIHx", pins={"1": Pin("1", "PB0", "/LD1")})})
+    assert board.find_mcu(h7).familia == "stm32h745" and board.nome_familia("stm32h745") == "STM32H745/H747"
     assert board.find_mcu(Netlist({"U1": Component("U1", "STM32L476RGTx", "")})) is None
 
 
@@ -149,6 +151,47 @@ def test_f1_tem_outros_registos():
         assert not r.tracker.state.is_output(45)
     finally:
         r.stop()
+
+
+def test_dois_nucleos_carrega_o_m4(tmp_path):
+    """H745/H747: com um cm4.elf ao lado do ELF do M7, a plataforma ganha o Cortex-M4."""
+    m7, m4 = tmp_path / "cm7.elf", tmp_path / renode.ELF_M4
+    m7.write_bytes(b"x")
+    m4.write_bytes(b"y")
+    falso = _RenodeFalso(uarts=("usart1",))
+    r = renode.RenodeRunner(m7, "stm32h745", [16], renode=["renode"])  # PB0
+    r.proc, r.mon = _Proc(), renode.Monitor(falso.porto)
+    try:
+        assert r.elf_m4 == m4
+        r._configurar()
+        repl = r._dir / "dois-nucleos.repl"
+        texto = repl.read_text()
+        assert 'using "platforms/cpus/stm32h747.repl"' in texto and 'cpuType: "cortex-m4"' in texto and "cpu: cpu2" in texto
+        assert f"machine LoadPlatformDescription @{repl}" in falso.cmds
+        i = falso.cmds.index(f"sysbus LoadELF @{m4} false true cpu2")
+        assert falso.cmds.index(f"sysbus LoadELF @{m7}") < i
+        assert "cpu2 VectorTableOffset 0x8100000" in falso.cmds and "sysbus.nvic2 Frequency 240000000" in falso.cmds
+        falso.mem[0x58020400] = 1  # GPIOB MODER: PB0 saída
+        falso.mem[0x58020414] = 1
+        r.avancar()
+        assert r.tracker.state.level(16) == 1
+    finally:
+        r.stop()
+    m4.unlink()
+    so_m7 = renode.RenodeRunner(m7, "stm32h745", [16], renode=["renode"])
+    assert so_m7.elf_m4 is None and so_m7.plataforma.endswith("stm32h747.repl")
+
+
+def test_envs_por_nucleo(tmp_path):
+    from pcbsim import firmware
+
+    (tmp_path / "platformio.ini").write_text("[env:h745_CM7]\n[env:h745_CM4]\n")
+    assert firmware.envs_por_nucleo(tmp_path) == ("h745_CM7", "h745_CM4")
+    (tmp_path / "platformio.ini").write_text("[env:cm4]\n[env:principal]\n")
+    assert firmware.envs_por_nucleo(tmp_path) == ("principal", "cm4")
+    assert firmware.envs_por_nucleo(tmp_path, "outro") == ("outro", "cm4")
+    (tmp_path / "platformio.ini").write_text("[env:nucleo_h745zi_q]\n")
+    assert firmware.envs_por_nucleo(tmp_path) == ("nucleo_h745zi_q", None)
 
 
 _ELF = os.environ.get("PCBSIM_RENODE_ELF")
