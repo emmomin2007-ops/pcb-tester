@@ -1634,6 +1634,7 @@ renderer.domElement.addEventListener("pointerleave", () => (tip.style.display = 
 let premido = null;
 renderer.domElement.addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
+  if (mm.aberto) return; // com o multímetro, carregar põe a ponta (ver Multímetro)
   const r = renderer.domElement.getBoundingClientRect();
   mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
@@ -1650,6 +1651,144 @@ window.addEventListener("pointerup", () => {
   if (premido.tipo !== "interruptor") enviarEntrada(premido.ref, false);
   premido = null;
   controls.enabled = true;
+});
+
+
+// ---------------------------------------------------------------------------
+// Multímetro: pontas nos pads da placa, leitura pelo servidor (POST /medir)
+
+const mm = { aberto: false, modo: "v", vermelha: null, preta: null, ref: null, alvo: "vermelha", pads: [], marcas: {}, t: null, down: null };
+const MM_MODOS = { v: "V⎓", a: "A", ohm: "Ω", continuidade: "•))", diodo: "▶|" };
+
+function mmPads(pcb) {
+  mm.pads = [];
+  for (const fp of pcb.componentes || []) {
+    for (const p of fp.pads || []) {
+      if (p.tipo === "np_thru_hole" || !p.n) continue;
+      const cams = (p.camadas || []).join(" ");
+      mm.pads.push({ ref: fp.ref, n: p.n, x: p.x, y: p.y, r: Math.max(p.w, p.h) / 2, net: p.net, topo: /\*\.Cu|F\.Cu/.test(cams) });
+    }
+  }
+}
+
+function mmMarca(qual, pad) {
+  if (mm.marcas[qual]) { root.remove(mm.marcas[qual]); mm.marcas[qual] = null; }
+  if (!pad) return;
+  const cor = qual === "vermelha" ? 0xd3271d : 0x111111;
+  const g = new THREE.Group();
+  const ponta = new THREE.Mesh(new THREE.ConeGeometry(0.35, 2.2, 16), new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.2 }));
+  ponta.rotation.x = Math.PI; ponta.position.y = 1.1;
+  const cabo = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 7, 16), new THREE.MeshStandardMaterial({ color: cor, roughness: 0.5 }));
+  cabo.position.y = 2.2 + 3.5;
+  g.add(ponta, cabo);
+  const y = pad.topo ? 0.04 : -T - 0.04;
+  g.position.set(pad.x, y, pad.y);
+  if (!pad.topo) g.rotation.x = Math.PI;
+  root.add(g);
+  mm.marcas[qual] = g;
+}
+
+function mmPadMaisPerto(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(root.children, true).filter((h) => !Object.values(mm.marcas).some((m) => m && m.getObjectById(h.object.id)));
+  const hit = hits[0];
+  if (!hit) return null;
+  const p = root.worldToLocal(hit.point.clone());
+  const ref = (() => { for (let o = hit.object; o; o = o.parent) if (o.userData && o.userData.ref) return o.userData.ref; return null; })();
+  const lista = ref && mm.modo !== "a" ? mm.pads.filter((q) => q.ref === ref) : mm.pads;
+  let melhor = null, dmin = Infinity;
+  for (const q of lista) {
+    const d = Math.hypot(q.x - p.x, q.y - p.z) - q.r;
+    if (d < dmin) { dmin = d; melhor = q; }
+  }
+  return { pad: melhor && (ref || dmin < 1.5) ? melhor : null, ref };
+}
+
+function mmMostrarPonta(qual) {
+  const el = $("mm-" + qual), v = mm[qual];
+  el.querySelector("b").textContent = v ? `${v.ref}.${v.n}` : (qual === "preta" ? "GND" : "—");
+  el.querySelector("span").textContent = v ? (v.netSim || v.net || "").replace(/^\//, "") : "";
+  $("mm-vermelha").classList.toggle("alvo", mm.alvo === "vermelha");
+  $("mm-preta").classList.toggle("alvo", mm.alvo === "preta");
+}
+
+function mmModo(m) {
+  mm.modo = m;
+  document.querySelectorAll("#mm-modos button").forEach((b) => b.classList.toggle("sel", b.dataset.m === m));
+  $("mm-modo").textContent = MM_MODOS[m];
+  $("mm-preta").style.display = m === "a" ? "none" : "";
+  $("mm-vermelha").style.display = m === "a" ? "none" : "";
+  $("mm-nota").className = "nota";
+  $("mm-nota").textContent = m === "a" ? "Carrega numa peça para medir a corrente que passa nela."
+    : (m === "v" ? "Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta)." : "Com a placa sem energia, como um multímetro real.");
+  mmLer();
+}
+
+async function mmLer() {
+  if (!mm.aberto) return;
+  const corpo = { modo: mm.modo };
+  if (mm.modo === "a") { if (!mm.ref) { $("mm-valor").textContent = "—"; $("mm-onde").textContent = ""; return; } corpo.ref = mm.ref; }
+  else {
+    if (!mm.vermelha) { $("mm-valor").textContent = "—"; $("mm-onde").textContent = ""; return; }
+    corpo.vermelha = `${mm.vermelha.ref}.${mm.vermelha.n}`;
+    if (mm.preta) corpo.preta = `${mm.preta.ref}.${mm.preta.n}`;
+  }
+  try {
+    const r = await fetch("/medir", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+    const d = await r.json();
+    if (!r.ok) { $("mm-valor").textContent = "Err"; $("mm-nota").className = "nota err"; $("mm-nota").textContent = d.erro || "erro"; return; }
+    $("mm-valor").textContent = d.texto;
+    $("mm-visor").classList.toggle("bip", !!d.bip);
+    $("mm-onde").textContent = d.modo === "a" ? d.ref : "";
+    if (mm.vermelha) mm.vermelha.netSim = d.vermelha;
+    if (mm.preta) mm.preta.netSim = d.preta;
+    mmMostrarPonta("vermelha"); mmMostrarPonta("preta");
+    if (d.nota) { $("mm-nota").className = "nota"; $("mm-nota").textContent = d.nota; }
+  } catch (e) { /* a janela pode estar a mudar de fase */ }
+}
+
+function mmAbrir(on) {
+  mm.aberto = on;
+  $("multimetro").hidden = !on;
+  $("mm-abrir").classList.toggle("sel", on);
+  clearInterval(mm.t);
+  if (on) { mm.t = setInterval(() => { if (mm.modo === "v" || mm.modo === "a") mmLer(); }, 300); mmLer(); }
+  else { mmMarca("vermelha", null); mmMarca("preta", null); }
+  if (on) { if (mm.vermelha) mmMarca("vermelha", mm.vermelha); if (mm.preta) mmMarca("preta", mm.preta); }
+}
+
+$("mm-abrir").addEventListener("click", () => mmAbrir(!mm.aberto));
+$("mm-fechar").addEventListener("click", () => mmAbrir(false));
+document.querySelectorAll("#mm-modos button").forEach((b) => b.addEventListener("click", () => mmModo(b.dataset.m)));
+$("mm-vermelha").addEventListener("click", () => { mm.alvo = "vermelha"; mmMostrarPonta("vermelha"); });
+$("mm-preta").addEventListener("click", () => {
+  if (mm.alvo === "preta" && mm.preta) { mm.preta = null; mmMarca("preta", null); mm.alvo = "vermelha"; mmLer(); } // segundo clique: volta à massa
+  else mm.alvo = "preta";
+  mmMostrarPonta("preta");
+});
+// Um clique (sem arrastar) põe a ponta; arrastar continua a rodar a placa.
+renderer.domElement.addEventListener("pointerdown", (ev) => { if (mm.aberto && ev.button === 0) mm.down = [ev.clientX, ev.clientY]; });
+renderer.domElement.addEventListener("pointerup", (ev) => {
+  if (!mm.aberto || !mm.down || ev.button !== 0) return;
+  const [x0, y0] = mm.down;
+  mm.down = null;
+  if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 4) return;
+  const got = mmPadMaisPerto(ev);
+  if (!got) return;
+  if (mm.modo === "a") {
+    if (!got.ref) return;
+    mm.ref = got.ref;
+  } else {
+    if (!got.pad) return;
+    const qual = ev.shiftKey ? "preta" : mm.alvo;
+    mm[qual] = { ...got.pad };
+    mmMarca(qual, got.pad);
+    mmMostrarPonta(qual);
+    if (qual === "preta") { mm.alvo = "vermelha"; mmMostrarPonta("vermelha"); }
+  }
+  mmLer();
 });
 
 // ---------------------------------------------------------------------------
@@ -1797,6 +1936,7 @@ async function init() {
 
   if (pcb && pcb.contorno) {
     buildBoard(pcb);
+    mmPads(pcb);
     const [x1, y1, x2, y2] = pcb.limites;
     root.position.set(-(x1 + x2) / 2, 0, -(y1 + y2) / 2);
     const size = Math.max(x2 - x1, y2 - y1);

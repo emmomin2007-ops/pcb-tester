@@ -195,6 +195,22 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 atual = ctx.atual()
                 ok = atual is not None and atual.entrada(str(body.get("ref", "")), v)
                 self._json(200 if ok else 404, {"ok": ok})
+            elif path == "/medir":
+                from . import multimetro
+
+                atual = ctx.atual()
+                placa = getattr(getattr(atual, "ambiente", None), "dc", None)
+                if placa is None:
+                    self._json(404, {"erro": "sem placa para medir"})
+                    return
+                modo = str(body.get("modo") or "v")
+                try:
+                    sol = atual.solucao_dc() if modo in ("v", "a") else None
+                    m = multimetro.medir(placa, sol, modo, str(body.get("vermelha") or ""), str(body.get("preta") or "") or None, str(body.get("ref") or ""))
+                except multimetro.ErroMedida as e:
+                    self._json(400, {"erro": str(e)})
+                    return
+                self._json(200, m.para_dict())
             elif path == "/fase" and ctx.fases:
                 r = ctx.mudar_fase(str(body.get("fase") or ""))
                 self._json(400 if r.get("erro") else 200, r)
