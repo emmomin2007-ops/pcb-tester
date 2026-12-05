@@ -92,6 +92,9 @@ jobs:
           APP="$PONTO/PCBSim.app"
           codesign --verify --deep "$APP"
           grep -q "xattr -dr com.apple.quarantine" "$PONTO/LEIA-ME antes de abrir.txt"
+          # o xattr do LEIA-ME só tira a quarentena (sem sudo) a ficheiros que o dono pode escrever
+          SO_LEITURA="$(find "$APP" ! -type l ! -perm -u+w | head -5)"
+          [ -z "$SO_LEITURA" ] || { echo "::error::Ficheiros só de leitura na app: $SO_LEITURA"; exit 1; }
           "$APP/Contents/Resources/ferramentas/qemu/bin/qemu-system-xtensa" --version
           "$APP/Contents/Resources/python/bin/python3" -c "import pcbsim, webview; print('pcbsim', pcbsim.__file__)"
           "$APP/Contents/Resources/ferramentas/bin/arduino-cli" version

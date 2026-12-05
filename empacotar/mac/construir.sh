@@ -112,6 +112,11 @@ echo "== ícone e Info.plist"
 sed "s/@VERSAO@/$VERSAO/g" "$AQUI/Info.plist" > "$C/Info.plist"
 printf 'APPL????' > "$C/PkgInfo"
 
+echo "== permissões"
+# Ficheiros só de leitura (o arduino-cli e os modelos do ngspice vêm assim do Homebrew)
+# não deixam o `xattr -dr com.apple.quarantine` tirar-lhes a quarentena sem sudo.
+chmod -R u+w "$APP"
+
 echo "== assinatura ad hoc"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep "$APP"
