@@ -768,21 +768,33 @@ function applyCard(card) {
 // ---------------------------------------------------------------------------
 // Painel de periféricos externos
 
-const ICONS = {
-  fonte: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e6b04a" stroke-width="2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
-  bateria: '<svg width="20" height="18" viewBox="0 0 26 24" fill="none" stroke="#5fcf8a" stroke-width="2"><rect x="2" y="6" width="19" height="12" rx="2"/><path d="M23 10v4"/><rect x="5" y="9" width="9" height="6" fill="#5fcf8a" stroke="none"/></svg>',
-  carga: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M3 12h5l6-5M14 12h7"/><circle cx="8" cy="12" r="1.5"/><circle cx="14" cy="12" r="1.5"/></svg>',
-  sinal: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fb2ff" stroke-width="2"><path d="M2 17h5V7h6v10h4V7h5"/></svg>',
-  botao: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
-  interruptor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="15" cy="12" r="2.5" fill="#c9a7ff" stroke="none"/></svg>',
-  entrada: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 12h12M10 8l4 4-4 4M17 5v14"/></svg>',
-  ecra: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><rect x="2" y="5" width="20" height="13" rx="1.5"/><path d="M6 9h6M6 13h9"/></svg>',
-  sensor: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><path d="M10 14V4a2 2 0 1 1 4 0v10a4 4 0 1 1-4 0z"/><circle cx="12" cy="17" r="1.5" fill="#7fd8ff" stroke="none"/></svg>',
-  analogico: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#c9a7ff" stroke-width="2"><path d="M2 14c3-8 5-8 7 0s4 8 7 0 4-6 6-4"/></svg>',
-  can: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><path d="M2 8h20M2 16h20"/><path d="M7 8v8M17 8v8"/></svg>',
-  pre_carga: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#e6b04a" stroke-width="2"><rect x="2" y="7" width="7" height="10" rx="1"/><path d="M9 12h4l3-3M18 12h4M16 9v6"/></svg>',
-  adc_isolado: '<svg width="20" height="18" viewBox="0 0 24 24" fill="none" stroke="#7fd8ff" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16" stroke-dasharray="2 2"/><path d="M6 14l2-4 2 4"/></svg>',
+// Ícones dos cartões: um .svg por tipo em ui/icones/ (regras e modelo em ui/icones/LEIA-ME.md),
+// servidos em /icones/<nome>.svg e carregados no init. Desenham-se com currentColor: a cor vem
+// da categoria (variáveis --icone-* do global.css, com uma cor de recurso que serve nos dois temas).
+const CATEGORIA_ICONE = {
+  fonte: "energia", bateria: "energia", pre_carga: "energia",
+  carga: "saida", sinal: "saida", led: "saida", rele: "saida",
+  botao: "entrada", interruptor: "entrada", entrada: "entrada", reset: "entrada", analogico: "entrada",
+  ecra: "comunicacao", sensor: "comunicacao", can: "comunicacao", adc_isolado: "comunicacao",
 };
+const COR_CATEGORIA = {
+  energia: "var(--icone-energia, #D99A2B)", saida: "var(--icone-saida, #2F7FD8)",
+  entrada: "var(--icone-entrada, #9B6FE0)", comunicacao: "var(--icone-comunicacao, #1FA9C9)",
+};
+const SVG_ICONE = {};
+async function carregarIcones() {
+  await Promise.all(Object.keys(CATEGORIA_ICONE).map(async (n) => {
+    try {
+      const r = await fetch(`/icones/${n}.svg`);
+      if (r.ok) SVG_ICONE[n] = await r.text();
+    } catch { /* sem o ícone, o cartão fica só com o texto */ }
+  }));
+}
+function icone(nome) {
+  const n = nome in SVG_ICONE ? nome : "sinal";
+  const svg = (SVG_ICONE[n] || "").replace("<svg ", '<svg width="20" height="20" ');
+  return `<span style="display:inline-flex;color:${COR_CATEGORIA[CATEGORIA_ICONE[n]]}">${svg}</span>`;
+}
 const TITULOS = {
   fonte: "Fonte", bateria: "Bateria", carga: "Carga no relé", led: "LED externo", sinal: "Sinal digital",
   botao: "Botão", interruptor: "Interruptor", entrada: "Entrada digital", reset: "Reset",
@@ -869,7 +881,7 @@ function renderExternal(card) {
   el.classList.toggle("avaria", !!card.avaria);
   el.title = card.avaria ? "Não funciona: " + card.avaria : "";
   if (card.avaria || card.modo === "nunca") {
-    ico.innerHTML = ICONS[card.tipo] || ICONS.sinal;
+    ico.innerHTML = icone(card.tipo);
     v.textContent = card.avaria ? "não funciona · ver verificação" : "nunca comuta · ver verificação";
     v.className = "v err";
   } else if (card.tipo === "led") {
@@ -877,18 +889,18 @@ function renderExternal(card) {
     v.textContent = card.texto;
     v.className = "v" + (card.aceso ? " on" : "");
   } else if (card.tipo === "rele") {
-    ico.innerHTML = ICONS.carga;
+    ico.innerHTML = icone("rele");
     const e = card.eletrico || {};
     v.textContent = card.texto + (e.i_bobina_ma != null ? ` · bobina ${Math.round(e.i_bobina_ma)} mA` : "");
     v.className = "v" + (card.aceso ? " on" : "");
   } else if (card.tipo === "carga") {
-    ico.innerHTML = ICONS.carga;
+    ico.innerHTML = icone("carga");
     const t = d.terminais || {};
     const no = Object.keys(t).find((k) => /^NO/.test(k)), nc = Object.keys(t).find((k) => /^NC/.test(k));
     v.innerHTML = `<div class="sw"><span class="${card.aceso ? "on" : ""}">COM–NO ${t[no] || ""}</span><span class="${card.aceso ? "" : "on"}">COM–NC ${t[nc] || ""}</span></div>`;
     v.className = "v";
   } else if (card.tipo === "ecra") {
-    ico.innerHTML = ICONS.ecra;
+    ico.innerHTML = icone("ecra");
     el.title = "";
     v.className = "v";
     let cv = v.querySelector("canvas");
@@ -906,7 +918,7 @@ function renderExternal(card) {
     n.textContent = nota;
     v.appendChild(n);
   } else if (card.tipo === "sensor") {
-    ico.innerHTML = ICONS.sensor;
+    ico.innerHTML = icone("sensor");
     el.title = "";
     v.className = "v on";
     const d = card.detalhes;
@@ -938,7 +950,7 @@ function renderExternal(card) {
       : `SHT3x em 0x${(d.endereco ?? 0x44).toString(16).toUpperCase()} · SDA GPIO${d.sda_gpio} · SCL GPIO${d.scl_gpio}`;
     v.appendChild(n);
   } else if (card.tipo === "analogico") {
-    ico.innerHTML = ICONS.analogico;
+    ico.innerHTML = icone("analogico");
     el.title = "";
     v.className = "v on";
     let r = v.querySelector("input[type=range]");
@@ -966,7 +978,7 @@ function renderExternal(card) {
       v.appendChild(n);
     }
   } else if (ENTRADAS.has(card.tipo)) {
-    ico.innerHTML = ICONS[card.tipo];
+    ico.innerHTML = icone(card.tipo);
     el.classList.add("entrada");
     el.title = card.tipo === "botao" ? "Carrega para premir" : "Clica para mudar";
     v.innerHTML = "";
@@ -979,7 +991,7 @@ function renderExternal(card) {
       v.appendChild(n);
     }
   } else if (card.tipo === "fonte" || card.tipo === "bateria") {
-    ico.innerHTML = ICONS[card.tipo];
+    ico.innerHTML = icone(card.tipo);
     const e = card.energia || {};
     const n = (x, c = 2) => Number(x).toFixed(c).replace(".", ",");
     const lim = d.corrente_max_a ? ` · limite ${n(d.corrente_max_a * 1000, 0)} mA` : "";
@@ -1010,7 +1022,7 @@ function renderExternal(card) {
       }
     }
   } else if (card.tipo === "can") {
-    ico.innerHTML = ICONS.can;
+    ico.innerHTML = icone("can");
     el.title = "";
     v.className = "v on";
     // Mensagens que se enviam (editáveis: ID#dados@ms) e as que o firmware enviou
@@ -1046,7 +1058,7 @@ function renderExternal(card) {
       ? "recebe " + Object.entries(rx).map(([id, r]) => `${id}#${r.dados}`).join(" · ")
       : (card.firmware ? "ainda não recebeu nada" : "o firmware não vê o CAN: falta o QEMU do pcbsim");
   } else if (card.tipo === "pre_carga") {
-    ico.innerHTML = ICONS.pre_carga;
+    ico.innerHTML = icone("pre_carga");
     el.title = "";
     v.className = "v on";
     const pct = card.v_acumulador > 0 ? Math.max(0, Math.min(100, 100 * card.v_veiculo / card.v_acumulador)) : 0;
@@ -1071,11 +1083,11 @@ function renderExternal(card) {
       });
     }
   } else if (card.tipo === "adc_isolado") {
-    ico.innerHTML = ICONS.adc_isolado;
+    ico.innerHTML = icone("adc_isolado");
     v.textContent = card.texto;
     v.className = "v" + (card.firmware ? " on" : " err");
   } else {
-    ico.innerHTML = ICONS.sinal;
+    ico.innerHTML = icone("sinal");
     v.textContent = card.texto;
     v.className = "v" + (card.aceso ? " on" : "");
   }
@@ -2292,7 +2304,7 @@ function renderAvisos(s) {
 async function init() {
   const pedido = new URLSearchParams(location.search).get("fase"); // vindo do Início: ?fase=simular
   if (pedido) history.replaceState(null, "", location.pathname);
-  const [pcb, s] = await Promise.all([fetch("/placa").then((r) => r.json()), fetch("/estado").then((r) => r.json())]);
+  const [pcb, s] = await Promise.all([fetch("/placa").then((r) => r.json()), fetch("/estado").then((r) => r.json()), carregarIcones()]);
   comFases = !!s.fase;
   urlInicio = s.inicio || "";
   if (s.fase === "inicio" && urlInicio) { location.href = urlInicio; return; } // nenhum projeto aberto

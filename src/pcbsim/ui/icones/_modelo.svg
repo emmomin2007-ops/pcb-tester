@@ -1,0 +1,20 @@
+<!-- Modelo dos ícones do pcbsim (regras em LEIA-ME.md).
+     1. Copia este ficheiro para <nome>.svg (o nome do tipo ou da ação).
+     2. Desenha no grupo "desenho", dentro da área útil (2–22) e por cima das guias.
+     3. Apaga o grupo "guias" e estes comentários antes de guardar. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <g id="guias" stroke="#E8452F" stroke-width=".1" opacity=".6">
+    <!-- grelha de 1 px -->
+    <path d="M1 0v24M2 0v24M3 0v24M4 0v24M5 0v24M6 0v24M7 0v24M8 0v24M9 0v24M10 0v24M11 0v24M12 0v24M13 0v24M14 0v24M15 0v24M16 0v24M17 0v24M18 0v24M19 0v24M20 0v24M21 0v24M22 0v24M23 0v24M0 1h24M0 2h24M0 3h24M0 4h24M0 5h24M0 6h24M0 7h24M0 8h24M0 9h24M0 10h24M0 11h24M0 12h24M0 13h24M0 14h24M0 15h24M0 16h24M0 17h24M0 18h24M0 19h24M0 20h24M0 21h24M0 22h24M0 23h24" opacity=".5"/>
+    <!-- área útil 20×20 (margem de 2) -->
+    <rect x="2" y="2" width="20" height="20" stroke-width=".25"/>
+    <!-- formas-guia: círculo Ø20, quadrado 18×18, retângulo deitado 20×14, retângulo em pé 14×20 -->
+    <circle cx="12" cy="12" r="10" stroke-width=".25"/>
+    <rect x="3" y="3" width="18" height="18" rx="2" stroke-width=".25"/>
+    <rect x="2" y="5" width="20" height="14" rx="2" stroke-width=".25"/>
+    <rect x="5" y="2" width="14" height="20" rx="2" stroke-width=".25"/>
+  </g>
+  <g id="desenho">
+    <rect x="3" y="3" width="18" height="18" rx="2"/>
+  </g>
+</svg>

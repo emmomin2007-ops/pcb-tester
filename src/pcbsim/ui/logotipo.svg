@@ -1,0 +1,18 @@
+<!-- Logótipo do pcbsim: uma pista em onda quadrada entre duas vias (regras em icones/LEIA-ME.md).
+     Fonte única do ícone da app: empacotar/mac/icone.py lê este ficheiro e só percebe
+     rect, circle, path (M/H/V/L absolutos) e um linearGradient vertical de duas paragens. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs><linearGradient id="fundo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2E3539"/><stop offset="1" stop-color="#1A1E21"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#fundo)"/>
+  <circle cx="252" cy="252" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <circle cx="512" cy="252" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <circle cx="772" cy="252" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <circle cx="252" cy="772" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <circle cx="512" cy="772" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <circle cx="772" cy="772" r="10" fill="#FFFFFF" fill-opacity="0.07"/>
+  <path d="M232 620 H330 L370 580 V444 L410 404 H470 L510 444 V580 L550 620 H610 L650 580 V444 L690 404 H792" fill="none" stroke="#2F7FD8" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="232" cy="620" r="66" fill="#2F7FD8"/>
+  <circle cx="232" cy="620" r="26" fill="#1D2225"/>
+  <circle cx="792" cy="404" r="66" fill="#2F7FD8"/>
+  <circle cx="792" cy="404" r="26" fill="#252B2F"/>
+</svg>
