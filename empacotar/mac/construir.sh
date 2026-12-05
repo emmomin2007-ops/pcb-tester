@@ -124,6 +124,8 @@ rm -rf "$OBRA/dmg" "$DMG"
 mkdir -p "$OBRA/dmg"
 ditto "$APP" "$OBRA/dmg/PCBSim.app"
 ln -s /Applications "$OBRA/dmg/Aplicações"
+# sem notarização, a app em quarentena não arranca: os passos ficam ao lado dela no .dmg
+sed "s/@VERSAO@/$VERSAO/g" "$AQUI/LEIA-ME.txt" > "$OBRA/dmg/LEIA-ME antes de abrir.txt"
 # o hdiutil às vezes falha com "Resource busy" (comum nos Macs do GitHub Actions): tenta outra vez
 for TENTATIVA in 1 2 3; do
   hdiutil create -quiet -volname "PCBSim $VERSAO" -srcfolder "$OBRA/dmg" -fs APFS -format ULFO "$DMG" && break

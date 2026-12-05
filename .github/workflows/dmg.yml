@@ -91,6 +91,7 @@ jobs:
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$PONTO" "$DMG"
           APP="$PONTO/PCBSim.app"
           codesign --verify --deep "$APP"
+          grep -q "xattr -dr com.apple.quarantine" "$PONTO/LEIA-ME antes de abrir.txt"
           "$APP/Contents/Resources/ferramentas/qemu/bin/qemu-system-xtensa" --version
           "$APP/Contents/Resources/python/bin/python3" -c "import pcbsim, webview; print('pcbsim', pcbsim.__file__)"
           "$APP/Contents/Resources/ferramentas/bin/arduino-cli" version
@@ -125,6 +126,18 @@ jobs:
           \`\`\`sh
           xattr -dr com.apple.quarantine /Applications/PCBSim.app
           \`\`\`
+
+          \`\`\`sh
+          open /Applications/PCBSim.app
+          \`\`\`
+
+          Sem isto, o macOS segura a app antes de ela arrancar: fica a saltar na Dock e não abre janela. Se já aconteceu, fecha essa cópia antes do \`xattr\`:
+
+          \`\`\`sh
+          pkill -x PCBSim
+          \`\`\`
+
+          Os mesmos passos estão no \`LEIA-ME antes de abrir.txt\` dentro do .dmg.
 
           A toolchain do PlatformIO, o core esp32 do arduino-cli e os modelos 3D descarregam-se na primeira compilação (ver docs/app-mac.md).
           EOF
