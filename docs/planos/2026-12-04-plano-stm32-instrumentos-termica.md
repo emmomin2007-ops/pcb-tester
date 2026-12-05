@@ -12,6 +12,8 @@ função osciloscópio, multímetro e câmara térmica (biblioteca de modelos t�
 | Modelo elétrico do osciloscópio | **Transitório com o ngspice.** Tem de parecer um osciloscópio real: 4 canais, trigger, medições e cursores. O ngspice corre **dentro do PCBSim.app como biblioteca** (libngspice, no mesmo processo), sem programa externo. |
 | Modelos SPICE | Os dos fabricantes, guardados com as fichas da biblioteca. Quando o esquemático já tem os campos `Sim.*` do KiCad, usam-se esses. A netlist sai do **cobre** (como o resto da simulação). |
 | Câmara térmica | Fichas térmicas TOML **por encapsulamento** (θJA, θJC, área, massa). Potência de cada componente, condução no cobre e no FR4, mapa de cores na vista 3D. |
+| Simulação conjunta (2026-12-05) | O pcbsim é **um só simulador de firmware e elétrico**: em cada passo do relógio o firmware anda (QEMU ou Renode), os GPIO entram no circuito como fontes com a resistência de saída do pino, o circuito da placa inteira resolve-se até esse instante e as tensões nos pinos de entrada voltam ao MCU (nível lógico pelos limiares VIL/VIH, mV no ADC). LEDs, relés, buzzers e o resto mostram o que o circuito diz, não o que o GPIO diz. |
+| Placas sem MCU (2026-12-05) | Têm de simular: o mesmo ciclo, sem o passo do firmware. Entradas (botões, interruptores, potenciómetros, fontes nos conectores) e saídas (LEDs, relés, cargas) saem do circuito. |
 | Ordem | Instrumentos e térmica primeiro; o teste do Renode prepara-se em paralelo. Um PR por passo. |
 
 ## 2. O que está confirmado no código (2026-12-04)
@@ -62,12 +64,44 @@ vetores). Testes saltam se a biblioteca não existir. Sem programa externo.
 para STM32F4 (PlatformIO, `nucleo_f401re`), corre-o com um `.resc`, mede o passo de
 1 ms e o tamanho. Resultado decide a integração.
 
+### Simulação conjunta firmware + elétrica (pedido de 2026-12-05)
+Um só ciclo por passo do relógio (`Simulacao._ciclo`):
+
+1. o firmware anda um passo (QEMU para o ESP32, Renode para o STM32; nada nas placas sem MCU);
+2. os GPIO de saída entram no circuito como fontes com a resistência do pino (`_gpio_drive`);
+3. o circuito resolve-se: DC em cada passo (`dc.py`, já existe) e, quando há peças
+   dinâmicas (condensadores, bobinas, 555, osciladores), o transitório do ngspice até
+   ao fim do passo, com os GPIO como fontes externas (`EXTERNAL` + `GetVSRCData` da
+   libngspice) e o ngspice parado em cada fronteira de passo;
+4. as tensões nos pinos de entrada voltam ao MCU: nível lógico com os limiares da
+   ficha do MCU (VIL/VIH, com histerese) por `pcbsim-in`, e mV no ADC por `pcbsim-adc`;
+5. o estado visível (LED aceso, relé fechado, buzzer) e os instrumentos (multímetro,
+   osciloscópio, câmara térmica) leem a mesma solução.
+
+Os contactos dos relés e os botões/interruptores são interruptores do circuito
+(resistência de contacto fechados, aberto = sem ligação); a bobina do relé fecha-os
+pela corrente (com a corrente de operação/libertação da ficha), por isso uma pista
+em falta corta a cadeia inteira como na placa real.
+
+**Placas sem MCU**: `board.analyse` deixa de parar sem ESP32: monta o ambiente com as
+entradas e saídas encontradas pelo circuito (botões, interruptores, potenciómetros,
+LEDs, relés, fontes nos conectores) e `Simulacao` corre com um relógio sem QEMU.
+`pcbsim simular`/`verificar` e a janela aceitam a placa; o separador Simular arranca
+sem compilar.
+
+PRs, por esta ordem:
+- **PR A — Placas sem MCU e circuito no ciclo**: interruptores no `eletrico`, contactos
+  de relé pela corrente da bobina, saídas pelo circuito, relógio sem QEMU, janela/CLI/MCP.
+- **PR B — Entradas do MCU pelo circuito**: as tensões dos pinos de entrada (DC) dão o
+  nível lógico e o ADC em cada passo (em vez do nível escolhido no cartão).
+- **PR C — Netlist SPICE do cobre** com os modelos dos fabricantes e os campos `Sim.*`.
+- **PR D — Co-simulação com o ngspice**: transitório por passos com os GPIO como fontes
+  externas; osciloscópio analógico.
+
 ### Seguintes
 - **STM32 no Renode**: `src/pcbsim/renode.py` com a mesma interface do `QemuRunner`
   (GPIO, UART, entradas, relógio por passos). Famílias M0, M3, M4, M7, M33.
   **H745/H747 (dois núcleos) num PR à parte.**
-- **Netlist SPICE**: do cobre, com os modelos dos fabricantes e os campos `Sim.*`.
-- **Osciloscópio analógico**: canais analógicos pelo transitório do ngspice.
 - **Grelha térmica**: condução no cobre e no FR4 (grelha 2D da placa), câmara térmica
   com mapa contínuo.
 

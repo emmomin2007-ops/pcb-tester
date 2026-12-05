@@ -26,6 +26,8 @@ from . import osciloscopio
 from .board import Ambiente, Periferico
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
+I_VISIVEL_A = 5e-4  # corrente a partir da qual um LED se vê aceso (como em eletrico.apply)
+
 TEXTOS = {
     "led": ("aceso", "apagado"),
     "rele": ("ligado", "desligado"),
@@ -45,12 +47,32 @@ class OutputModel:
     def update(self, gpio: GpioState) -> bool:
         level = gpio.level(self.p.gpio)
         driven = gpio.is_output(self.p.gpio)
+        if self.p.ativo == "circuito":  # decidido pela solução DC em cada passo (`circuito`)
+            return False
         if self.p.ativo in ("sempre", "nunca"):  # decidido pelo modelo elétrico
             on = self.p.ativo == "sempre"
         elif self.p.tipo == "sinal":
             on = driven and level == 1
         else:
             on = driven and (level == 1 if self.p.ativo == "alto" else level == 0)
+        if on != self.ativo:
+            self.ativo = on
+            self.transicoes += 1
+            return True
+        return False
+
+    def circuito(self, sol) -> bool:
+        """Placa sem MCU: aceso/fechado pelo que o circuito dá (dc.Solucao); True se mudou."""
+        if self.p.ativo != "circuito":
+            return False
+        c = sol.componentes.get(self.p.ref, {})
+        if self.p.tipo == "rele":
+            on = bool(sol.reles.get(self.p.ref))
+            self.p.detalhes["eletrico"] = {"i_bobina_ma": round(abs(c.get("i_a") or 0.0) * 1000, 2)}
+        else:
+            i = c.get("i_a") or 0.0
+            on = i >= float(self.p.detalhes.get("i_visivel_a", I_VISIVEL_A))
+            self.p.detalhes["eletrico"] = {"i_ma": round(i * 1000, 2)}
         if on != self.ativo:
             self.ativo = on
             self.transicoes += 1
@@ -461,6 +483,8 @@ def make_model(p: Periferico):
         return OutputModel(p)
     if p.tipo in ("fonte", "bateria"):
         return SupplyModel(p)
+    if p.ativo == "circuito":  # placa sem MCU: o estado vem da solução DC
+        return OutputModel(p)
     if p.gpio < 0:  # ex.: LED de alimentação, aceso enquanto a placa tem energia
         return OutputModel(p, ativo=p.ativo != "nunca")
     return OutputModel(p, ativo=p.ativo == "sempre")
@@ -499,7 +523,8 @@ class Simulacao:
         self.houve_brownout = False
         familia = self.ambiente.mcu.familia if self.ambiente.mcu else "esp32"
         self.runner = self._criar_runner(familia)
-        self.runner.passo_s = self.passo_s
+        if self.passo_s is not None or self.ambiente.mcu is not None:  # sem MCU: o passo do _SemFirmware
+            self.runner.passo_s = self.passo_s
         self.runner.icount = self.icount
         self._t_extra = 0.0  # tempo passado com o chip em reset (o QEMU parado, o resto não)
         self._agenda: list[tuple[float, int, str, object]] = []  # (t, ordem, ref, valor)
@@ -509,8 +534,12 @@ class Simulacao:
         self._ciclo_thread: threading.Thread | None = None
         self._iniciada = False
         self._parar = False
+        self._circuito_sujo = True  # uma entrada do circuito mudou: resolver no fim do passo
+        self._i_circuito: dict[str, float] = {}  # sem MCU: corrente de cada rail pela solução DC
 
     def _criar_runner(self, familia: str):
+        if self.ambiente.mcu is None:  # placa sem MCU: só o circuito, com o relógio do pcbsim
+            return _SemFirmware()
         return QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
 
     # --- eventos ---------------------------------------------------------
@@ -566,6 +595,7 @@ class Simulacao:
                 self.passo_energia(0)
             except Exception:  # noqa: BLE001 — a energia é informativa: nunca para a simulação
                 pass
+        self.passo_circuito()
         if self.runner.passos:
             self._ciclo_thread = threading.Thread(target=self._ciclo, daemon=True)
             self._ciclo_thread.start()
@@ -587,6 +617,8 @@ class Simulacao:
         """Como anda o tempo nesta simulação, para mostrar."""
         if self.runner.passos:
             ms = f"{(self.runner.passo_s or 0) * 1000:g}".replace(".", ",")
+            if self.ambiente.mcu is None:
+                return f"só o circuito, passos de {ms} ms"
             return f"passos de {ms} ms" + (", igual em todas as corridas (icount)" if self.runner.icount else "")
         return "tempo real"
 
@@ -631,6 +663,9 @@ class Simulacao:
                     if getattr(self.ambiente, "energia", None) is not None and self.ambiente.energia.fontes:
                         self.passo_energia(agora - t_energia)
                     t_energia = agora
+                    self._circuito_sujo = True
+                if self._circuito_sujo:
+                    self.passo_circuito()
             except Exception:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
                 if not r.running():
                     break
@@ -818,7 +853,33 @@ class Simulacao:
         if self.ambiente.alimentacao or (est is not None and est.brownout and not tensoes):
             tensoes = {n: 0.0 for n in placa.rails}
         niveis = {} if self._brownout else self.niveis_todos()
-        return placa.resolver(niveis, tensoes, est)
+        return placa.resolver(niveis, tensoes, est, self.fechados())
+
+    def fechados(self) -> dict[str, bool]:
+        """Botões e interruptores da placa: premido/ligado (são interruptores do circuito)."""
+        return {m.p.ref: m.ativo for m in self.models
+                if isinstance(m, InputModel) and m.p.local == "placa" and m.p.tipo in ("botao", "interruptor", "reset")}
+
+    def passo_circuito(self) -> None:
+        """Resolve a placa e põe nos LEDs e relés do circuito (`ativo = "circuito"`) o que ela dá."""
+        self._circuito_sujo = False
+        if not any(isinstance(m, OutputModel) and m.p.ativo == "circuito" for m in self.models):
+            return
+        try:
+            sol = self.solucao_dc()
+        except Exception:  # noqa: BLE001 — um circuito que não converge não para a simulação
+            return
+        if sol is None:
+            return
+        for m in self.models:
+            if isinstance(m, OutputModel) and m.circuito(sol):
+                self._emit("periferico", m.card())
+        if self.ambiente.mcu is None and sol.i_rails != self._i_circuito:
+            self._i_circuito = dict(sol.i_rails)
+            try:  # a fonte mostra logo a corrente nova (e as baterias gastam por ela)
+                self.passo_energia(0)
+            except Exception:  # noqa: BLE001 — a energia é informativa
+                pass
 
     def temperaturas(self, t_ambiente: float | None = None) -> dict | None:
         """Temperatura de cada peça agora (termica.Termica.calcular), ou None sem placa."""
@@ -831,7 +892,9 @@ class Simulacao:
         en = getattr(self.ambiente, "energia", None)
         if en is None:
             return
-        est = en.passo(self.niveis_gpio(), dt)
+        # Sem MCU as tabelas por GPIO estão vazias: o consumo é o que o circuito tira a cada rail.
+        extra = self._i_circuito if self.ambiente.mcu is None else None
+        est = en.passo(self.niveis_gpio(), dt, extra)
         self.energia = est
         regs = list(est.reguladores.items())
         for m in self.models:
@@ -884,7 +947,8 @@ class Simulacao:
                 if m.analogico:
                     m.firmware = getattr(self.runner, "adc", False) and m.p.gpio in sum(adc_gpio(getattr(self.runner, "familia", "esp32")), ())
                 else:
-                    m.firmware = self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset")
+                    # Entrada do circuito (placa sem MCU): é a simulação que a vê, sem firmware.
+                    m.firmware = m.p.ativo == "circuito" or (self.runner.entradas and (m.p.gpio >= 0 or m.p.tipo == "reset"))
 
     def stop(self) -> None:
         self._parar = True
@@ -1022,6 +1086,9 @@ class Simulacao:
                     if m.p.gpio >= 0 and not m.analogico:
                         self.osc.registar(osciloscopio.gpio(m.p.gpio), m.nivel(), self.tempo())
                     self._emit("periferico", m.card())
+                    self._circuito_sujo = True
+                    if not self._iniciada or not self.runner.running():
+                        self.passo_circuito()  # sem ciclo a correr: já
                 return True
         return False
 
@@ -1055,6 +1122,40 @@ class _SemQemu:
 
     def stop(self) -> None:
         pass
+
+
+class _SemFirmware(_SemQemu):
+    """O lugar do QemuRunner numa placa sem MCU: o relógio do pcbsim anda sozinho e
+    em cada passo só o circuito (e a energia, a tração, as entradas agendadas) anda."""
+
+    passos = True
+    passo_s = 0.01
+
+    def __init__(self):
+        super().__init__("")
+        self._a_correr = False
+        self.t_virtual = 0.0
+
+    def start(self) -> None:
+        self._a_correr = True
+
+    def running(self) -> bool:
+        return self._a_correr
+
+    def avancar(self) -> bool:
+        self.t_virtual += self.passo_s or 0.01
+        return True
+
+    def elapsed(self) -> float:
+        return self.t_virtual
+
+    def stop(self) -> None:
+        self._a_correr = False
+
+    def _nada(self, *a, **k) -> bool:
+        return False
+
+    set_inputs = set_adc = set_i2c = set_can = hold_reset = reset = _nada
 
 
 def _tipo_de_entrada(valor) -> tuple:
@@ -1103,6 +1204,7 @@ class Preparacao(Simulacao):
             self.passo_energia(0)
         except Exception:  # noqa: BLE001 — a energia é informativa: nunca impede o Preparar
             pass
+        self.passo_circuito()
 
     def entrada(self, ref: str, valor) -> bool:
         if not self._entrada(ref, valor):

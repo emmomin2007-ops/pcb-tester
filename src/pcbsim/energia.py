@@ -184,8 +184,12 @@ class Energia:
         return ordem
 
     # --- passo -----------------------------------------------------------------
-    def passo(self, niveis: dict[int, str], dt_s: float = 0.0) -> Estado:
+    def passo(self, niveis: dict[int, str], dt_s: float = 0.0, extra: dict[str, float] | None = None) -> Estado:
+        """`extra`: corrente (A) por rail que vem de fora das tabelas por GPIO — numa placa
+        sem MCU, a que a solução DC do circuito tira a cada rail."""
         cargas = self.correntes(niveis)
+        for net, i in (extra or {}).items():
+            cargas[net] = cargas.get(net, 0.0) + max(i, 0.0)
         total = self._subir(cargas)
         tensoes: dict[str, float] = {}
         fontes: dict[str, dict] = {}
