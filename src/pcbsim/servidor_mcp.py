@@ -24,31 +24,50 @@ from . import __version__, kicad, projeto_sim
 VERSOES = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 INSTRUCOES = """\
-pcbsim simula uma PCB desenhada no KiCad com o firmware real do ESP32 (QEMU). O teu
-papel é só preparar o projeto de simulação (.pcb_sim); quem simula é o utilizador,
-na janela do pcbsim, sem IA.
+pcbsim simula uma PCB desenhada no KiCad com o firmware real do MCU (ESP32/ESP32-S3 no
+QEMU, STM32 no Renode). O teu papel é só preparar o projeto de simulação (.pcb_sim);
+quem simula é o utilizador, na janela do pcbsim, sem IA.
 
-Passos habituais:
-1. `inspecionar_placa` na pasta do projeto: MCU, GPIOs, conectores, periféricos que
-   o pcbsim encontrou sozinho e peças que a biblioteca não reconhece.
-2. `formato` (uma vez) para ver o formato do .pcb_sim e das fichas de peças.
-3. `listar_perifericos` para ver o catálogo de periféricos externos (fontes,
-   baterias, botões, ecrãs, sensores...). Num [[externo]] com uma ficha do catálogo,
-   escreve `predefinicao = "<id>"` em vez de repetir os parâmetros.
-4. Para cada peça que o pcbsim não reconhece, lê a datasheet antes de escrever a
-   ficha [[peca]]: `procurar_componente` (com o projeto) e `ler_datasheet`. Os valores
-   elétricos vêm da datasheet, não de memória; põe `datasheet = "<url>"` na ficha e,
-   num comentário, a página de cada valor.
-5. `escrever_pcb_sim` com o ficheiro completo (ou `criar_pcb_sim` para partir do que
-   foi encontrado e depois ajustar). Escreve só fichas [[peca]] para as peças que o
-   pcbsim diz não reconhecer, e [[externo]] para o que está ligado aos conectores.
-6. Lê o resultado da validação; corrige os erros até não haver nenhum.
+O pcbsim tira as ligações do cobre e encontra sozinho o MCU, as peças e o que chega
+aos conectores, mas NÃO sabe o que o firmware faz com cada pino nem o que vai estar
+ligado do lado de fora. Esse é o teu trabalho: um bom .pcb_sim descreve a bancada de
+teste (que fonte alimenta a placa, que sinais entram e saem de cada conector, que
+nós CAN e sistemas externos existem).
+
+Passos:
+1. `inspecionar_placa` na pasta do projeto KiCad: MCU, GPIOs, conectores, periféricos
+   encontrados, peças que a biblioteca não reconhece, o que o firmware faz com cada
+   GPIO e os "pontos a rever".
+2. `formato` (uma vez) para o formato do .pcb_sim e das fichas de peças.
+3. `pinos_firmware`: a direção de cada GPIO no código. Um pino de conector ligado
+   diretamente a um GPIO aparece como `sinal` (saída) por omissão; se o firmware o lê
+   é `entrada` (ou `botao`/`interruptor`), se faz analogRead é `analogico`. Pinos do
+   I2C/SPI/UART/TWAI não são sinais do painel.
+4. `listar_perifericos`: catálogo de periféricos externos. Num [[externo]] com uma
+   ficha do catálogo, escreve `predefinicao = "<id>"` em vez de repetir os valores.
+5. Para cada peça que o pcbsim não reconhece, lê a datasheet antes de escrever a
+   ficha [[peca]] (`procurar_componente` com o projeto, `ler_datasheet`). Os valores
+   elétricos vêm da datasheet, não de memória: põe `datasheet = "<url>"` e, num
+   comentário, a página de cada valor.
+6. `criar_pcb_sim` para partir do que foi encontrado (fica no espaço de trabalho,
+   ~/Documents/pcbsim-placas/<id>/), depois `escrever_pcb_sim` com o ficheiro completo
+   no mesmo caminho. Nunca escrevas na pasta do KiCad nem na do firmware: são do
+   utilizador e só se leem.
+7. Lê a validação: corrige todos os erros e trata cada "ponto a rever" (corrige-o ou
+   diz ao utilizador porque fica assim).
+
+Regras:
+- Uma só fonte ligada (a entrada principal); as outras com `ligado = false`.
+- Cada sinal uma vez: pinos na mesma net são o mesmo sinal.
+- Não inventes valores que não estão na placa, no firmware ou numa datasheet (tensão
+  do acumulador, capacidade do inversor, IDs CAN...): deixa o valor por omissão e
+  pergunta ao utilizador. Diz-lhe o que confirmaste e o que supuseste.
+- Em `notas`, resume a bancada que o ficheiro descreve (em português de Portugal).
+- As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 
 Modelos 3D (opcional, só para a vista): `modelos3d_em_falta` diz que peças ficam sem
 modelo na janela. Se o utilizador tiver o STEP do fabricante (um ficheiro local ou um
 endereço direto), `associar_modelo3d` junta-o à biblioteca.
-
-As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 """
 
 
@@ -95,8 +114,24 @@ def _texto_ambiente(nl, amb, ver) -> str:
     return buf.getvalue()
 
 
+def _usos_firmware(fw, amb):
+    """O que o firmware faz com cada GPIO (lido no código), ou None sem firmware."""
+    if not fw or not Path(fw).is_dir():
+        return None
+    from . import pinos_firmware
+
+    return pinos_firmware.analisar(fw, amb.mcu.familia if amb.mcu else "esp32")
+
+
+def _texto_rever(pontos: list[str]) -> str:
+    if not pontos:
+        return ""
+    return "\nPontos a rever (não impedem a simulação, mas o ficheiro provavelmente não descreve bem a placa):\n" + \
+        "\n".join(f"- {p}" for p in pontos) + "\n"
+
+
 def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
-    nl, amb, ver, _ = _ambiente(cfg, sch, pcb, usar_cobre)
+    nl, amb, ver, usada = _ambiente(cfg, sch, pcb, usar_cobre)
     from .cli import so_circuito
 
     circuito = so_circuito(amb)  # placa sem MCU que se simula só pelo circuito
@@ -108,7 +143,11 @@ def _resumo(cfg, sch, pcb, fw, usar_cobre) -> tuple[str, int]:
     if cfg.pecas:
         linhas.append(f"Fichas de peças no ficheiro: {', '.join(p.get('id', '?') for p in cfg.pecas)}")
     texto = "\n".join(x for x in linhas if x) + "\n" + _texto_ambiente(nl, amb, ver)
-    texto += f"\nResultado: {'sem erros' if not erros else f'{erros} erro(s)'}" + ("" if amb.mcu else " (sem MCU: simula-se só o circuito)" if circuito else " (não encontrei o MCU)")
+    from . import revisao
+
+    pontos = revisao.rever(amb, usada, cfg.externos, _usos_firmware(fw, amb))
+    texto += _texto_rever(pontos)
+    texto += f"\nResultado: {'sem erros' if not erros else f'{erros} erro(s)'}" + (f", {len(pontos)} ponto(s) a rever" if pontos else "") + ("" if amb.mcu else " (sem MCU: simula-se só o circuito)" if circuito else " (não encontrei o MCU)")
     return texto, erros
 
 
@@ -256,11 +295,51 @@ def t_inspecionar_placa(a: dict) -> str:
         "pecas_por_descrever": faltam,
         "tipos_de_externo": projeto_sim.TIPOS,
     }
-    return _texto_ambiente(nl, amb, ver) + "\nDados (JSON):\n" + json.dumps(dados, ensure_ascii=False, indent=1, default=str)
+    from . import revisao
+
+    usos = _usos_firmware(fw, amb)
+    if usos is not None:
+        dados["gpios_no_firmware"] = {str(g): usos.direcao(g) for g in usos.por_gpio()}
+    texto = _texto_ambiente(nl, amb, ver) + _texto_rever(revisao.rever(amb, usada, cfg.externos, usos))
+    if usos is not None:
+        texto += "\nGPIOs no código do firmware (pinos_firmware tem os pormenores):\n" + usos.texto() + "\n"
+    return texto + "\nDados (JSON):\n" + json.dumps(dados, ensure_ascii=False, indent=1, default=str)
+
+
+def t_pinos_firmware(a: dict) -> str:
+    """O que o firmware faz com cada GPIO, comparado com o .pcb_sim."""
+    alvo = _caminho(a.get("projeto", ""))
+    cfg, sch, pcb, fw, usar = _projeto(alvo)
+    if a.get("firmware"):
+        fw = _caminho(a["firmware"])
+    if not fw:
+        raise ErroFerramenta("não encontrei o firmware do projeto; indica a pasta em firmware")
+    _, amb, _, usada = _ambiente(cfg, sch, pcb, usar)
+    usos = _usos_firmware(fw, amb)
+    if usos is None:
+        raise ErroFerramenta(f"{fw} não é uma pasta")
+    from . import revisao
+
+    texto = usos.texto()
+    ligados = {}
+    for p in amb.perifericos:
+        if p.gpio >= 0:
+            ligados.setdefault(p.gpio, []).append(f"{p.ref} ({p.tipo}{', ' + p.conector if p.conector else ''})")
+    linhas = []
+    for g in usos.por_gpio():
+        linhas.append(f"- GPIO{g} [{usos.direcao(g)}]: " + (", ".join(ligados[g]) if g in ligados else "nada no .pcb_sim nem na placa"))
+    texto += "\n\nO que está em cada um desses GPIOs na simulação:\n" + "\n".join(linhas)
+    texto += _texto_rever(revisao.rever(amb, usada, cfg.externos, usos))
+    return texto + ("\nÉ uma leitura por padrões do código (pinMode, digitalRead/Write, analogRead, gpio_config, Wire/SPI/Serial.begin, "
+                    "TWAI...); confirma no código o que ficou em \"não resolvidos\".")
 
 
 def t_criar_pcb_sim(a: dict) -> str:
-    """Escreve o .pcb_sim com o que o pcbsim encontra sozinho na placa."""
+    """Escreve o .pcb_sim com o que o pcbsim encontra sozinho na placa.
+
+    Por omissão no espaço de trabalho (~/Documents/pcbsim-placas/<id>/): a pasta do
+    KiCad e a do firmware só são lidas. Com `destino`, num sítio à escolha."""
+    from . import componentes, espaco
     from .cli import build_environment, find_pcb, find_project
 
     pasta = _caminho(a.get("projeto", ""))
@@ -271,15 +350,38 @@ def t_criar_pcb_sim(a: dict) -> str:
     except SystemExit as e:
         raise ErroFerramenta(str(e.code))
     pcb = find_pcb(sch)
-    cfg = projeto_sim.novo(pasta, sch, pcb, fw, a.get("nome") or None)
-    if cfg.caminho.exists() and not a.get("substituir"):
-        raise ErroFerramenta(f"{cfg.caminho} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
+    nome = a.get("nome") or None
+    if not a.get("destino"):
+        esp = espaco.Espaco.carregar()
+        for p in esp.projetos:
+            if Path((p.get("origem") or {}).get("pasta") or "/nao/existe").resolve() == pasta and any(Path(pl["pcb_sim"]).exists() for pl in p["placas"]):
+                f = next(Path(pl["pcb_sim"]) for pl in p["placas"] if Path(pl["pcb_sim"]).exists())
+                if not a.get("substituir"):
+                    raise ErroFerramenta(f"este projeto já está no espaço de trabalho: {f}. Lê-o com ler_pcb_sim, ou passa "
+                                         "substituir=true para o refazer com o que o pcbsim encontra")
+                a = {**a, "destino": str(f)}
+                break
+        else:
+            try:
+                proj = esp.importar_kicad(pasta, nome=nome)
+            except espaco.ErroEspaco as e:
+                raise ErroFerramenta(str(e))
+            esp.guardar()
+            f = Path(proj["placas"][0]["pcb_sim"])
+            return f"Criado {f} (espaço de trabalho do pcbsim; aparece no Início).\n\n```toml\n{f.read_text(encoding='utf-8')}```"
+    destino = Path(os.path.expanduser(a["destino"])).resolve()
+    if destino.suffix != projeto_sim.EXTENSAO:
+        destino = destino / f"{nome or pasta.name}{projeto_sim.EXTENSAO}"
+    if not destino.parent.is_dir():
+        raise ErroFerramenta(f"a pasta {destino.parent} não existe")
+    cfg = projeto_sim.novo(destino.parent, sch, pcb, fw, nome or destino.stem)
+    cfg.caminho = destino
+    if destino.exists() and not a.get("substituir"):
+        raise ErroFerramenta(f"{destino} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
     nl = kicad.load(sch)
     amb, _, _ = build_environment(nl, sch, pcb is not None, cfg, pcb)
-    cfg.externos = projeto_sim.externos_atuais(amb)
+    cfg.externos = projeto_sim.externos_para_criar(amb, fw)
     f = projeto_sim.guardar(cfg)
-    from . import componentes
-
     componentes.registar_seguro(nl, sch, amb.pecas)
     return f"Criado {f}.\n\n```toml\n{f.read_text(encoding='utf-8')}```"
 
@@ -629,10 +731,22 @@ FERRAMENTAS = {
         {"projeto": _P("Pasta do projeto (com o .kicad_sch, .kicad_pcb e o firmware) ou ficheiro .pcb_sim")},
         ["projeto"],
     ),
+    "pinos_firmware": (
+        t_pinos_firmware,
+        "O que o firmware faz com cada GPIO, lido no código-fonte (pinMode, digitalRead/Write, analogRead, interrupções, "
+        "gpio_config, PWM, I2C/SPI/UART/TWAI), com o ficheiro e a linha, e o que está nesse GPIO na simulação. Usa-o para "
+        "escolher o tipo de cada [[externo]] (entrada, sinal, analogico...): o pcbsim só vê o cobre e não sabe a direção.",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim"),
+         "firmware": _P("Pasta do firmware, se não for a do projeto (opcional)")},
+        ["projeto"],
+    ),
     "criar_pcb_sim": (
         t_criar_pcb_sim,
-        "Escreve <pasta>/<pasta>.pcb_sim com o que o pcbsim encontra sozinho (ponto de partida para ajustar).",
-        {"projeto": _P("Pasta do projeto"), "nome": _P("Nome do projeto de simulação (opcional)"),
+        "Cria o .pcb_sim com o que o pcbsim encontra sozinho (ponto de partida para ajustar). Por omissão fica no espaço de "
+        "trabalho do pcbsim (~/Documents/pcbsim-placas/<id>/, aparece no Início), nunca na pasta do KiCad nem na do "
+        "firmware; com `destino`, onde se pedir.",
+        {"projeto": _P("Pasta do projeto KiCad (só é lida)"), "nome": _P("Nome do projeto de simulação (opcional)"),
+         "destino": _P("Ficheiro .pcb_sim ou pasta onde o escrever (opcional; por omissão, o espaço de trabalho)"),
          "substituir": {"type": "boolean", "description": "Reescreve se já existir (por omissão, não)"}},
         ["projeto"],
     ),

@@ -31,8 +31,8 @@ ESP32S3_SPECIAL = {
 
 # Pinos de cada família: só de entrada, de strapping e com ADC (ADC1 + ADC2).
 FAMILIAS = {
-    "esp32": {"so_entrada": (34, 35, 36, 37, 38, 39), "strapping": (0, 2, 5, 12, 15), "maquina": "esp32"},
-    "esp32s3": {"so_entrada": (), "strapping": (0, 3, 45, 46), "maquina": "esp32s3"},
+    "esp32": {"so_entrada": (34, 35, 36, 37, 38, 39), "strapping": (0, 2, 5, 12, 15), "maquina": "esp32", "consola": (1, 3)},
+    "esp32s3": {"so_entrada": (), "strapping": (0, 3, 45, 46), "maquina": "esp32s3", "consola": (43, 44)},
 }
 # STM32 (no Renode, `renode.py`): GPIO = porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45).
 # Nenhum pino é só de entrada; o arranque escolhe-se pelo BOOT0, que não é um GPIO.
@@ -772,20 +772,28 @@ def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
     utilizador confirma). Sem pista no nome, fica como sinal digital.
     """
     out: list[Periferico] = []
-    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
+    consola = FAMILIAS.get(mcu.familia, {}).get("consola", ())
+    por_net: dict[str, Periferico] = {}  # o mesmo sinal em vários pinos (ex.: SDC em dois conectores) é um só
+    for comp in sorted(nl.components.values(), key=lambda c: _natural_ref(c.ref)):
         if not _is_connector(comp):
             continue
         fonte = _power_input(comp)
         if fonte:
             out.append(fonte)
-        for num, pin in sorted(comp.pins.items()):
+        for num, pin in sorted(comp.pins.items(), key=lambda kv: _natural_ref(kv[0])):
             if not pin.net or re.fullmatch(r"D[+-]|D[PMN]|USB_?D[+-PMN]", (pin.name or "").upper()):
                 continue  # linhas de dados do USB: não são um sinal para o painel
+            if pin.net in por_net:
+                por_net[pin.net].detalhes.setdefault("outros_pinos", []).append(f"{comp.ref}.{num}")
+                continue
             g, gnet, res = _trace_to_gpio(nl, mcu, pin.net, comp.ref)
+            if g is not None and g in consola:
+                continue  # TX/RX da UART0: é a porta série da janela, não um sinal do painel
             if g is None:
                 extra = _low_side(nl, mcu, comp, num, pin) or _entrada_por_buffer(nl, mcu, comp, num, pin)
                 if extra:
                     out.append(extra)
+                    por_net[pin.net] = extra
                 continue
             name = pin.net.lstrip("/")
             tipo = "led" if re.search(r"LED", name, re.I) else "sinal"
@@ -794,9 +802,9 @@ def _external_on_connectors(nl: Netlist, mcu: Mcu) -> list[Periferico]:
                 det["cor"] = _led_colour(name) if _led_colour(name) != "vermelho" else "verde"
             if res is not None:
                 det["resistencia"] = {"ref": res.ref, "valor": res.value}
-            out.append(
-                Periferico(tipo, f"{comp.ref}.{num}", g, "alto", gnet or pin.net, det, local="externo", conector=f"{comp.ref}.{num}")
-            )
+            p = Periferico(tipo, f"{comp.ref}.{num}", g, "alto", gnet or pin.net, det, local="externo", conector=f"{comp.ref}.{num}")
+            out.append(p)
+            por_net[pin.net] = p
     return out
 
 

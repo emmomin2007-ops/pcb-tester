@@ -688,6 +688,44 @@ def externos_atuais(amb: Ambiente, completo: bool = False) -> list[dict]:
     return out
 
 
+def externos_para_criar(amb: Ambiente, firmware: Path | None = None) -> list[dict]:
+    """Os [[externo]] de um .pcb_sim novo: os encontrados, com uma só fonte ligada e,
+    com o `firmware`, a direção de cada pino tirada do código.
+
+    O cobre não diz se um pino ligado diretamente a um GPIO é uma saída ou uma
+    entrada (fica `sinal`); se o código do firmware o lê (`digitalRead`, interrupção,
+    gpio_config de entrada) passa a `entrada`, e com `analogRead` a `analogico`.
+
+    Uma placa com várias entradas de alimentação (12 V no conector principal, USB, o
+    3V3 da ficha de programação...) arranca com todas ligadas ao mesmo tempo, e a de
+    tensão mais baixa alimenta o MCU por cima dos reguladores, que ficam sem carga.
+    Fica ligada a de tensão mais alta (a entrada principal); as outras ficam no
+    ficheiro com `ligado = false`, para se ligarem na janela.
+    """
+    out = externos_atuais(amb)
+    if firmware is not None and Path(firmware).is_dir() and amb.mcu is not None:
+        from . import pinos_firmware
+
+        usos = pinos_firmware.analisar(firmware, amb.mcu.familia)
+        por_id = {p.ref: p for p in amb.perifericos if p.local == "externo"}
+        for e in out:
+            p = por_id.get(e["id"])
+            if p is None or p.tipo != "sinal" or p.gpio < 0 or p.detalhes.get("saida") == "low-side":
+                continue
+            d = usos.direcao(p.gpio)
+            if d == "entrada":
+                e["tipo"], e["parametros"] = "entrada", {"nivel": 0}
+            elif d == "analogico":
+                e["tipo"], e["parametros"] = "analogico", {"tensao_v": 0.0}
+    fontes = [e for e in out if e.get("tipo") in ALIMENTACAO]
+    if len(fontes) > 1:
+        principal = max(fontes, key=lambda e: float((e.get("parametros") or {}).get("tensao_v") or 0.0))
+        for e in fontes:
+            if e is not principal:
+                e["ligado"] = False
+    return out
+
+
 def conectores(nl: Netlist, mcu: Mcu | None) -> list[dict]:
     """Pinos dos conectores da placa, para escolher onde ligar um periférico."""
     out = []

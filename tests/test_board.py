@@ -134,3 +134,28 @@ def test_divisor_ate_ao_gpio():
     mcu = board.find_mcu(nl)
     frac, texto = board.divisor(nl, mcu, "SDC", "J1")
     assert abs(frac - 10 / 43) < 1e-9 and "R18" in texto and "R19" in texto
+
+
+def _conector(ref, pinos):
+    return Component(ref, "Conn", "Connector_Generic:Conn_01x04",
+                     pins={n: Pin(n, f"Pin_{n}", net) for n, net in pinos.items()})
+
+
+def test_mesmo_sinal_em_varios_pinos_e_um_so_externo():
+    u = Component("U1", "ESP32-WROOM-32", "x:ESP32-WROOM-32")
+    u.pins["24"] = Pin("24", "IO2", "SDC")
+    nl = Netlist(components={"U1": u, "J1": _conector("J1", {"1": "SDC", "11": "SDC"}), "J2": _conector("J2", {"2": "SDC"})})
+    ext = [p for p in board.analyse(nl).perifericos if p.local == "externo"]
+    assert [p.ref for p in ext] == ["J1.1"]
+    assert ext[0].detalhes["outros_pinos"] == ["J1.11", "J2.2"]
+
+
+def test_uart0_da_consola_nao_e_um_sinal():
+    u = Component("U1", "ESP32-S3-WROOM-1", "x:ESP32-S3-WROOM-1")
+    u.pins["37"] = Pin("37", "TXD0", "U0TX")
+    u.pins["36"] = Pin("36", "RXD0", "U0RX")
+    u.pins["4"] = Pin("4", "IO4", "OUT4")
+    nl = Netlist(components={"U1": u, "J4": _conector("J4", {"1": "OUT4", "2": "U0TX", "3": "U0RX"})})
+    amb = board.analyse(nl)
+    assert amb.mcu.familia == "esp32s3"
+    assert [p.ref for p in amb.perifericos if p.local == "externo"] == ["J4.1"]

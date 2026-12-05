@@ -51,9 +51,37 @@ def test_inspecionar_e_criar(pot):
     assert not erro and "GPIO34" in t and '"pcb_sim": null' in t
     dados = json.loads(t.split("Dados (JSON):\n", 1)[1])
     assert any(p["pino"] == "J3.1" and p["gpio"] == 34 for c in dados["conectores"] for p in c["pinos"])
+    assert "GPIO34 [analogico]" in t and dados["gpios_no_firmware"]["34"] == "analogico"
+    # Por omissão no espaço de trabalho: a pasta do KiCad só se lê.
     erro, t = _chamar("criar_pcb_sim", projeto=str(pot))
-    assert not erro and (pot / "pot.pcb_sim").exists()
-    assert _chamar("criar_pcb_sim", projeto=str(pot))[0]  # já existe
+    from pcbsim import espaco
+
+    f = espaco.raiz() / "potenciometro" / "potenciometro.pcb_sim"
+    assert not erro and f.exists() and not list(pot.glob("*.pcb_sim"))
+    erro, t = _chamar("criar_pcb_sim", projeto=str(pot))
+    assert erro and "já está no espaço de trabalho" in t
+    assert not _chamar("criar_pcb_sim", projeto=str(pot), substituir=True)[0]
+    # Com destino, onde se pedir (os caminhos ficam relativos ao .pcb_sim).
+    outra = pot.parent / "outra"
+    outra.mkdir()
+    erro, t = _chamar("criar_pcb_sim", projeto=str(pot), destino=str(outra))
+    assert not erro and (outra / "pot.pcb_sim").exists() and 'esquematico = "../pot/' in t
+    assert _chamar("criar_pcb_sim", projeto=str(pot), destino=str(outra))[0]  # já existe
+
+
+def test_pinos_firmware_e_pontos_a_rever(pot):
+    erro, t = _chamar("pinos_firmware", projeto=str(pot))
+    # Sem .pcb_sim, o pino do potenciómetro aparece como sinal; o firmware faz analogRead nele.
+    assert not erro and "GPIO34 [analogico]: J3.1 (sinal, J3.1)" in t and "Muda o tipo para `analogico`" in t
+    # Um analógico escrito como sinal, um campo com erro de escrita e duas fontes ligadas.
+    toml = (EX / "potenciometro" / "potenciometro.pcb_sim").read_text(encoding="utf-8")
+    toml = toml.replace('tipo = "analogico"', 'tipo = "sinal"').replace('nome = "LED_EXT"', 'nome = "LED_EXT"\nativ = "alto"')
+    toml += '\n[[externo]]\nid = "USB"\ntipo = "fonte"\nconector = "J2.1"\n\n[externo.parametros]\ntensao_v = 5.0\nvolts = 5\n'
+    erro, t = _chamar("escrever_pcb_sim", caminho=str(pot / "x.pcb_sim"), conteudo=toml, apenas_validar=True)
+    assert not erro and "Pontos a rever" in t
+    assert "J3.1 (J3.1, GPIO34): está como `sinal`, mas o firmware usa-o como analogico" in t
+    assert "campo(s) que o pcbsim não conhece: ativ" in t and "parâmetro(s) que o tipo fonte não usa: volts" in t
+    assert "fontes ligadas ao mesmo tempo" in t and "ponto(s) a rever" in t
 
 
 def test_escrever_valida_e_le(pot):
