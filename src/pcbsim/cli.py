@@ -413,6 +413,53 @@ def cmd_validar(args) -> int:
     return 1 if amb.mcu is None and not so_circuito(amb) else 0
 
 
+def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None,
+                     sem_kicad_cli: bool = False):
+    """Netlist SPICE (netlist_spice.NetlistSpice) de um projeto, pelas ligações da simulação (cobre)."""
+    from . import biblioteca, netlist_spice
+
+    cfg, sch, pcb, _, usar_cobre = carregar_projeto(alvo)
+    nl = kicad.load(sch, use_kicad_cli=False if sem_kicad_cli else None)
+    amb, _, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
+    bib = biblioteca.Biblioteca.carregar(Path(sch).parent, extras=cfg.pecas if cfg else None)
+    pasta = cfg.pasta if getattr(cfg, "caminho", None) else Path(sch).parent
+    return netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
+                               pasta=pasta, titulo=cfg.nome or Path(sch).stem)
+
+
+def cmd_spice(args) -> int:
+    """Escreve a netlist SPICE da placa e, com --correr, resolve-a no ngspice."""
+    niveis = {}
+    for txt in args.gpio or []:
+        g, _, n = txt.partition("=")
+        niveis[int(g.upper().removeprefix("GPIO"))] = n.strip().lower()
+    fechados = {ref: True for ref in args.fechado or []}
+    ns = spice_do_projeto(args.projeto, niveis, fechados, args.sem_kicad_cli)
+    if args.saida:
+        Path(args.saida).write_text(ns.texto, encoding="utf-8")
+        print(f"Netlist em {args.saida} ({len(ns.texto.splitlines())} linhas)")
+    elif not args.correr:
+        print(ns.texto, end="")
+    for ref, porque in sorted(ns.omitidos.items()):
+        print(f"Fora da simulação: {ref} ({porque})", file=sys.stderr)
+    for a in ns.avisos:
+        print(f"Aviso: {a}", file=sys.stderr)
+    if args.correr:
+        from . import spice
+
+        r = spice.Ngspice.carregar().correr(ns.texto, args.correr)
+        if r.plot.startswith("op"):
+            for net, no in sorted(ns.nos.items()):
+                if no != "0":
+                    try:
+                        print(f"{net.lstrip('/'):24s} {r[no][0]:9.4f} V".replace(".", ","))
+                    except KeyError:
+                        pass
+        else:
+            print(f"{r.plot}: {len(r.vetores)} vetores, {len(r.vetores.get('time', []))} pontos")
+    return 0
+
+
 def cmd_mcp(args) -> int:
     from . import servidor_mcp
 
@@ -869,6 +916,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
     s.set_defaults(fn=cmd_simular)
+
+    s = sub.add_parser("spice", help="netlist SPICE da placa (ligações do cobre) e, com --correr, o ngspice")
+    s.add_argument("projeto", help=".pcb_sim, pasta do projeto ou esquemático")
+    s.add_argument("-o", "--saida", help="escreve a netlist neste ficheiro")
+    s.add_argument("--gpio", action="append", metavar="G=0|1|z", help="nível de um GPIO de saída (repete-se)")
+    s.add_argument("--fechado", action="append", metavar="REF", help="botão/interruptor fechado (repete-se)")
+    s.add_argument("--correr", metavar="ANALISE", help='análise no ngspice, ex.: "op" ou "tran 10u 5m"')
+    s.add_argument("--sem-kicad-cli", action="store_true", help="lê o esquemático sem o kicad-cli")
+    s.set_defaults(fn=cmd_spice)
 
     s = sub.add_parser("mcp", help="servidor MCP (stdio) para a IA ver a placa e escrever o .pcb_sim")
     s.add_argument("--instalar", action="store_true", help="acrescenta o pcbsim à configuração do Claude Desktop")

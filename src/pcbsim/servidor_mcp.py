@@ -465,6 +465,33 @@ def t_temperaturas(a: dict) -> str:
     return "\n".join(linhas)
 
 
+def t_netlist_spice(a: dict) -> str:
+    """Netlist SPICE da placa pelo cobre; com `analise`, o resultado do ngspice."""
+    from .cli import spice_do_projeto
+
+    niveis = {int(g): str(v) for g, v in (a.get("gpios") or {}).items()}
+    fechados = {ref: True for ref in a.get("fechados") or []}
+    ns = spice_do_projeto(a["projeto"], niveis, fechados)
+    partes = [ns.texto]
+    if ns.omitidos:
+        partes.append("Fora da simulação (precisam de modelo SPICE na ficha [peca.spice] ou de campos Sim.* no esquemático): "
+                      + ", ".join(f"{k} ({v})" for k, v in sorted(ns.omitidos.items())))
+    partes += [f"Aviso: {x}" for x in ns.avisos]
+    if a.get("analise"):
+        from . import spice
+
+        r = spice.Ngspice.carregar().correr(ns.texto, str(a["analise"]))
+        if r.plot.startswith("op"):
+            linhas = []
+            for net, no in sorted(ns.nos.items()):
+                if no != "0" and no.lower() in {k.lower() for k in r.vetores}:
+                    linhas.append(f"{net}: {r[no][0]:.4f} V".replace(".", ","))
+            partes.append("Ponto de funcionamento (ngspice):\n" + "\n".join(linhas))
+        else:
+            partes.append(f"{r.plot}: {len(r.vetores)} vetores")
+    return "\n\n".join(partes)
+
+
 def t_medir(a: dict) -> str:
     """Multímetro sobre a solução DC da placa (sem correr o firmware)."""
     from . import multimetro
@@ -562,6 +589,18 @@ FERRAMENTAS = {
          "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
          "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
                    "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"}},
+        ["projeto"],
+    ),
+    "netlist_spice": (
+        t_netlist_spice,
+        "Netlist SPICE da placa a partir das ligações do cobre (as da simulação), com os campos Sim.* do KiCad, os "
+        "modelos dos fabricantes das fichas ([peca.spice]) ou o modelo pelo tipo da ficha. Diz que peças ficam de fora "
+        "por falta de modelo. Com `analise` (ex.: \"op\") corre-a no ngspice do pcbsim.",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim"),
+         "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
+                   "description": "Nível de cada GPIO de saída, ex.: {\"2\": \"1\"}"},
+         "fechados": {"type": "array", "items": {"type": "string"}, "description": "Botões/interruptores fechados (refs)"},
+         "analise": {"type": "string", "description": "Análise do ngspice, ex.: \"op\" ou \"tran 10u 5m\""}},
         ["projeto"],
     ),
     "temperaturas": (
