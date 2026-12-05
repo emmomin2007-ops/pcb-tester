@@ -34,6 +34,16 @@ FAMILIAS = {
     "esp32": {"so_entrada": (34, 35, 36, 37, 38, 39), "strapping": (0, 2, 5, 12, 15), "maquina": "esp32"},
     "esp32s3": {"so_entrada": (), "strapping": (0, 3, 45, 46), "maquina": "esp32s3"},
 }
+# STM32 (no Renode, `renode.py`): GPIO = porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45).
+# Nenhum pino é só de entrada; o arranque escolhe-se pelo BOOT0, que não é um GPIO.
+for _f in ("stm32f0", "stm32f1", "stm32f4", "stm32f7", "stm32g0", "stm32h7", "stm32l0", "stm32l1", "stm32l5"):
+    FAMILIAS[_f] = {"so_entrada": (), "strapping": (), "maquina": "renode"}
+# Série do MPN (STM32F407 -> F4) -> família do pcbsim. As outras séries (F2, F3, G4, L4,
+# U5, WB...) e os de dois núcleos (H745/H747/H755/H757, WL5x) ainda não correm firmware.
+_SERIES_STM32 = {"F0": "stm32f0", "F1": "stm32f1", "F4": "stm32f4", "F7": "stm32f7", "G0": "stm32g0",
+                 "H7": "stm32h7", "L0": "stm32l0", "L1": "stm32l1", "L5": "stm32l5"}
+_STM32_RE = re.compile(r"STM32([A-Z]{1,2}\d)(\d{2,3})?")
+_DOIS_NUCLEOS = re.compile(r"STM32(H7[45][57]|WL5|MP1)")
 
 
 @dataclass
@@ -112,8 +122,46 @@ def esp32_gpio(pin_name: str, familia: str = "esp32") -> int | None:
     return None
 
 
+def stm32_gpio(pin_name: str) -> int | None:
+    """'PA5' -> 5, 'PC13' -> 45, 'PB12/SPI2_NSS' -> 28 (porto·16 + pino)."""
+    for part in re.split(r"[/,]", pin_name.upper()):
+        m = re.fullmatch(r"P([A-K])(\d{1,2})", part.strip())
+        if m and int(m.group(2)) < 16:
+            return "ABCDEFGHIJK".index(m.group(1)) * 16 + int(m.group(2))
+    return None
+
+
+def nome_gpio(familia: str | None, g: int) -> str:
+    """Como se chama o pino: 'GPIO2' no ESP32, 'PC13' no STM32."""
+    if familia and familia.startswith("stm32") and g >= 0:
+        return f"P{'ABCDEFGHIJK'[g // 16]}{g % 16}"
+    return f"GPIO{g}"
+
+
+def nome_familia(familia: str | None) -> str:
+    if familia == "esp32s3":
+        return "ESP32-S3"
+    if familia and familia.startswith("stm32"):
+        return familia.upper()
+    return "ESP32"
+
+
+def _stm32(comp: Component) -> str | None:
+    """Família do STM32 da peça (ou None se não for um STM32 que o pcbsim corra)."""
+    text = f"{comp.lib_id} {comp.value}".upper().replace(" ", "")
+    if _DOIS_NUCLEOS.search(text):
+        return None
+    m = _STM32_RE.search(text)
+    return _SERIES_STM32.get(m.group(1)) if m else None
+
+
 def find_mcu(nl: Netlist) -> Mcu | None:
-    """O ESP32 da placa: o clássico ou o ESP32-S3 (as outras famílias ainda não)."""
+    """O MCU da placa: ESP32 clássico, ESP32-S3 ou um STM32 de uma série suportada."""
+    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
+        fam = _stm32(comp)
+        if fam is not None:
+            gpios = {num: g for num, pin in comp.pins.items() if (g := stm32_gpio(pin.name)) is not None}
+            return Mcu(ref=comp.ref, familia=fam, modelo=comp.value or comp.lib_id, gpio_por_pino=gpios)
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
         text = f"{comp.lib_id} {comp.value}".upper()
         if "ESP32" not in text:
@@ -134,11 +182,17 @@ def find_mcu(nl: Netlist) -> Mcu | None:
 
 
 def _outro_mcu(nl: Netlist) -> tuple[str, str] | None:
-    """Um ESP32 de outra família (S2, S3, C3...), que o pcbsim ainda não simula."""
+    """Um MCU que o pcbsim ainda não simula: ESP32 de outra família (S2, C3...) ou um STM32
+    de outra série ou com dois núcleos."""
     for comp in sorted(nl.components.values(), key=lambda c: c.ref):
-        m = re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", f"{comp.lib_id} {comp.value}".upper())
+        texto = f"{comp.lib_id} {comp.value}".upper()
+        m = re.search(r"ESP32-?(S2|C2|C3|C5|C6|H2|P4)", texto)
         if m:
             return comp.ref, f"ESP32-{m.group(1)}"
+        m = re.search(r"STM32[A-Z0-9]+", texto.replace(" ", ""))
+        if m:
+            dois = " (dois núcleos: ainda não)" if _DOIS_NUCLEOS.search(texto.replace(" ", "")) else ""
+            return comp.ref, m.group(0) + dois
     return None
 
 
@@ -519,7 +573,8 @@ def _analyse(nl: Netlist) -> Ambiente:
             avisos.append(
                 Aviso(
                     "erro",
-                    f"{ref} é um {modelo}: o pcbsim só corre firmware do ESP32 clássico e do ESP32-S3. "
+                    f"{ref} é um {modelo}: o pcbsim corre firmware do ESP32 clássico, do ESP32-S3 e dos STM32 "
+                    "F0, F1, F4, F7, G0, H7 (um núcleo), L0, L1 e L5. "
                     "O cobre e o circuito são verificados, mas o firmware não corre.",
                     [ref],
                 )
@@ -595,7 +650,7 @@ def _analyse(nl: Netlist) -> Ambiente:
         if p.gpio >= 0 and p.local == "placa":
             por_gpio.setdefault(p.gpio, []).append(p.ref)
     fam = FAMILIAS.get(mcu.familia, FAMILIAS["esp32"])
-    nome_fam = "ESP32-S3" if mcu.familia == "esp32s3" else "ESP32"
+    nome_fam = nome_familia(mcu.familia)
     for g, refs in sorted(por_gpio.items()):
         lista = ", ".join(refs)
         if g in fam["so_entrada"]:

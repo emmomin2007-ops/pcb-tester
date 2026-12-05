@@ -579,6 +579,9 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, ca
         from .qemu import adc_gpio
 
         familia = amb.mcu.familia if amb.mcu else "esp32"
+        if familia.startswith("stm32"):
+            amb.avisos.append(Aviso("info", f"{eid}: o ADC dos STM32 ainda não chega ao firmware no Renode; a tensão entra no circuito e no osciloscópio, mas o analogRead não a lê.", [conector.split(".")[0]], "config"))
+            return Periferico(tipo, eid, gpio, ativo, net, det, local="externo", conector=conector)
         adc1, adc2 = adc_gpio(familia)
         nome_fam, pinos_adc1 = ("ESP32-S3", "GPIO1-10") if familia == "esp32s3" else ("ESP32", "GPIO32-39")
         if gpio >= 0 and gpio not in adc1 + adc2:
