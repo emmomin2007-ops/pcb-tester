@@ -22,6 +22,11 @@ num porto TCP (`renode -P <porto> --disable-gui`), como no teste do Mac
 GPIO do pcbsim num STM32: porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45); o nome
 `PC13` vem de `board.nome_gpio`.
 
+Dois núcleos (STM32H745/H747, família "stm32h745"): o M7 corre o ELF dado e, se houver
+um `cm4.elf` ao lado (ou `elf_m4`), um Cortex-M4 junta-se à plataforma com o seu NVIC
+(`REPL_M4`). Os GPIO são os mesmos para os dois núcleos (lidos pelos registos). Por
+confirmar no Mac: `scripts/teste-renode-h745/`.
+
 Por confirmar no Mac (aqui não há Renode): os nomes das `.repl` de cada família além do
 F4, os nomes `gpioPortX`/`usartN` em cada uma e o `OnGPIO` das portas.
 """
@@ -52,10 +57,30 @@ FAMILIAS: dict[str, tuple[str, int, int, str, int]] = {
     "stm32f7": ("platforms/cpus/stm32f746.repl", 0x40020000, 0x400, "v2", 216_000_000),
     "stm32g0": ("platforms/cpus/stm32g0.repl", 0x50000000, 0x400, "v2", 64_000_000),
     "stm32h7": ("platforms/cpus/stm32h743.repl", 0x58020000, 0x400, "v2", 480_000_000),
+    # H745/H747/H755/H757: o Cortex-M7 do stm32h747.repl e, com o ELF do M4, a REPL_M4.
+    "stm32h745": ("platforms/cpus/stm32h747.repl", 0x58020000, 0x400, "v2", 480_000_000),
     "stm32l0": ("platforms/cpus/stm32l072.repl", 0x50000000, 0x400, "v2", 32_000_000),
     "stm32l1": ("platforms/cpus/stm32l151.repl", 0x40020000, 0x400, "v2", 32_000_000),
     "stm32l5": ("platforms/cpus/stm32l552.repl", 0x42020000, 0x400, "v2", 110_000_000),
 }
+# Dois núcleos (H745/H747): o Renode só traz o M7. Junta-se um Cortex-M4 com o seu NVIC,
+# visível só para ele; o NVIC do M7 passa também a ser só do M7 (um registo global tapa os
+# por núcleo). Variante "por_nucleo" do scripts/teste-renode-h745 — por confirmar no Mac.
+DOIS_NUCLEOS = {"stm32h745": {"relogio_m4_hz": 240_000_000, "vtor_m4": 0x08100000}}
+REPL_M4 = """using "{base}"
+
+nvic: @ sysbus new Bus.BusPointRegistration {{ address: 0xE000E000; cpu: cpu }}
+
+cpu2: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+    nvic: nvic2
+    cpuId: 1
+
+nvic2: IRQControllers.NVIC @ sysbus new Bus.BusPointRegistration {{ address: 0xE000E000; cpu: cpu2 }}
+    systickFrequency: {relogio}
+    -> cpu2@0
+"""
+ELF_M4 = "cm4.elf"  # o ELF do Cortex-M4 fica ao lado do do M7 (cli._build_flash)
 PORTOS = "ABCDEFGHIJK"
 UARTS = ("usart1", "usart2", "usart3", "uart4", "uart5", "usart6", "uart7", "uart8", "lpuart1")
 PROMPT = re.compile(rb"\((?:monitor|machine-\d+)\) ?$")
@@ -192,11 +217,14 @@ class RenodeRunner:
 
     def __init__(self, elf: str | os.PathLike, familia: str, gpios: list[int] | None = None,
                  on_serial: Callable[[str], None] | None = None, on_gpio: Callable[[GpioState, int, int], None] | None = None,
-                 renode: list[str] | None = None, relogio_hz: int | None = None):
+                 renode: list[str] | None = None, relogio_hz: int | None = None, elf_m4: str | os.PathLike | None = None):
         if familia not in FAMILIAS:
             raise QemuError(f"o pcbsim ainda não simula a família {familia}")
         self.familia = familia
         self.elf = Path(elf)
+        # Dois núcleos: o ELF do M4 dado ou o cm4.elf ao lado do do M7; sem ele só corre o M7.
+        m4 = Path(elf_m4) if elf_m4 else self.elf.with_name(ELF_M4)
+        self.elf_m4 = m4 if familia in DOIS_NUCLEOS and m4.exists() and m4 != self.elf else None
         self.renode = renode or encontrar()
         if not self.renode:
             raise QemuError("Renode não encontrado. No Mac: descarrega o renode-<versão>.osx-arm64-portable.dmg em "
@@ -248,11 +276,20 @@ class RenodeRunner:
         self.started_at = time.monotonic()
 
     def _configurar(self) -> None:
-        r = self.mon.lote(["mach create", f"machine LoadPlatformDescription @{self.plataforma}", f"sysbus LoadELF @{self.elf}",
+        plataforma = self.plataforma
+        if self.elf_m4 is not None:
+            d = DOIS_NUCLEOS[self.familia]
+            plataforma = self._dir / "dois-nucleos.repl"
+            plataforma.write_text(REPL_M4.format(base=self.plataforma, relogio=d["relogio_m4_hz"]), encoding="utf-8")
+        r = self.mon.lote(["mach create", f"machine LoadPlatformDescription @{plataforma}", f"sysbus LoadELF @{self.elf}",
                            f"sysbus.nvic Frequency {self.relogio_hz}"])
         for c, resp in zip(("plataforma", "firmware"), r[1:3]):
             if re.search(r"error|could not|no such", resp, re.I):
                 raise QemuError(f"{c}: {resp[:300]}")
+        if self.elf_m4 is not None:
+            r = self.mon.lote(self._cmds_m4())
+            if re.search(r"error|could not|no such", r[0], re.I):
+                raise QemuError(f"firmware do Cortex-M4: {r[0][:300]}")
         for u in UARTS:
             ficheiro = self._dir / f"{u}.txt"
             resp = self.mon.cmd(f"sysbus.{u} CreateFileBackend @{ficheiro} true")
@@ -261,6 +298,13 @@ class RenodeRunner:
                 threading.Thread(target=self._ler_uart, args=(ficheiro,), daemon=True).start()
         self._ler_pull()
         self.set_inputs(self.niveis_iniciais)
+
+    def _cmds_m4(self) -> list[str]:
+        """Carrega o ELF do M4 no cpu2 (o PC e a pilha vêm da tabela de vetores no banco 2
+        da flash) e põe o SysTick dele no relógio do M4."""
+        d = DOIS_NUCLEOS[self.familia]
+        return [f"sysbus LoadELF @{self.elf_m4} false true cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
+                f"sysbus.nvic2 Frequency {d['relogio_m4_hz']}"]
 
     def _ler_saida(self) -> None:
         for linha in iter(self.proc.stdout.readline, b""):
@@ -403,7 +447,8 @@ class RenodeRunner:
         if self.mon is not None:
             self.em_reset = False
             with self._lock:
-                self.mon.lote(["machine Reset", f"sysbus.nvic Frequency {self.relogio_hz}"])
+                self.mon.lote(["machine Reset", f"sysbus.nvic Frequency {self.relogio_hz}"]
+                              + ([f"sysbus.nvic2 Frequency {DOIS_NUCLEOS[self.familia]['relogio_m4_hz']}"] if self.elf_m4 else []))
             self._enviados.clear()
             self._mandar()
 

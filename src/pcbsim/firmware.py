@@ -6,6 +6,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,19 @@ def default_env(project: Path) -> str:
     if not envs:
         raise FirmwareError("platformio.ini sem nenhuma secção [env:...]")
     return envs[0]
+
+
+def envs_por_nucleo(project: Path, env: str | None = None) -> tuple[str, str | None]:
+    """Num projeto de dois núcleos (STM32H745/H747): (env do Cortex-M7, env do Cortex-M4).
+    O do M4 é o [env:...] cujo nome acaba em cm4/m4 (cm4, nucleo_cm4, h745_CM4...); o do
+    M7 é o `env` dado, o que acaba em cm7/m7 ou o primeiro dos outros. Sem env do M4: None."""
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(project / "platformio.ini", encoding="utf-8")
+    envs = [s[4:] for s in cp.sections() if s.startswith("env:")]
+    m4 = [e for e in envs if re.search(r"(^|[_-])c?m4$", e, re.I)]
+    resto = [e for e in envs if e not in m4]
+    m7 = env or next((e for e in resto if re.search(r"(^|[_-])c?m7$", e, re.I)), None) or (resto[0] if resto else default_env(project))
+    return m7, (m4[0] if m4 else None)
 
 
 def _correr(cmd: list[str], saida=None, env: dict | None = None) -> tuple[int, str]:

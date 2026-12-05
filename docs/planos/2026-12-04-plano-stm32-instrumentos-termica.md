@@ -110,6 +110,14 @@ PRs, por esta ordem:
 - **STM32 no Renode**: `src/pcbsim/renode.py` com a mesma interface do `QemuRunner`
   (GPIO, UART, entradas, relógio por passos). Famílias M0, M3, M4, M7, M33.
   **H745/H747 (dois núcleos) num PR à parte.**
+  *Feito em código, por testar no Mac (2026-12-05):* o Renode (v1.17) traz o
+  `stm32h747.repl` só com o Cortex-M7 (o `stm32h7.repl` já tem o HSEM). Junta-se um
+  Cortex-M4 com o seu NVIC registado só para ele (`Bus.BusPointRegistration` com `cpu:`),
+  e o NVIC do M7 passa a ser só do M7, porque um registo global tapa os por núcleo. O
+  teste `scripts/teste-renode-h745/teste_h745.py` experimenta três variantes da `.repl` e
+  diz qual funciona (CPUID e SysTick diferentes nos dois núcleos, LEDs PB0 e PE1). Fica
+  para depois: a sincronização de arranque do CubeMX (HSEM, D2CKRDY) e projetos do
+  STM32CubeIDE (não PlatformIO).
 - **Grelha térmica**: condução no cobre e no FR4 (grelha 2D da placa), câmara térmica
   com mapa contínuo.
   *Feito (2026-12-05, `grelha_termica.py`):* células de 0,5 mm ou mais (≤ 12 000), k do FR4

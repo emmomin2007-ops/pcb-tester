@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import threading
 import time
@@ -312,6 +313,24 @@ def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "e
         # STM32 (Renode): só o PlatformIO, e o Renode carrega o ELF (não há imagem de flash).
         if not (fw_dir / "platformio.ini").exists():
             raise firmware.FirmwareError(f"o firmware de um STM32 tem de ser um projeto do PlatformIO (falta o platformio.ini em {fw_dir})")
+        from . import renode
+
+        if familia in renode.DOIS_NUCLEOS:
+            # Dois núcleos: um env por núcleo; os ELF ficam em out_dir como cm7.elf e cm4.elf
+            # (o RenodeRunner procura o do M4 ao lado do do M7).
+            env_m7, env_m4 = firmware.envs_por_nucleo(fw_dir, env)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            m7 = firmware.build(fw_dir, env_m7, log=log, saida=saida, pasta=out_dir / "pio").elf
+            destino = out_dir / "cm7.elf"
+            shutil.copyfile(m7, destino)
+            (out_dir / renode.ELF_M4).unlink(missing_ok=True)
+            if env_m4:
+                m4 = firmware.build(fw_dir, env_m4, log=log, saida=saida, pasta=out_dir / "pio").elf
+                shutil.copyfile(m4, out_dir / renode.ELF_M4)
+                log(f"Firmware: {m7} (Cortex-M7, env {env_m7}) e {m4} (Cortex-M4, env {env_m4})")
+            else:
+                log(f"Firmware: {m7} (Cortex-M7, env {env_m7}). Sem env do Cortex-M4 (nome a acabar em cm4): o M4 não corre.")
+            return destino
         b = firmware.build(fw_dir, env, log=log, saida=saida, pasta=out_dir / "pio")
         log(f"Firmware: {b.elf}")
         return b.elf
