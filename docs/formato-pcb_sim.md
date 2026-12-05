@@ -237,6 +237,24 @@ pinos = { bobina_a = ["1"], bobina_b = ["2"], com = ["COM"], no = ["NO"], nc = [
 eletrico = { v_bobina_v = 24.0, r_bobina_ohm = 1440, operar = 0.75 }
 ```
 
+## Como o `pcbsim criar` preenche o ficheiro
+
+* Cada pino de conector que chega a um GPIO entra uma vez por net (os outros pinos
+  da mesma net são o mesmo sinal); os pinos da UART0 (a porta série da janela) e as
+  linhas de dados do USB ficam de fora.
+* A direção vem do código do firmware, quando o pcbsim o encontra: um pino que o
+  firmware lê fica `entrada`, um `analogRead` fica `analogico`; os outros ficam
+  `sinal` (saída). Ver o que o firmware faz com cada GPIO: ferramenta MCP
+  `pinos_firmware`.
+* Com várias entradas de alimentação, só a de tensão mais alta fica ligada; as
+  outras ficam com `ligado = false`, para se ligarem na janela.
+
+A validação pelo MCP (`validar_pcb_sim`, `escrever_pcb_sim`, `ler_pcb_sim`) junta
+"pontos a rever": não impedem a simulação, mas dizem onde o ficheiro provavelmente
+não descreve a bancada (um pino com a direção ao contrário do firmware, duas fontes
+ligadas, o mesmo sinal duas vezes, o nó CAN ou o sistema de tração em falta numa
+placa com CAN ou ADC isolado, campos e parâmetros que o pcbsim não conhece).
+
 ## Regras
 
 * Os caminhos são relativos à pasta do `.pcb_sim`; ao **Guardar como…** noutra
