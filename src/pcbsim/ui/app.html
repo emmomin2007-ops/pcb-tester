@@ -161,6 +161,29 @@
     border-radius: 8px; padding: 10px; overflow: auto; white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
   pre#serie:empty::before { content: attr(data-vazio); color: #8a9184; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
   #banner.info { background: color-mix(in srgb, var(--bg-color) 94%, transparent); border-color: var(--line); color: var(--fg-color-text); }
+  /* Multímetro: um aparelho por cima da vista 3D */
+  #mm-abrir { position: absolute; top: 10px; right: 12px; z-index: 3; }
+  #mm-abrir.sel { color: var(--button-fg-light); background: var(--main-color); }
+  #multimetro { position: absolute; top: 44px; right: 12px; width: 236px; z-index: 4; background: #f2c230; color: #1d1d1d; border-radius: 14px;
+    padding: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.4), inset 0 0 0 2px rgba(0,0,0,.18); font-size: 11px; }
+  #multimetro[hidden] { display: none; }
+  #multimetro .marca { display: flex; justify-content: space-between; align-items: center; font-weight: 700; letter-spacing: .06em; margin-bottom: 6px; }
+  #multimetro .marca button { background: none; border: 0; font: inherit; cursor: pointer; color: #1d1d1d; }
+  #mm-visor { background: #a9b8a0; color: #10180d; border-radius: 6px; padding: 6px 8px 4px; box-shadow: inset 0 2px 6px rgba(0,0,0,.35);
+    font: 600 26px/1.1 var(--mono); text-align: right; font-variant-numeric: tabular-nums; min-height: 44px; }
+  #mm-visor .det { display: flex; justify-content: space-between; font: 10px var(--mono); opacity: .75; margin-top: 2px; }
+  #mm-visor.bip { background: #c6e0b4; }
+  #multimetro .modos { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin: 8px 0; }
+  #multimetro .modos button { background: #2a2a2a; color: #eee; border: 0; border-radius: 5px; padding: 4px 0; font: 600 12px var(--mono); cursor: pointer; }
+  #multimetro .modos button.sel { background: #111; color: #f2c230; box-shadow: inset 0 0 0 1px #f2c230; }
+  #multimetro .ponta { display: grid; grid-template-columns: 12px 1fr auto; gap: 6px; align-items: center; background: rgba(0,0,0,.08); border-radius: 5px;
+    padding: 3px 6px; margin-top: 3px; cursor: pointer; }
+  #multimetro .ponta.alvo { box-shadow: inset 0 0 0 2px #1d1d1d; }
+  #multimetro .ponta i { width: 10px; height: 10px; border-radius: 50%; }
+  #multimetro .ponta b { font: 600 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #multimetro .ponta span { font: 10px var(--mono); opacity: .7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 90px; }
+  #multimetro .nota { margin-top: 6px; opacity: .8; min-height: 14px; }
+  #multimetro .nota.err { color: #8a1206; opacity: 1; }
 </style>
 </head>
 <body>
@@ -205,6 +228,17 @@
         <button class="mini" id="ed-como" hidden>Guardar como…</button>
         <button class="mini prim" id="ed-guardar">Guardar e aplicar</button>
       </div>
+    </div>
+    <button class="mini" id="mm-abrir" title="Multímetro: V, A, Ω, continuidade e díodo nos pads da placa">Multímetro</button>
+    <div id="multimetro" hidden>
+      <div class="marca"><span>PCBSIM · DMM</span><button id="mm-fechar" title="Fechar">✕</button></div>
+      <div id="mm-visor"><div id="mm-valor">—</div><div class="det"><span id="mm-modo">V⎓</span><span id="mm-onde"></span></div></div>
+      <div class="modos" id="mm-modos">
+        <button data-m="v" class="sel" title="Tensão contínua entre as pontas">V⎓</button><button data-m="a" title="Corrente numa peça: carrega na peça">A</button><button data-m="ohm" title="Resistência (placa sem energia)">Ω</button><button data-m="continuidade" title="Continuidade: apita abaixo de 30 Ω (placa sem energia)">•))</button><button data-m="diodo" title="Díodo: queda com 1 mA (placa sem energia)">▶|</button>
+      </div>
+      <div class="ponta alvo" id="mm-vermelha" title="Carrega aqui e depois num pad da placa"><i style="background:#d3271d"></i><b>—</b><span></span></div>
+      <div class="ponta" id="mm-preta" title="Carrega aqui e depois num pad da placa (por omissão, a massa)"><i style="background:#111"></i><b>GND</b><span></span></div>
+      <div class="nota" id="mm-nota">Carrega num pad para pôr a ponta vermelha (⇧ + clique para a preta).</div>
     </div>
     <div id="hint">Arrastar para rodar · botão direito para mover · roda para zoom</div>
   </main>

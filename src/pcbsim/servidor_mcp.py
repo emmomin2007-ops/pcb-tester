@@ -420,6 +420,49 @@ def t_associar_modelo3d(a: dict) -> str:
                     "com substituir = true, ou edita o modelos3d.toml.")
 
 
+def t_medir(a: dict) -> str:
+    """Multímetro sobre a solução DC da placa (sem correr o firmware)."""
+    from . import multimetro
+
+    alvo = _caminho(a.get("projeto", ""))
+    cfg, sch, pcb, fw, usar = _projeto(alvo)
+    _, amb, _, _ = _ambiente(cfg, sch, pcb, usar)
+    placa = amb.dc
+    if placa is None:
+        raise ErroFerramenta("não consegui montar o circuito da placa")
+    niveis = {}
+    for g, v in (a.get("gpios") or {}).items():
+        try:
+            niveis[int(str(g).upper().removeprefix("GPIO"))] = str(v).lower() if str(v).lower() in ("0", "1", "z") else "z"
+        except ValueError:
+            raise ErroFerramenta(f"GPIO inválido: {g}")
+    en = amb.energia
+    est = en.passo({g: niveis.get(g, "z") for g in en.consumo_gpio}) if en is not None else None
+    tensoes = est.tensoes if est is not None else None
+    if amb.alimentacao:
+        tensoes = {n: 0.0 for n in placa.rails}
+    sol = placa.resolver(niveis, tensoes, est)
+    modo = a.get("modo") or "v"
+    try:
+        m = multimetro.medir(placa, sol, modo, a.get("vermelha") or "", a.get("preta") or None, a.get("ref") or "")
+    except multimetro.ErroMedida as e:
+        raise ErroFerramenta(str(e))
+    if m.modo == "a":
+        linha = f"Corrente no {m.ref}: {m.texto}"
+    else:
+        linha = f"{m.texto} entre {m.vermelha.lstrip('/')} (vermelha) e {m.preta.lstrip('/')} (preta)"
+    if m.modo == "continuidade":
+        linha += " · apita" if m.bip else " · não apita"
+    if m.nota:
+        linha += f"\n{m.nota}"
+    if m.modo in ("v", "a"):
+        soltos = sorted(g for g in placa.gpio_net if niveis.get(g, "z") == "z")
+        linha += f"\nGPIOs: {', '.join(f'GPIO{g}={v}' for g, v in sorted(niveis.items())) or 'todos'}" + (" (os outros em entrada)" if niveis else " em entrada")
+        if amb.alimentacao:
+            linha += f"\nA placa não tem energia: {amb.alimentacao}"
+    return linha + "\n" + json.dumps(m.para_dict(), ensure_ascii=False)
+
+
 _P = lambda d: {"type": "string", "description": d}  # noqa: E731
 _TRES = lambda d: {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": d}  # noqa: E731
 
@@ -478,6 +521,21 @@ FERRAMENTAS = {
          "escala": {"type": ["number", "array"], "items": {"type": "number"}, "description": "Escala: um número ou [x, y, z]"},
          "substituir": {"type": "boolean", "description": "Troca o modelo já associado à mesma chave (por omissão, não)"}},
         ["ficheiro"],
+    ),
+    "medir": (
+        t_medir,
+        "Multímetro na placa (solução DC pelo cobre, sem correr o firmware). Modos: v (tensão entre as pontas, com a "
+        "placa alimentada e os GPIOs no nível dado), a (corrente numa peça), ohm, continuidade e diodo (com a placa sem "
+        "energia, como um multímetro real). As pontas são um pino (\"R1.1\", \"U1.25\") ou uma net (\"+3V3\"); a preta "
+        "fica na massa se não for dada.",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim"),
+         "modo": {"type": "string", "enum": ["v", "a", "ohm", "continuidade", "diodo"], "description": "Escala (por omissão, v)"},
+         "vermelha": _P("Ponta vermelha: REF.pino ou net"),
+         "preta": _P("Ponta preta: REF.pino ou net (por omissão, GND)"),
+         "ref": _P("Modo a: a peça onde se mede a corrente, ex.: K1"),
+         "gpios": {"type": "object", "additionalProperties": {"type": "string", "enum": ["0", "1", "z"]},
+                   "description": "Nível de cada GPIO para v e a, ex.: {\"2\": \"1\"} (os outros ficam em entrada)"}},
+        ["projeto"],
     ),
     "inspecionar_placa": (
         t_inspecionar_placa,
