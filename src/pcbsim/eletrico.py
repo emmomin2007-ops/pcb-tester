@@ -191,6 +191,10 @@ class Mosfet:
         _add(F, J, c.idx, self.d, i, dd)
         _add(F, J, c.idx, self.s, -i, [(n, -x) for n, x in dd])
 
+    def corrente(self, c: _Ctx) -> float:
+        """Corrente do dreno para a fonte."""
+        return self._g(c.v(self.g) - c.v(self.s))[0] * (c.v(self.d) - c.v(self.s))
+
 
 @dataclass
 class Source:
