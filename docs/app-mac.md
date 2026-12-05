@@ -31,6 +31,26 @@ rm -rf /Applications/PCBSim.app && ditto "/Volumes/PCBSim "*/PCBSim.app /Applica
 xattr -dr com.apple.quarantine /Applications/PCBSim.app && open /Applications/PCBSim.app
 ```
 
+Sem o `xattr`, o macOS segura a app antes de ela correr qualquer código (a app
+descarregada no Safari fica em quarentena e só tem assinatura ad hoc): fica a
+saltar na Dock, não abre janela e não escreve nada em
+`~/Library/Logs/pcbsim/pcbsim.log`. Se isso já aconteceu, fecha a cópia presa
+antes de correr o `xattr`:
+
+```sh
+pkill -x PCBSim
+```
+
+Num .dmg anterior a 5 dez 2026, o `xattr` dá `Permission denied` no arduino-cli e
+nos modelos do ngspice (vinham só de leitura) e deixa-os em quarentena, bloqueados
+quando forem usados; aí tira-a com `sudo`:
+
+```sh
+sudo xattr -dr com.apple.quarantine /Applications/PCBSim.app
+```
+
+O .dmg traz estes passos no `LEIA-ME antes de abrir.txt`, ao lado da app.
+
 ## Construir no Mac
 
 Na pasta do repositório:

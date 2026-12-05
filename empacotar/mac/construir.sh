@@ -112,6 +112,11 @@ echo "== ícone e Info.plist"
 sed "s/@VERSAO@/$VERSAO/g" "$AQUI/Info.plist" > "$C/Info.plist"
 printf 'APPL????' > "$C/PkgInfo"
 
+echo "== permissões"
+# Ficheiros só de leitura (o arduino-cli e os modelos do ngspice vêm assim do Homebrew)
+# não deixam o `xattr -dr com.apple.quarantine` tirar-lhes a quarentena sem sudo.
+chmod -R u+w "$APP"
+
 echo "== assinatura ad hoc"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep "$APP"
@@ -124,6 +129,8 @@ rm -rf "$OBRA/dmg" "$DMG"
 mkdir -p "$OBRA/dmg"
 ditto "$APP" "$OBRA/dmg/PCBSim.app"
 ln -s /Applications "$OBRA/dmg/Aplicações"
+# sem notarização, a app em quarentena não arranca: os passos ficam ao lado dela no .dmg
+sed "s/@VERSAO@/$VERSAO/g" "$AQUI/LEIA-ME.txt" > "$OBRA/dmg/LEIA-ME antes de abrir.txt"
 # o hdiutil às vezes falha com "Resource busy" (comum nos Macs do GitHub Actions): tenta outra vez
 for TENTATIVA in 1 2 3; do
   hdiutil create -quiet -volname "PCBSim $VERSAO" -srcfolder "$OBRA/dmg" -fs APFS -format ULFO "$DMG" && break
