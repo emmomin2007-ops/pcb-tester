@@ -1,0 +1,134 @@
+"""Co-simulação com o ngspice (cosim.py) e o osciloscópio analógico."""
+
+import math
+from pathlib import Path
+
+import pytest
+from test_entradas import EX, _amb_pot, _RunnerFalso
+
+from pcbsim import netlist_spice, osciloscopio, spice
+from pcbsim.netlist_spice import NetlistSpice
+from pcbsim.sim import Simulacao
+
+sem_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspice")
+
+RC = """* RC comandado por um GPIO (como a netlist_spice com externo=True)
+VGPIO2 gpio2 0 DC 0 EXTERNAL
+VGPIO2_EN gpio2_en 0 DC 0 EXTERNAL
+SGPIO2 gpio2 a gpio2_en 0 SW_PINO
+R1 a c 975
+C1 c 0 1u
+.model SW_PINO SW(VT=0.5 VH=0.1 RON=25 ROFF=1e9)
+"""
+
+
+def _rc():
+    return NetlistSpice(texto=RC, nos={"/A": "a", "/C": "c"}, gpios={2: "VGPIO2"})
+
+
+def test_netlist_externa_dos_gpio_e_botoes():
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    ns = netlist_spice.gerar(amb.dc.nl, amb.bib, amb, amb.dc.rails, externo=True, externas={"/LED_EXT": 100.0})
+    linhas = ns.texto.splitlines()
+    assert "VGPIO2 gpio2 0 DC 0 EXTERNAL" in linhas and "VGPIO2_EN gpio2_en 0 DC 0 EXTERNAL" in linhas
+    assert any(x.startswith("SGPIO2 gpio2 ") and x.endswith(" gpio2_en 0 SW_PINO") for x in linhas)
+    assert not any(x.startswith("RGPIO") for x in linhas)  # a resistência do pino é o RON do interruptor
+    assert any(x.startswith(".model SW_PINO SW(") and "RON=25" in x for x in linhas)
+    assert not any(x.startswith(".param fechado_") for x in linhas)
+    if "/LED_EXT" in ns.nos:
+        assert ns.externas["/LED_EXT"] == "VEXT_LED_EXT"
+
+
+@sem_ngspice
+def test_rc_anda_com_o_firmware():
+    from pcbsim.cosim import CoSim
+
+    cs = CoSim(_rc(), ["/C"])
+    try:
+        cs.pino(2, "0")
+        cs.iniciar()
+        assert cs.avancar(0.001) and abs(cs.tensao("/C")) < 1e-6
+        cs.pino(2, "1", 3.3)  # o firmware põe o pino a 1 no fim do primeiro passo
+        for k in range(2, 7):
+            assert cs.avancar(k * 1e-3)
+        # τ = (975 + 25) Ω × 1 µF = 1 ms; o degrau entra no início do 2.º passo (t ≈ 1 ms)
+        pts = cs.ler_amostras()["/C"]
+        t, v = min(pts, key=lambda p: abs(p[0] - 0.002))
+        assert v == pytest.approx(3.3 * (1 - math.exp(-(t - 0.001) / 1e-3)), abs=0.03)
+        assert pts[-1][0] == pytest.approx(0.006, abs=2e-5)
+        assert cs.tensao("/C") == pytest.approx(3.3 * (1 - math.exp(-5)), abs=0.03)
+        cs.pino(2, "z")  # pino em entrada: o condensador fica carregado (só a fuga de 1 GΩ)
+        assert cs.avancar(0.020) and cs.tensao("/C") == pytest.approx(3.3 * (1 - math.exp(-5)), abs=0.03)
+        assert cs.ler_amostras()  # as amostras só vêm uma vez
+        assert not cs.ler_amostras()
+    finally:
+        cs.parar()
+    # Depois da co-simulação, o ngspice volta a correr netlists normais (e a guardar os pontos).
+    ng = spice.Ngspice.carregar()
+    assert ng.correr("t\nv1 a 0 2\nr1 a b 1k\nr2 b 0 1k\n", "op")["v(b)"][0] == pytest.approx(1.0)
+    r = ng.correr("rc\nV1 a 0 PULSE(0 1 0 1n 1n 1 2)\nR1 a b 1k\nC1 b 0 1u", "tran 10u 5m")
+    k = min(range(len(r["time"])), key=lambda i: abs(r["time"][i] - 1e-3))
+    assert len(r["time"]) == len(r["v(b)"]) and r["v(b)"][k] == pytest.approx(1 - math.exp(-1), abs=0.02)
+
+
+@sem_ngspice
+def test_ocupado_durante_a_cosimulacao():
+    from pcbsim.cosim import CoSim
+
+    cs = CoSim(_rc(), ["/C"])
+    cs.iniciar()
+    try:
+        with pytest.raises(spice.ErroSpice, match="ocupado"):
+            spice.Ngspice.carregar().correr("t\nv1 a 0 1\nr1 a 0 1k\n", "op")
+    finally:
+        cs.parar()
+
+
+def test_medicoes_analogicas():
+    f, ts, vs = 1000.0, [], []
+    for k in range(5001):  # 5 ms de uma onda quadrada com flancos de 10 µs, 0 a 2 V
+        t = k * 1e-6
+        fase = (t * f) % 1
+        v = 2.0 if 0.01 <= fase < 0.5 else 0.0
+        if fase < 0.01:
+            v = 2.0 * fase / 0.01
+        ts.append(t)
+        vs.append(v)
+    m = osciloscopio.medir_analogico(ts, vs, 0.0, 0.005)
+    assert m["v_pp"] == pytest.approx(2.0) and m["frequencia_hz"] == pytest.approx(1000, rel=0.01)
+    assert m["v_media"] == pytest.approx(0.99, abs=0.02) and m["v_rms"] == pytest.approx(math.sqrt(2) * 0.99, rel=0.02)
+    assert m["subida_s"] == pytest.approx(8e-6, abs=1.5e-6)  # 10–90 % de uma rampa de 10 µs
+    reg = osciloscopio.Registo()
+    reg.amostras("V:SAIDA", zip(ts, vs))
+    assert reg.trigger_analogico("V:SAIDA", 1.0, "subida", antes_de=0.0045) == pytest.approx(0.004005, abs=1e-6)
+    forma = reg.forma_analogica("V:SAIDA", 0.0, 0.005)
+    assert len(forma["pontos"]) <= osciloscopio.MAX_PONTOS and max(v for _, v in forma["pontos"]) == 2.0
+
+
+@sem_ngspice
+def test_simulacao_mostra_a_net_no_osciloscopio():
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    sim.runner = _RunnerFalso()
+    sim.runner.passos = True
+    agora = [0.0]
+    sim.tempo = lambda: agora[0]
+    st = sim.runner.tracker.state
+    st.enable |= 1 << 2
+    try:
+        d = osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})
+        assert d["analogico"]["motivo"] is None and {"id": "V:LED_STATUS", "net": "LED_STATUS", "analogico": True} in d["disponiveis"]
+        for k in range(1, 11):  # passos de 1 ms; o GPIO2 muda a cada 2 ms
+            if k % 2 == 0:
+                st.out ^= 1 << 2
+            agora[0] = k * 1e-3
+            sim._passo_cosim(agora[0])
+        assert sim.cosim is not None and not sim._cosim_erro
+        d = osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})
+        m = d["canais"]["V:LED_STATUS"]["medidas"]
+        # A 1: 3,3 V menos a queda no pino (25 Ω) com a corrente do LED; a 0: 0 V.
+        assert m["v_min"] == pytest.approx(0.0, abs=0.01) and 3.0 < m["v_max"] < 3.3
+        assert m["frequencia_hz"] == pytest.approx(250, rel=0.05)
+    finally:
+        sim._parar_cosim()
+    assert sim.cosim is None

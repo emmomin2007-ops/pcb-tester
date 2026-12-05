@@ -215,6 +215,7 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     from . import termica
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None
+    amb.bib, amb.pasta = bib, pasta or Path(sch).parent
     amb.termica = termica.Termica.construir(usada, termica.catalogo(pasta or Path(sch).parent))
     if not amb.alimentacao:
         try:

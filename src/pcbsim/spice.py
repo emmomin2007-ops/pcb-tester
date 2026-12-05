@@ -16,8 +16,11 @@ cadeado). Usa-se assim:
     res = sp.correr(texto_da_netlist)        # com .tran/.op/.dc na netlist, ou analise="tran 1u 1m"
     res.vetores["v(saida)"]                  # lista de floats
 
-Este módulo é a peça 12a do plano (docs/planos/2026-12-04-...). A netlist a partir do
-cobre e os modelos dos fabricantes vêm nos passos seguintes.
+A co-simulação (`cosim.py`) usa as chamadas de retorno da libngspice que este módulo
+regista sempre: `SendData` (cada ponto do transitório), `BGThreadRunning` e, por
+`ngSpice_Init_Sync`, `GetVSRCData` (valor das fontes `external`) e `GetSyncData` (onde o
+transitório fica à espera do fim de cada passo). Enquanto há uma co-simulação
+(`Ngspice.cosim`), `correr` recusa outras netlists.
 """
 
 from __future__ import annotations
@@ -50,6 +53,23 @@ _SendChar = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes
 _SendStat = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
 _ControlledExit = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
 _BGThreadRunning = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_bool, ctypes.c_int, ctypes.c_void_p)
+
+
+class _VecValue(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_char_p), ("creal", ctypes.c_double), ("cimag", ctypes.c_double),
+                ("is_scale", ctypes.c_bool), ("is_complex", ctypes.c_bool)]
+
+
+class _VecValuesAll(ctypes.Structure):
+    _fields_ = [("veccount", ctypes.c_int), ("vecindex", ctypes.c_int), ("vecsa", ctypes.POINTER(ctypes.POINTER(_VecValue)))]
+
+
+_SendData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(_VecValuesAll), ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+_SendInitData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+# Co-simulação (ngSpice_Init_Sync): tensão das fontes `external` e sincronização do passo.
+_GetVSRCData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+_GetSyncData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
 
 NOMES = {"darwin": ["libngspice.0.dylib", "libngspice.dylib"], "win32": ["ngspice.dll"]}.get(sys.platform, ["libngspice.so.0", "libngspice.so"])
 
@@ -132,17 +152,30 @@ class Ngspice:
         L.ngSpice_AllVecs.restype = ctypes.POINTER(ctypes.c_char_p)
         L.ngGet_Vec_Info.argtypes = [ctypes.c_char_p]
         L.ngGet_Vec_Info.restype = ctypes.POINTER(_VectorInfo)
+        L.ngSpice_running.restype = ctypes.c_bool
         self._saida: list[str] = []
         self._saiu = False
+        # Quem recebe os pontos e as chamadas do passo durante a co-simulação (cosim.CoSim).
+        self.cosim = None
+        self._coletor: dict[str, list[float]] | None = None  # pontos do SendData durante o `correr`
+        self._parado = threading.Event()  # o fio de fundo do ngspice acabou
+        self._parado.set()
         # As funções de retorno têm de ficar vivas enquanto a biblioteca existir.
         self._cb = (
             _SendChar(self._char),
             _SendStat(lambda *_: 0),
             _ControlledExit(self._exit),
-            _BGThreadRunning(lambda *_: 0),
+            _SendData(self._dados),
+            _SendInitData(lambda *_: 0),
+            _BGThreadRunning(self._fundo),
+            _GetVSRCData(self._fonte),
+            _GetSyncData(self._sinc),
         )
-        if L.ngSpice_Init(self._cb[0], self._cb[1], self._cb[2], None, None, self._cb[3], None) != 0:
+        if L.ngSpice_Init(self._cb[0], self._cb[1], self._cb[2], self._cb[3], self._cb[4], self._cb[5], None) != 0:
             raise ErroSpice("ngSpice_Init falhou")
+        L.ngSpice_Init_Sync.argtypes = [_GetVSRCData, ctypes.c_void_p, _GetSyncData, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p]
+        self._ident = ctypes.c_int(0)
+        L.ngSpice_Init_Sync(self._cb[6], None, self._cb[7], ctypes.byref(self._ident), None)
         self.versao = self._versao()
         cm = pasta_codemodels(caminho)
         self.codemodels = []
@@ -158,6 +191,39 @@ class Ngspice:
 
     def _exit(self, estado, _unload, _quit, _id, _user) -> int:
         self._saiu = True
+        return 0
+
+    def _dados(self, valores, _n, _id, _user) -> int:
+        cs = self.cosim
+        if cs is not None:
+            cs._ponto(valores.contents)
+        elif self._coletor is not None:
+            v = valores.contents
+            for k in range(v.veccount):
+                e = v.vecsa[k].contents
+                self._coletor.setdefault((e.name or b"").decode(), []).append(e.creal)
+        return 0
+
+    def _fundo(self, parado, _id, _user) -> int:
+        """O fio de fundo do ngspice começou (False) ou acabou (True)."""
+        if parado:
+            self._parado.set()
+            cs = self.cosim
+            if cs is not None:
+                cs._fim_fundo()
+        else:
+            self._parado.clear()
+        return 0
+
+    def _fonte(self, tensao, t, nome, _id, _user) -> int:
+        cs = self.cosim
+        tensao[0] = cs._fonte((nome or b"").decode().lower(), t) if cs is not None else 0.0
+        return 0
+
+    def _sinc(self, t, dt, _dt_antes, _refazer, _id, _onde, _user) -> int:
+        cs = self.cosim
+        if cs is not None:
+            cs._sinc(t, dt)
         return 0
 
     def _cmd(self, c: str) -> int:
@@ -195,6 +261,8 @@ class Ngspice:
         if analise and not any((x.split() or [""])[0].lower() in (".tran", ".op", ".dc", ".ac") for x in linhas):  # .option não conta
             linhas.append("." + analise.strip().lstrip("."))
         linhas.append(".end")
+        if self.cosim is not None:
+            raise ErroSpice("o ngspice está ocupado com o osciloscópio analógico da simulação; tenta depois de o fechar")
         with self._cadeado:
             self._cmd("destroy all")  # os vetores da simulação anterior
             self._cmd("remcirc")  # e o circuito anterior (sem circuito, só avisa)
@@ -203,6 +271,9 @@ class Ngspice:
             arr = (ctypes.c_char_p * (len(linhas) + 1))(*[x.encode() for x in linhas], None)
             if self.lib.ngSpice_Circ(arr) != 0 or self._erro_carregar():
                 raise ErroSpice("o ngspice não aceitou a netlist:\n" + self._texto_erros())
+            # Os pontos chegam também pelo SendData: depois de uma co-simulação (que usa
+            # `save none`) o ngspice só guarda o último ponto nos vetores (visto no ngspice 42).
+            self._coletor = {}
             if self._cmd("run") != 0 or self._saiu:
                 raise ErroSpice("a simulação falhou:\n" + self._texto_erros())
             erros = [x for x in self._saida if x.startswith("stderr") and ("error" in x.lower() or "singular" in x.lower())]
@@ -219,6 +290,12 @@ class Ngspice:
                     n = info.contents.v_length
                     res.vetores[nome] = info.contents.v_realdata[:n]
                 i += 1
+            coletor, self._coletor = self._coletor or {}, None
+            por_nome = {k.lower(): k for k in res.vetores}
+            for nome, pontos in coletor.items():
+                chave = por_nome.get(nome.lower())
+                if chave is not None and len(pontos) > len(res.vetores[chave]):
+                    res.vetores[chave] = pontos
             return res
 
     def _erro_carregar(self) -> bool:

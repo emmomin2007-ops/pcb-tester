@@ -33,6 +33,7 @@ VIL_FRACAO, VIH_FRACAO = 0.25, 0.75
 R_IMPOE_OHM = 100e3
 CIRCUITO_MIN_S = 0.005  # com as saídas a mudar, o circuito resolve-se no máximo a cada 5 ms (virtuais)
 R_FONTE_EXTERNA_OHM = 100.0  # sinal, potenciómetro ou fonte num conector
+COSIM_SEM_PEDIDO_S = 3.0  # a co-simulação com o ngspice para se a janela deixar de pedir canais analógicos
 R_BOTAO_EXTERNO_OHM = 1.0  # botão externo premido: curto ao nível ativo
 I_VISIVEL_A = 5e-4  # corrente a partir da qual um LED se vê aceso (como em eletrico.apply)
 
@@ -548,6 +549,13 @@ class Simulacao:
         self._v_circ: dict[int, float] = {}  # GPIO com ADC -> tensão que o circuito põe no pino
         self._enviados: dict[int, int] | None = None  # últimos níveis mandados ao QEMU
         self._sem_efeito: set[int] = set()  # GPIO de um botão da placa premido que não chega ao pino (pista em falta)
+        # Co-simulação com o ngspice (osciloscópio analógico): só enquanto a janela a pede.
+        self.cosim = None  # cosim.CoSim a correr
+        self._cosim_t0 = 0.0  # tempo da simulação em que começou
+        self._cosim_quer: set[str] = set()  # nets pedidas
+        self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
+        self._cosim_erro = ""
+        self._ultima_sol = None  # última dc.Solucao (a resistência de Thévenin de cada entrada)
 
     def _criar_runner(self, familia: str):
         if self.ambiente.mcu is None:  # placa sem MCU: só o circuito, com o relógio do pcbsim
@@ -685,6 +693,8 @@ class Simulacao:
                 if self._circuito_sujo and agora - t_circuito >= CIRCUITO_MIN_S - 1e-9:
                     t_circuito = agora
                     self.passo_circuito()
+                if self._cosim_quer or self.cosim is not None:
+                    self._passo_cosim(agora)
             except Exception:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
                 if not r.running():
                     break
@@ -909,9 +919,10 @@ class Simulacao:
             self._enviados = n
             self.runner.set_inputs(n)
 
-    def _entradas_do_circuito(self, sol) -> tuple[bool, bool]:
-        """Nível lógico e tensão do ADC de cada GPIO de entrada pela solução DC.
-        Devolve (os níveis mudaram, as tensões mudaram)."""
+    def _entradas_do_circuito(self, sol, tensoes_cosim: dict[str, float] | None = None) -> tuple[bool, bool]:
+        """Nível lógico e tensão do ADC de cada GPIO de entrada pela solução DC (ou, com a
+        co-simulação a correr, pela tensão do ngspice no pino). Devolve (os níveis
+        mudaram, as tensões mudaram)."""
         placa = self.ambiente.dc
         st = self.runner.tracker.state
         vdd = placa.drive.get("v", 3.3)
@@ -921,6 +932,8 @@ class Simulacao:
             if st.is_output(g):
                 continue
             v, r = sol.tensao(net), sol.rth.get(net, float("inf"))
+            if tensoes_cosim and net in tensoes_cosim:
+                v = tensoes_cosim[net]
             if v is None or r > R_IMPOE_OHM:
                 continue
             if g in analogicos:
@@ -964,21 +977,131 @@ class Simulacao:
             return
         if sol is None:
             return
+        self._ultima_sol = sol
         for m in self.models:
             if isinstance(m, OutputModel) and m.circuito(sol):
                 self._emit("periferico", m.card())
         if com_mcu and not self.ambiente.alimentacao:
-            mudou_n, mudou_v = self._entradas_do_circuito(sol)
-            if self.runner.running():
-                if mudou_n:
-                    self._enviar_niveis()
-                if mudou_v:
-                    self.runner.set_adc(self._tensoes())
+            self._aplicar_entradas(sol, self.cosim.ultimo if self.cosim is not None else None)
         if self.ambiente.mcu is None and sol.i_rails != self._i_circuito:
             self._i_circuito = dict(sol.i_rails)
             try:  # a fonte mostra logo a corrente nova (e as baterias gastam por ela)
                 self.passo_energia(0)
             except Exception:  # noqa: BLE001 — a energia é informativa
+                pass
+
+    def _aplicar_entradas(self, sol, tensoes_cosim=None) -> None:
+        mudou_n, mudou_v = self._entradas_do_circuito(sol, tensoes_cosim)
+        if self.runner.running():
+            if mudou_n:
+                self._enviar_niveis()
+            if mudou_v:
+                self.runner.set_adc(self._tensoes())
+
+    # --- co-simulação com o ngspice (osciloscópio analógico) ---------------------
+    def nets_analogicas(self) -> list[str]:
+        """Nets que o osciloscópio analógico pode ver (as da netlist SPICE da placa)."""
+        placa = getattr(self.ambiente, "dc", None)
+        if placa is None or getattr(self.ambiente, "bib", None) is None:
+            return []
+        nets = {p.net for c in placa.nl.components.values() for p in c.pins.values() if p.net and not p.net.startswith("unconnected-")}
+        from .netlist_spice import _no
+
+        return sorted((n for n in nets if _no(n) != "0"), key=lambda n: n.lstrip("/").lower())
+
+    def estado_analogico(self) -> dict:
+        from . import cosim
+
+        cs = self.cosim
+        if not getattr(self.runner, "passos", False) and self.ambiente.mcu is not None:
+            motivo = "precisa do relógio por passos (não funciona com --tempo-real)"
+        elif getattr(self.ambiente, "bib", None) is None or getattr(self.ambiente, "dc", None) is None:
+            motivo = "sem placa"
+        else:
+            motivo = ""
+        return {"ativo": cs is not None, "erro": self._cosim_erro or None, "motivo": motivo or None,
+                "passo_max_s": cosim.PASSO_MAX_S, "nets": sorted(self._cosim_quer),
+                "omitidos": dict(cs.ns.omitidos) if cs is not None else None}
+
+    def pedir_analogico(self, nets: list[str]) -> dict:
+        """A janela quer ver estas nets: a co-simulação arranca (ou continua) no próximo passo."""
+        conhecidas = {n.lstrip("/"): n for n in self.nets_analogicas()}
+        quer = {conhecidas[n.lstrip("/")] for n in nets if n.lstrip("/") in conhecidas}
+        with self._lock:
+            self._cosim_quer = quer
+            self._cosim_pedido = time.monotonic()
+        return self.estado_analogico()
+
+    def _externas_possiveis(self) -> dict[str, float]:
+        """Nets dos conectores onde se pode ligar alguma coisa: net -> resistência da fonte (Ω)."""
+        placa = self.ambiente.dc
+        out: dict[str, float] = {}
+        for m in self.models:
+            if not isinstance(m, InputModel) or m.p.local != "externo" or not m.p.conector or "." not in m.p.conector:
+                continue
+            ref, num = m.p.conector.split(".", 1)
+            pino = placa.nl.components.get(ref).pins.get(num) if ref in placa.nl.components else None
+            if pino is not None and pino.net:
+                out[pino.net] = R_FONTE_EXTERNA_OHM if (m.analogico or m.p.tipo == "entrada") else R_BOTAO_EXTERNO_OHM
+        return out
+
+    def _cosim_entradas(self, cs) -> None:
+        placa = self.ambiente.dc
+        v_io = placa.drive.get("v", 3.3) if placa.drive else 3.3
+        niveis = {} if self._brownout else self.niveis_todos()
+        for g in cs.ns.gpios:
+            cs.pino(g, niveis.get(g, "z"), v_io)
+        for ref, fechado in self.fechados().items():
+            cs.interruptor(ref, fechado)
+        ext = self.externas()
+        for net in cs.ns.externas:
+            cs.externa(net, ext[net][0] if net in ext else None)
+
+    def _passo_cosim(self, agora: float) -> None:
+        if self.cosim is not None and (not self._cosim_quer or time.monotonic() - self._cosim_pedido > COSIM_SEM_PEDIDO_S):
+            self._parar_cosim()
+            self._cosim_quer = set()
+            return
+        if self.cosim is None:
+            if not self._cosim_quer or self._cosim_erro or self.estado_analogico()["motivo"]:
+                return
+            from . import cosim, netlist_spice
+
+            amb, placa = self.ambiente, self.ambiente.dc
+            try:
+                ns = netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True,
+                                         pasta=getattr(amb, "pasta", None), externas=self._externas_possiveis())
+                cs = cosim.CoSim(ns)
+                for net in set(placa.gpio_net.values()) | self._cosim_quer:
+                    cs.sondar(net)
+                self._cosim_entradas(cs)
+                cs.iniciar()
+            except Exception as e:  # noqa: BLE001 — sem ngspice ou netlist recusada: o resto continua
+                self._cosim_erro = str(e)
+                self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
+                return
+            self.cosim, self._cosim_t0 = cs, agora
+        cs = self.cosim
+        for net in self._cosim_quer:
+            cs.sondar(net)
+        self._cosim_entradas(cs)
+        if not cs.avancar(agora - self._cosim_t0):
+            self._cosim_erro = cs.erro or "o ngspice parou"
+            self._parar_cosim()
+            self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
+            return
+        t0 = self._cosim_t0
+        for net, pts in cs.ler_amostras().items():
+            self.osc.amostras(osciloscopio.canal_v(net), [(t0 + t, v) for t, v in pts])
+        if self._ultima_sol is not None and self.ambiente.mcu is not None and not self.ambiente.alimentacao:
+            self._aplicar_entradas(self._ultima_sol, cs.ultimo)
+
+    def _parar_cosim(self) -> None:
+        cs, self.cosim = self.cosim, None
+        if cs is not None:
+            try:
+                cs.parar()
+            except Exception:  # noqa: BLE001
                 pass
 
     def temperaturas(self, t_ambiente: float | None = None) -> dict | None:
@@ -1054,6 +1177,7 @@ class Simulacao:
     def stop(self) -> None:
         self._parar = True
         self.runner.stop()
+        self._parar_cosim()
         self._emit("sistema", {"estado": "parado"})
 
     def snapshot(self) -> dict:

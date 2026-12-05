@@ -79,4 +79,7 @@ def test_simulacao_regista_e_a_janela_le():
     assert d["disparo"] is not None and d["t1"] - d["t0"] == pytest.approx(4.0)
     assert d["canais"]["GPIO2"]["medidas"]["frequencia_hz"] == pytest.approx(1.0)
     assert d["canais"]["GPIO2"]["medidas"]["duty"] == pytest.approx(0.5)
-    assert {"id": "GPIO2", "net": "LED_STATUS"} in d["disponiveis"] and d["disponiveis"][-1]["id"] == "uart"
+    ids = [x["id"] for x in d["disponiveis"]]
+    assert {"id": "GPIO2", "net": "LED_STATUS"} in d["disponiveis"] and "uart" in ids
+    # Depois dos digitais, as nets para os canais analógicos (co-simulação com o ngspice).
+    assert ids.index("uart") < ids.index("V:LED_STATUS")

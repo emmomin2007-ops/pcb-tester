@@ -97,6 +97,14 @@ PRs, por esta ordem:
 - **PR C — Netlist SPICE do cobre** com os modelos dos fabricantes e os campos `Sim.*`.
 - **PR D — Co-simulação com o ngspice**: transitório por passos com os GPIO como fontes
   externas; osciloscópio analógico.
+  *Feito (2026-12-05, `cosim.py`):* o `.tran` corre no fio de fundo da libngspice e fica
+  preso em `GetSyncData` no fim de cada passo (sem comandos por passo; com `save none` a
+  memória não cresce: medido, 20 MB estáveis em 8000 passos). Os GPIO, botões e conectores
+  são fontes `external`. Só corre com o osciloscópio a pedir canais `V:<net>`; nesse tempo
+  as entradas do MCU leem a tensão do ngspice. Limites: os GPIO mudam no fim de cada passo
+  do relógio (o rasto do QEMU não traz o instante da escrita); os rails ficam na tensão
+  nominal (a descarga da bateria não entra no ngspice); passo máximo de 10 µs. Custo medido
+  no Linux da cloud: ~3 s do computador por 1 s simulado (blink e relés de 4 canais).
 
 ### Seguintes
 - **STM32 no Renode**: `src/pcbsim/renode.py` com a mesma interface do `QemuRunner`
