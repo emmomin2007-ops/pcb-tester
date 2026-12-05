@@ -1,0 +1,92 @@
+"""Netlist SPICE pelo cobre (netlist_spice.py) e a mesma placa no ngspice e no dc.py."""
+
+from pathlib import Path
+
+import pytest
+
+from pcbsim import biblioteca, cli, kicad, netlist_spice, spice
+
+EX = Path(__file__).resolve().parent.parent / "examples"
+
+
+def _ns(alvo, niveis=None, fechados=None):
+    cfg, sch, pcb, _, usar = cli.carregar_projeto(alvo)
+    amb, _, _, usada = cli._build(kicad.load(sch, use_kicad_cli=False), sch, usar, cfg, pcb)
+    ns = netlist_spice.gerar(usada, biblioteca.Biblioteca.carregar(sch.parent), amb, amb.dc.rails, niveis, fechados)
+    return amb, ns
+
+
+def test_nomes_dos_nos():
+    assert netlist_spice._no("GND") == "0" and netlist_spice._no("/LED_STATUS") == "LED_STATUS"
+    assert netlist_spice._no("Net-(D1-A)") == "Net_D1_A" and netlist_spice._no("+5V") == "n5V"
+
+
+def test_netlist_do_exemplo_sem_mcu():
+    _, ns = _ns(EX / "sem-mcu" / "sem-mcu.pcb_sim", fechados={"SW2": True})
+    t = ns.texto
+    assert "RK1_bob BOBINA 0 70" in t and "SK1_no n5V CARGA BOBINA 0 SW_K1_no" in t
+    assert ".param fechado_SW2=1" in t and ".param fechado_SW1=0" in t and "VJ1 n5V 0 DC 5" in t
+    assert ns.controlos == {"SW1": "VCTL_SW1", "SW2": "VCTL_SW2"} and not ns.omitidos
+    assert all(o == "ficha" for o in ns.origem.values())
+
+
+def test_reles_omite_o_que_nao_tem_modelo_e_liga_os_gpios():
+    _, ns = _ns(EX / "reles-4-canais", niveis={21: "0", 19: "1"})
+    assert "U2" in ns.omitidos and ns.gpios == {19: "VGPIO19", 21: "VGPIO21"}
+    assert "VGPIO19 gpio19 0 DC 3.3" in ns.texto and "FU5 " in ns.texto  # o opto: a luz como fonte de corrente
+    _, ext = _ns(EX / "reles-4-canais")
+    assert not ext.gpios
+
+
+def test_campos_sim_do_kicad_e_modelo_do_fabricante(tmp_path):
+    from pcbsim.board import Ambiente
+    from pcbsim.netlist import Component, Netlist, Pin
+
+    lib = tmp_path / "d.lib"
+    lib.write_text(".subckt MEUDIODO A K\nD1 A K DX\n.model DX D(IS=1e-12)\n.ends\n")
+    d = Component("D1", "MEU", "Device:D", fields={"Sim.Device": "SUBCKT", "Sim.Library": "d.lib", "Sim.Name": "MEUDIODO",
+                                                  "Sim.Pins": "1=K 2=A"})
+    d.pins = {"1": Pin("1", "K", "GND"), "2": Pin("2", "A", "/X")}
+    r = Component("R1", "1k", "Device:R")
+    r.pins = {"1": Pin("1", "", "+5V"), "2": Pin("2", "", "/X")}
+    q = Component("Q1", "BC817", "Device:Q_NPN_BEC")
+    q.pins = {"1": Pin("1", "B", "/X"), "2": Pin("2", "E", "GND"), "3": Pin("3", "C", "/X")}
+    nl = Netlist(components={c.ref: c for c in (d, r, q)})
+    ficha = {"id": "BC817-fab", "tipo": "npn", "prioridade": 500, "reconhecer": {"valor": ["BC817"]},
+             "pinos": {"b": ["B", "1"], "e": ["E", "2"], "c": ["C", "3"]},
+             "spice": {"modelo": "QFAB", "elemento": "Q", "pinos": ["c", "b", "e"]}}
+    bib = biblioteca.Biblioteca.carregar(tmp_path, extras=[ficha])
+    ns = netlist_spice.gerar(nl, bib, Ambiente(None, [], []), {"+5V": 5.0, "GND": 0.0}, pasta=tmp_path)
+    assert f'.include "{lib}"' in ns.texto and "XD1 X 0 MEUDIODO" in ns.texto
+    assert "QQ1 X X 0 QFAB" in ns.texto
+    assert ns.origem == {"D1": "Sim.*", "Q1": "fabricante", "R1": "ficha"}
+
+
+# Reset automático do reles-4-canais (Q1 entre DTR e RTS): o CH340 que o comanda fica de fora,
+# por isso estas nets só têm junções sem corrente e cada modelo põe-nas onde calha.
+SOLTAS = {"/DTR", "/RTS", "Net-(Q1-B1)", "Net-(Q1-E1)"}
+needs_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem libngspice")
+
+
+@needs_ngspice
+@pytest.mark.parametrize("alvo,niveis,fechados", [
+    (EX / "sem-mcu" / "sem-mcu.pcb_sim", {}, {"SW1": True, "SW2": True}),
+    (EX / "blink" / "blink.pcb_sim", {2: "1"}, {}),
+    (EX / "reles-4-canais", {21: "0", 19: "1", 18: "0", 5: "1"}, {}),
+])
+def test_ngspice_da_o_mesmo_que_o_dc(alvo, niveis, fechados):
+    amb, ns = _ns(alvo, niveis, fechados)
+    r = spice.Ngspice.carregar().correr(ns.texto, "op")
+    sol = amb.dc.resolver(niveis, None, None, fechados)
+    comparadas = 0
+    for net, no in ns.nos.items():
+        vd = sol.tensao(net)
+        if no == "0" or vd is None or net in SOLTAS:
+            continue
+        vs = r[no][0]
+        # Os transístores têm modelos diferentes (Vbe fixo no dc.py, IS no SPICE): 0,1 V de folga.
+        assert vs == pytest.approx(vd, abs=0.1), net
+        comparadas += 1
+    assert comparadas >= 3
+    if "sem-mcu" in str(alvo):
+        assert r["CARGA"][0] > 4.9  # o relé fechou pela bobina
