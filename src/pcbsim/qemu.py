@@ -43,7 +43,11 @@ ADC_GPIO = {"esp32": (ADC1_GPIO, ADC2_GPIO), "esp32s3": (tuple(range(1, 11)), tu
 
 
 def adc_gpio(familia: str = "esp32") -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """(GPIO do ADC1, GPIO do ADC2) da família."""
+    """(GPIO do ADC1, GPIO do ADC2) da família (num STM32: os do ADC que o Renode lê, e nada)."""
+    if familia.startswith("stm32"):
+        from . import renode
+
+        return renode.adc_gpio(familia), ()
     return ADC_GPIO.get(familia, ADC_GPIO["esp32"])
 
 # Registos GPIO do ESP32 (offset dentro do bloco esp32.gpio, base 0x3FF44000)

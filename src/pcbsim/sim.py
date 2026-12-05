@@ -1186,6 +1186,15 @@ class Simulacao:
         self._parar_cosim()
         self._emit("sistema", {"estado": "parado"})
 
+    def _nomes_gpio(self) -> dict[str, str]:
+        """GPIO -> nome do pino para a janela, quando não é "GPIO<n>" (STM32: PA5, PC13)."""
+        mcu = self.ambiente.mcu
+        if mcu is None or not mcu.familia.startswith("stm32"):
+            return {}
+        from .board import nome_gpio
+
+        return {str(g): nome_gpio(mcu.familia, g) for g in sorted(set(mcu.gpio_por_pino.values()))}
+
     def snapshot(self) -> dict:
         with self._lock:
             serial = list(self.serial[-200:])
@@ -1193,6 +1202,7 @@ class Simulacao:
             "nome": self.nome,
             "mcu": self.ambiente.mcu.modelo if self.ambiente.mcu else None,
             "mcu_ref": self.ambiente.mcu.ref if self.ambiente.mcu else None,
+            "nomes_gpio": self._nomes_gpio(),
             "tempo": round(self.tempo(), 1),
             "relogio": self.relogio(),
             "a_correr": self.runner.running(),

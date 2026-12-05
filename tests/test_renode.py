@@ -105,7 +105,8 @@ def test_saidas_pelos_registos_e_entradas_por_ongpio():
         r.niveis_iniciais = {3: 1}
         r._configurar()
         assert r.uarts == ["usart2"]
-        assert any(c.startswith("machine LoadPlatformDescription @platforms/cpus/stm32f4.repl") for c in falso.cmds)
+        # O F4 leva o ADC: uma .repl gerada por cima do stm32f4.repl do Renode
+        assert f"machine LoadPlatformDescription @{r._dir / 'com-adc.repl'}" in falso.cmds
         assert "sysbus.nvic Frequency 168000000" in falso.cmds
         assert ("A", 3, True) in falso.ongpio
         # O firmware põe o PC13 e o PA5 em saída (MODER = 01) e o PC13 a 1.
@@ -151,6 +152,34 @@ def test_f1_tem_outros_registos():
         assert not r.tracker.state.is_output(45)
     finally:
         r.stop()
+
+
+def test_adc_do_f4(tmp_path):
+    """F4: o STM32_ADC entra na plataforma e as tensões chegam aos canais do ADC1."""
+    from pcbsim import qemu
+    from pcbsim.sim import Simulacao
+
+    assert renode.adc_gpio("stm32f4")[:3] == (0, 1, 2) and 17 in renode.adc_gpio("stm32f4") and 37 in renode.adc_gpio("stm32f4")
+    assert qemu.adc_gpio("stm32f4") == (renode.adc_gpio("stm32f4"), ()) and qemu.adc_gpio("stm32f1") == ((), ())
+    falso = _RenodeFalso()
+    r = _runner(falso, [3, 33])  # PA3 (IN3) e PC1 (IN11)
+    try:
+        assert r.adc
+        r.adc_inicial = {3: 1.65}
+        r._configurar()
+        repl = r._dir / "com-adc.repl"
+        assert 'using "platforms/cpus/stm32f4.repl"' in repl.read_text() and "Analog.STM32_ADC @ sysbus 0x40012000" in repl.read_text()
+        assert f"machine LoadPlatformDescription @{repl}" in falso.cmds
+        assert "sysbus.adc1 FeedSample 2048 3 -1" in falso.cmds  # 1,65 V / 3,3 V · 4095
+        n = len(falso.cmds)
+        assert r.set_adc({3: 1.65, 33: 5.0, 20: 1.0})  # PB4 não tem ADC; 5 V satura em 4095
+        assert falso.cmds[n:] == ["sysbus.adc1 FeedSample 4095 11 -1"]
+    finally:
+        r.stop()
+    assert not _runner(_RenodeFalso(uarts=()), [45], familia="stm32f1").adc
+    # Nomes dos pinos para a janela
+    sim = type("S", (), {"ambiente": type("A", (), {"mcu": board.Mcu("U1", "stm32f4", "STM32F407", {"1": 45, "2": 3})})()})()
+    assert Simulacao._nomes_gpio(sim) == {"3": "PA3", "45": "PC13"}
 
 
 def test_dois_nucleos_carrega_o_m4(tmp_path):

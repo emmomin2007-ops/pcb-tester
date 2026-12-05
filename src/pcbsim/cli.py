@@ -42,6 +42,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         print("  Alimentação: " + ", ".join(f"{n.lstrip('/')} {v:g} V" for n, v in sorted(amb.rails.items()) if v))
     from .eletrico import resumo_texto
 
+    fam = amb.mcu.familia if amb.mcu else "esp32"
+    ng = lambda g: board.nome_gpio(fam, int(g))  # noqa: E731 — "GPIO5" no ESP32, "PC13" no STM32
     for p in amb.perifericos:
         extra = ""
         num = resumo_texto(p)
@@ -67,11 +69,11 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             if d.get("avaria"):
                 print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X} NÃO RESPONDE ({onde})")
             else:
-                print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X}, SDA GPIO{d['sda_gpio']} e SCL GPIO{d['scl_gpio']} ({onde})")
+                print(f"  Periférico: {p.ref} {nome} em 0x{d['endereco']:02X}, SDA {ng(d['sda_gpio'])} e SCL {ng(d['scl_gpio'])} ({onde})")
         elif p.tipo == "adc_isolado":
             d = p.detalhes
             chs = ", ".join(f"CH{c['canal']} = {c['net'].lstrip('/')} ({'/'.join(c['conectores']) or 'sem conector'}) ÷{1 / c['ganho']:.1f}" for c in d["canais"] if c["ganho"] > 0)
-            print(f"  Periférico: {d['nome']}, /DRDY no GPIO{d['drdy']}: {chs} ({onde})")
+            print(f"  Periférico: {d['nome']}, /DRDY no {ng(d['drdy'])}: {chs} ({onde})")
         elif p.tipo == "can":
             print(f"  Periférico: {p.ref} nó CAN, envia {', '.join(p.detalhes.get('periodicos', [])) or 'nada'} ({onde})")
         elif p.tipo == "pre_carga":
@@ -80,11 +82,11 @@ def _print_ambiente(nl, amb, ver=None) -> None:
             print(f"  Periférico: {p.ref} sistema de tração: {float(d['acumulador_v']):g} V, C {float(d['c_uf']):g} µF, pré-carga por {refs} ({float(d['r_pre_ohm']):g} Ω, τ = {float(d['r_pre_ohm']) * float(d['c_uf']) * 1e-6:.2f} s) ({onde})")
         elif p.tipo == "analogico":
             v = f"{float(p.detalhes.get('tensao_v', 0)):.2f} V".replace(".", ",")
-            print(f"  Periférico: {p.ref} sinal analógico no GPIO{p.gpio}, {v} ao arrancar ({onde})")
+            print(f"  Periférico: {p.ref} sinal analógico no {ng(p.gpio)}, {v} ao arrancar ({onde})")
         elif p.ativo in ("nunca", "sempre"):
-            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, {'NUNCA LIGA' if p.ativo == 'nunca' else 'SEMPRE LIGADO'} ({onde})")
+            print(f"  Periférico: {p.ref} {p.tipo} no {ng(p.gpio)}{extra}, {'NUNCA LIGA' if p.ativo == 'nunca' else 'SEMPRE LIGADO'} ({onde})")
         else:
-            print(f"  Periférico: {p.ref} {p.tipo} no GPIO{p.gpio}{extra}, ativo a nível {p.ativo}{' · ' + num if num else ''} ({onde})")
+            print(f"  Periférico: {p.ref} {p.tipo} no {ng(p.gpio)}{extra}, ativo a nível {p.ativo}{' · ' + num if num else ''} ({onde})")
     if getattr(amb, "energia", None) is not None and amb.energia.fontes and not amb.alimentacao:
         for linha in amb.energia.resumo().splitlines():
             print(f"  Energia: {linha}")
