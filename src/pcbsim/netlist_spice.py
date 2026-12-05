@@ -1,0 +1,391 @@
+"""Netlist SPICE da placa a partir do cobre, para o ngspice (`spice.py`).
+
+As ligações são as que a simulação usa (as do cobre da PCB quando há .kicad_pcb), por
+isso uma pista em falta também falta aqui. Cada peça entra assim, por esta ordem:
+
+1. **Campos `Sim.*` do KiCad** no esquemático (`Sim.Device`, `Sim.Type`, `Sim.Params`,
+   `Sim.Pins`, `Sim.Library`, `Sim.Name`; `Sim.Enable = 0` tira-a da simulação);
+2. **Modelo do fabricante** na ficha da biblioteca (`[peca.spice]`: `ficheiro` com o
+   `.lib`/`.mod`, `modelo` com o nome do `.model`/`.subckt`, `pinos` com os papéis da
+   ficha pela ordem do modelo);
+3. **Modelo pelo tipo** da ficha, com os números da datasheet que o resto do pcbsim já
+   usa (Vf, hFE, Vgs(th), Rds(on), CTR, bobina e contactos do relé, regulador).
+
+As peças que não se sabe simular (CIs sem modelo, cristais...) ficam de fora e são
+listadas. O MCU entra pelos GPIO: cada saída é uma fonte com a resistência do pino
+(`dc` com o nível, ou `external` para a co-simulação, em que a libngspice pede a tensão
+a cada passo); as entradas são alta impedância (`.option rshunt` evita nós soltos).
+
+Não chama a IA. Formato do `[peca.spice]` em `biblioteca/LEIA-ME.md`.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .biblioteca import Biblioteca, Reconhecido, nao_montado, valor_si
+from .board import _led_colour
+from .netlist import Component, Netlist
+
+VT = 0.025852
+R_CONTACTO = 0.05
+R_ABERTO = 1e9
+RSHUNT = 1e12
+
+
+@dataclass
+class NetlistSpice:
+    texto: str
+    nos: dict[str, str]  # net da placa -> nó SPICE
+    omitidos: dict[str, str] = field(default_factory=dict)  # ref -> porquê
+    origem: dict[str, str] = field(default_factory=dict)  # ref -> "Sim.*" | "fabricante" | "ficha"
+    controlos: dict[str, str] = field(default_factory=dict)  # botão/interruptor -> fonte que o comanda
+    gpios: dict[int, str] = field(default_factory=dict)  # GPIO -> fonte do pino
+    avisos: list[str] = field(default_factory=list)
+
+    def no(self, net: str) -> str:
+        return self.nos.get(net, _no(net))
+
+
+def _no(net: str) -> str:
+    """Nome de nó SPICE para uma net: a massa é 0, o resto só com letras, números e _."""
+    n = net.lstrip("/")
+    if re.fullmatch(r"(?i)(gnd|gnda|gndd|agnd|dgnd|vss|0|earth|gnd_?pwr)", n):
+        return "0"
+    n = re.sub(r"[^A-Za-z0-9_]+", "_", n).strip("_") or "n"
+    return n if n[0].isalpha() else "n" + n
+
+
+def _num(x: float) -> str:
+    return f"{x:.6g}"
+
+
+def _subckt_portas(ficheiro: Path, nome: str) -> list[str] | None:
+    """As portas do `.subckt nome ...` (com as linhas `+` de continuação)."""
+    try:
+        linhas = ficheiro.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for i, linha in enumerate(linhas):
+        t = linha.split()
+        if len(t) >= 2 and t[0].lower() == ".subckt" and t[1].lower() == nome.lower():
+            portas = t[2:]
+            for seg in linhas[i + 1:]:
+                if not seg.startswith("+"):
+                    break
+                portas += seg[1:].split()
+            return [p for p in portas if "=" not in p and p.lower() != "params:"]
+    return None
+
+
+class _Gerador:
+    def __init__(self, nl: Netlist, bib: Biblioteca, pasta: Path | None):
+        self.nl, self.bib, self.pasta = nl, bib, pasta
+        self.linhas: list[str] = []
+        self.modelos: list[str] = []
+        self.includes: list[str] = []
+        self.r = NetlistSpice("", {})
+
+    def no(self, net: str | None) -> str | None:
+        if not net:
+            return None
+        n = self.r.nos.get(net)
+        if n is None:
+            n = _no(net)
+            usados = set(self.r.nos.values())
+            base, k = n, 1
+            while n in usados and n != "0":
+                k += 1
+                n = f"{base}_{k}"
+            self.r.nos[net] = n
+        return n
+
+    def incluir(self, ficheiro: Path) -> None:
+        linha = f'.include "{ficheiro}"'
+        if linha not in self.includes:
+            self.includes.append(linha)
+
+    # --- 1. campos Sim.* do KiCad -------------------------------------------------
+    def sim_kicad(self, comp: Component) -> bool:
+        f = comp.fields
+        dev = (f.get("Sim.Device") or "").strip().upper()
+        if not dev:
+            return False
+        tipo = (f.get("Sim.Type") or "").strip()
+        params = (f.get("Sim.Params") or "").strip()
+        pinos = dict(re.findall(r"(\S+?)=(\S+)", f.get("Sim.Pins") or ""))  # pino do símbolo -> pino do modelo
+        nets = {num: p.net for num, p in comp.pins.items()}
+        lib, nome = (f.get("Sim.Library") or "").strip(), (f.get("Sim.Name") or "").strip()
+        ref = comp.ref
+
+        def ordem(nomes: list[str]) -> list[str | None]:
+            por_modelo = {m.lower(): num for num, m in pinos.items()}
+            nums = [por_modelo.get(n.lower()) for n in nomes]
+            if not pinos:  # sem Sim.Pins: pela ordem dos números dos pinos
+                nums = sorted(nets, key=lambda x: (len(x), x))[: len(nomes)]
+            return [self.no(nets.get(n)) if n else None for n in nums]
+
+        if lib:
+            caminho = Path(lib) if Path(lib).is_absolute() or self.pasta is None else self.pasta / lib
+            if not caminho.exists():
+                self.r.avisos.append(f"{ref}: Sim.Library {lib} não existe; usa-se o modelo da ficha.")
+                return False
+            self.incluir(caminho)
+        if dev in ("R", "C", "L"):
+            a, b = ordem(["+", "-"])
+            valor = re.search(r"(?i)(?:^|\s)[rcl]=(\S+)", params)
+            v = valor.group(1) if valor else comp.value
+            if a is None or b is None or not v:
+                return False
+            self.linhas.append(f"{dev}{ref} {a} {b} {v}")
+        elif dev == "D":
+            a, k = ordem(["A", "K"]) if pinos else ordem(["+", "-"])
+            mod = nome or f"D_{ref}"
+            if not nome:
+                self.modelos.append(f".model {mod} D({params})")
+            self.linhas.append(f"D{ref} {a} {k} {mod}")
+        elif dev in ("NPN", "PNP"):
+            c, b, e = ordem(["C", "B", "E"])
+            mod = nome or f"Q_{ref}"
+            if not nome:
+                self.modelos.append(f".model {mod} {dev}({params})")
+            self.linhas.append(f"Q{ref} {c} {b} {e} {mod}")
+        elif dev in ("NMOS", "PMOS"):
+            d, g, s = ordem(["D", "G", "S"])
+            mod = nome or f"M_{ref}"
+            if not nome:
+                self.modelos.append(f".model {mod} {dev}({params or 'level=1'})")
+            self.linhas.append(f"M{ref} {d} {g} {s} {s} {mod}")
+        elif dev == "V" and tipo.upper() in ("", "DC"):
+            a, b = ordem(["+", "-"])
+            dc = re.search(r"(?i)dc=(\S+)", params)
+            self.linhas.append(f"V{ref} {a} {b} DC {dc.group(1) if dc else comp.value}")
+        elif dev in ("SUBCKT", "SPICE") and nome and lib:
+            portas = _subckt_portas(caminho, nome) or []
+            nos = ordem(portas)
+            if not portas or any(n is None for n in nos):
+                self.r.avisos.append(f"{ref}: não consegui ligar os pinos ao .subckt {nome} (Sim.Pins).")
+                return False
+            self.linhas.append(f"X{ref} {' '.join(nos)} {nome}")
+        else:
+            self.r.avisos.append(f"{ref}: Sim.Device {dev} ainda não é lido pelo pcbsim; usa-se o modelo da ficha.")
+            return False
+        self.r.origem[ref] = "Sim.*"
+        return True
+
+    # --- 2. modelo do fabricante na ficha --------------------------------------
+    def fabricante(self, comp: Component, r: Reconhecido) -> bool:
+        sp = r.peca.spice
+        if not sp or not sp.get("modelo"):
+            return False
+        papeis = sp.get("pinos", [])
+        nos = [self.no(p.net) if (p := r.pino(papel)) is not None else None for papel in papeis]
+        if not papeis or any(n is None for n in nos):
+            self.r.avisos.append(f"{comp.ref}: a ficha {r.peca.id} tem modelo SPICE mas faltam pinos ({', '.join(papeis)}).")
+            return False
+        if sp.get("ficheiro"):
+            base = Path(r.peca.origem).parent if r.peca.origem and Path(r.peca.origem).exists() else Path(".")
+            if r.peca.origem.startswith("pcbsim/"):
+                from importlib import resources
+
+                base = Path(str(resources.files("pcbsim").joinpath("biblioteca")))
+            f = (base / sp["ficheiro"]).resolve()
+            if not f.exists():
+                self.r.avisos.append(f"{comp.ref}: o modelo {sp['ficheiro']} da ficha {r.peca.id} não existe.")
+                return False
+            self.incluir(f)
+        letra = (sp.get("elemento") or "X").upper()
+        extra = " " + sp["extra"] if sp.get("extra") else ""
+        self.linhas.append(f"{letra}{comp.ref} {' '.join(nos)} {sp['modelo']}{extra}")
+        self.r.origem[comp.ref] = "fabricante"
+        return True
+
+    # --- 3. modelo pelo tipo ---------------------------------------------------
+    def ficha(self, comp: Component, r: Reconhecido) -> str | None:
+        """Devolve None se entrou; senão, porque ficou de fora."""
+        e, t, ref = r.peca.eletrico, r.tipo, comp.ref
+        pins = list(comp.pins.values())
+        dois = [self.no(p.net) for p in pins[:2]] if len(pins) >= 2 and all(p.net for p in pins[:2]) else None
+        if t == "resistencia":
+            v = valor_si(comp.value)
+            if v is None or dois is None:
+                return "valor ou pinos em falta"
+            self.linhas.append(f"R{ref} {dois[0]} {dois[1]} {_num(max(v, 1e-3))}")
+        elif t == "condensador":
+            a, b = r.pino("a"), r.pino("b")
+            v = valor_si(comp.value)
+            if v is None or not (a and b and a.net and b.net):
+                return "valor ou pinos em falta"
+            self.linhas.append(f"C{ref} {self.no(a.net)} {self.no(b.net)} {_num(v)}")
+        elif t in ("bobine", "fusivel"):
+            if dois is None:
+                return "pinos em falta"
+            h = valor_si(comp.value) if re.search(r"[mµun]?H\b", comp.value or "") else None
+            if t == "bobine" and h:
+                self.linhas.append(f"L{ref} {dois[0]} {dois[1]} {_num(h)}")
+            else:
+                self.linhas.append(f"R{ref} {dois[0]} {dois[1]} {_num(e.get('r_ohm', 0.1))}")
+        elif t in ("led", "diodo"):
+            a, k = r.pino("anodo"), r.pino("catodo")
+            if not (a and k and a.net and k.net):
+                return "pinos em falta"
+            vf = e.get("vf_por_cor", {}).get(_led_colour(comp.value), 2.0) if t == "led" else e.get("vf_v", 0.7)
+            n, i_f = e.get("n", 1.9), e.get("if_a", 0.01)
+            i_s = i_f / math.expm1(min(vf / (n * VT), 300))
+            self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)} RS=0.5)")
+            self.linhas.append(f"D{ref} {self.no(a.net)} {self.no(k.net)} D_{ref}")
+        elif t in ("npn", "pnp"):
+            ok = False
+            for i, u in enumerate(r.unidades()):
+                c, b, em = u.get("c"), u.get("b"), u.get("e")
+                if c and b and em and c.net and b.net and em.net:
+                    nome = ref if len(r.unidades()) == 1 else f"{ref}_{i + 1}"
+                    vbe, beta = e.get("vbe_v", 0.65), e.get("hfe", 100)
+                    i_s = 1e-3 / math.exp(vbe / VT)  # Vbe à corrente de 1 mA
+                    self.modelos.append(f".model Q_{nome} {t.upper()}(BF={_num(beta)} IS={_num(i_s)})")
+                    self.linhas.append(f"Q{nome} {self.no(c.net)} {self.no(b.net)} {self.no(em.net)} Q_{nome}")
+                    ok = True
+            if not ok:
+                return "pinos em falta"
+        elif t in ("nmos", "pmos"):
+            d, g, s = r.pino("d"), r.pino("g"), r.pino("s")
+            if not (d and g and s and d.net and g.net and s.net):
+                return "pinos em falta"
+            vt, von, rds = e.get("vgs_th_v", 2.0), e.get("vgs_on_v", 4.5), e.get("rds_on_ohm", 0.5)
+            kp = 1 / (rds * max(von - vt, 0.1))
+            sinal = -1 if t == "pmos" else 1
+            self.modelos.append(f".model M_{ref} {t.upper()}(LEVEL=1 VTO={_num(sinal * vt)} KP={_num(kp)})")
+            self.linhas.append(f"M{ref} {self.no(d.net)} {self.no(g.net)} {self.no(s.net)} {self.no(s.net)} M_{ref}")
+        elif t == "opto":
+            a, k, c, em = r.pino("anodo"), r.pino("catodo"), r.pino("coletor"), r.pino("emissor")
+            if not all(p is not None and p.net for p in (a, k, c, em)):
+                return "pinos em falta"
+            vf, n, i_f = e.get("vf_v", 1.2), e.get("n", 1.8), e.get("if_a", 0.02)
+            i_s = i_f / math.expm1(min(vf / (n * VT), 300))
+            beta, ctr = 300.0, e.get("ctr", 1.0)
+            self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)})")
+            self.modelos.append(f".model Q_{ref} NPN(BF={_num(beta)} IS=1e-14)")
+            # LED -> sensor de corrente -> a luz põe CTR/β·If na base do fototransístor.
+            self.linhas += [
+                f"D{ref}_led {self.no(a.net)} {ref}_k D_{ref}",
+                f"V{ref}_sns {ref}_k {self.no(k.net)} DC 0",
+                f"Q{ref} {self.no(c.net)} {ref}_b {self.no(em.net)} Q_{ref}",
+                f"F{ref} {self.no(em.net)} {ref}_b V{ref}_sns {_num(ctr / beta)}",
+            ]
+        elif t == "rele":
+            a, b = r.pino("bobina_a"), r.pino("bobina_b")
+            if not (a and b and a.net and b.net):
+                return "bobina por ligar"
+            na, nb = self.no(a.net), self.no(b.net)
+            vnom = e.get("v_bobina_v", 5.0)
+            op, lib = e.get("operar", 0.75) * vnom, e.get("libertar", 0.10) * vnom
+            self.linhas.append(f"R{ref}_bob {na} {nb} {_num(e.get('r_bobina_ohm', 70))}")
+            com, no_, nc = r.pino("com"), r.pino("no"), r.pino("nc")
+            vt, vh = (op + lib) / 2, (op - lib) / 2
+            if com and com.net and no_ and no_.net:
+                self.modelos.append(f".model SW_{ref}_no SW(VT={_num(vt)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+                self.linhas.append(f"S{ref}_no {self.no(com.net)} {self.no(no_.net)} {na} {nb} SW_{ref}_no")
+            if com and com.net and nc and nc.net:
+                self.modelos.append(f".model SW_{ref}_nc SW(VT={_num(-vt)} VH={_num(vh)} RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+                self.linhas.append(f"S{ref}_nc {self.no(com.net)} {self.no(nc.net)} {nb} {na} SW_{ref}_nc")
+        elif t in ("botao", "interruptor"):
+            nets = sorted({p.net for p in comp.pins.values() if p.net and not p.net.startswith("unconnected-")})
+            if len(nets) != 2:
+                return "sem duas ligações"
+            ctl = f"VCTL_{ref}"
+            self.modelos.append(f".model SW_{ref} SW(VT=0.5 VH=0.1 RON={R_CONTACTO} ROFF={R_ABERTO:g})")
+            self.linhas += [f"{ctl} ctl_{ref} 0 DC {{fechado_{ref}}}", f"S{ref} {self.no(nets[0])} {self.no(nets[1])} ctl_{ref} 0 SW_{ref}"]
+            self.r.controlos[ref] = ctl
+        elif t == "regulador":
+            ent, sai = r.pino("entrada"), r.pino("saida")
+            if not (ent and sai and ent.net and sai.net):
+                return "pinos em falta"
+            vout = e.get("vout_v")
+            if not vout:
+                return "sem vout_v na ficha"
+            drop = e.get("dropout_min_v", 0.3 * e.get("dropout_v", 0.0))
+            ni, no_ = self.no(ent.net), self.no(sai.net)
+            # Fonte comandada: vout enquanto a entrada chega (a corrente da entrada não se conta).
+            self.linhas += [
+                f"B{ref} {ref}_o 0 V=min({_num(vout)}, max(V({ni})-{_num(drop)}, 0))",
+                f"R{ref}_o {ref}_o {no_} 0.05",
+            ]
+        else:
+            return f"tipo {t} sem modelo SPICE"
+        self.r.origem[ref] = "ficha"
+        return None
+
+
+def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = None, niveis: dict[int, str] | None = None,
+          fechados: dict[str, bool] | None = None, pasta: Path | None = None, externo: bool = False,
+          titulo: str = "pcbsim") -> NetlistSpice:
+    """Netlist SPICE da placa `nl` (as ligações usadas na simulação).
+
+    `niveis`: GPIO -> "0", "1" ou "z" (z = entrada, alta impedância). `externo`: as saídas
+    do MCU ficam `dc 0 external` (a libngspice pede-lhes a tensão a cada passo).
+    `fechados`: botão/interruptor -> fechado (parâmetro `fechado_<ref>`, mudável com `alterparam`)."""
+    g = _Gerador(nl, bib, pasta)
+    mcu_ref = amb.mcu.ref if getattr(amb, "mcu", None) else ""
+    rails = dict(rails if rails is not None else getattr(amb, "rails", {}) or {})
+    fontes_feitas: set[str] = set()
+    regs_saida: set[str] = set()
+    for comp in sorted(nl.components.values(), key=lambda c: c.ref):
+        if comp.ref == mcu_ref:
+            continue
+        if nao_montado(comp) or (comp.fields.get("Sim.Enable") or "").strip() in ("0", "false", "no"):
+            g.r.omitidos[comp.ref] = "não montado / Sim.Enable=0"
+            continue
+        if g.sim_kicad(comp):
+            continue
+        r = bib.identificar(comp)
+        if r is None:
+            g.r.omitidos[comp.ref] = "sem ficha na biblioteca"
+            continue
+        if r.tipo in ("conector", "mecanico", "mcu"):
+            continue
+        if g.fabricante(comp, r):
+            continue
+        porque = g.ficha(comp, r)
+        if porque:
+            g.r.omitidos[comp.ref] = porque
+        elif r.tipo == "regulador" and (s := r.pino("saida")) is not None and s.net:
+            regs_saida.add(s.net)
+    # Alimentação: fontes e baterias nos conectores; os rails sem fonte pelo nome (como em dc.py).
+    for p in getattr(amb, "perifericos", []):
+        if p.tipo in ("fonte", "bateria") and p.net and p.detalhes.get("tensao_v") and p.net not in fontes_feitas:
+            no = g.no(p.net)
+            if no != "0":
+                g.linhas.append(f"V{p.ref.replace('.', '_')} {no} 0 DC {_num(float(p.detalhes['tensao_v']))}")
+                fontes_feitas.add(p.net)
+    for net, v in sorted(rails.items()):
+        if net in fontes_feitas or net in regs_saida or _no(net) == "0" or not v:
+            continue
+        g.linhas.append(f"V_{g.no(net)} {g.no(net)} 0 DC {_num(v)}")
+        fontes_feitas.add(net)
+    # MCU: cada GPIO de saída é uma fonte com a resistência do pino.
+    if mcu_ref and mcu_ref in nl.components:
+        from .eletrico import _gpio_drive
+
+        drive = _gpio_drive(nl, bib, mcu_ref)
+        mcu = nl.components[mcu_ref]
+        for num, gp in sorted(amb.mcu.gpio_por_pino.items(), key=lambda x: x[1]):
+            p = mcu.pins.get(num)
+            if p is None or not p.net:
+                continue
+            nivel = (niveis or {}).get(gp, "z")
+            if nivel not in ("0", "1") and not externo:
+                continue
+            fonte = f"VGPIO{gp}"
+            valor = "DC 0 EXTERNAL" if externo else f"DC {_num(drive['v'] if nivel == '1' else 0.0)}"
+            g.linhas += [f"{fonte} gpio{gp} 0 {valor}", f"RGPIO{gp} gpio{gp} {g.no(p.net)} {_num(drive['r'])}"]
+            g.r.gpios[gp] = fonte
+    params = [f".param fechado_{ref}={1 if (fechados or {}).get(ref) else 0}" for ref in g.r.controlos]
+    corpo = [f"* {titulo} — netlist gerada pelo pcbsim a partir das ligações da simulação (cobre)",
+             *g.includes, *params, *g.linhas, *sorted(set(g.modelos)), f".option rshunt={RSHUNT:g}"]
+    if g.r.omitidos:
+        corpo.insert(1, "* fora da simulação: " + ", ".join(f"{k} ({v})" for k, v in sorted(g.r.omitidos.items())))
+    g.r.texto = "\n".join(corpo) + "\n"
+    return g.r

@@ -30,6 +30,7 @@ class Peca:
     unidades: list[dict[str, list[str]]] = field(default_factory=list)
     eletrico: dict = field(default_factory=dict)
     origem: str = ""
+    spice: dict = field(default_factory=dict)  # modelo SPICE do fabricante (netlist_spice.py)
 
     def __post_init__(self):
         self._re = {k: [re.compile(p, re.I) for p in (v if isinstance(v, list) else [v])] for k, v in self.reconhecer.items()}
@@ -152,6 +153,7 @@ def _peca(d: dict, origem: str, bonus: int = 0) -> Peca:
         unidades=d.get("unidades", []),
         eletrico=d.get("eletrico", {}),
         origem=origem,
+        spice=d.get("spice", {}),
     )
 
 
