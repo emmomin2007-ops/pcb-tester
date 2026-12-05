@@ -4,8 +4,10 @@ Fichas `[[termico]]` por encapsulamento (`biblioteca/termicos/`, formato no LEIA
 de lá): θJA, temperatura máxima e potência máxima. A potência vem da solução DC da
 placa inteira (`dc.py`), com o estado atual dos GPIOs.
 
-Primeira aproximação (PR 3 do plano): regime permanente e sem condução entre peças,
-T = T_ambiente + P · θJA. A grelha térmica (cobre e FR4) vem depois.
+Regime permanente. Sem .kicad_pcb, cada peça sozinha: T = T_ambiente + P · θJA. Com a
+placa, a grelha térmica (`grelha_termica.py`: condução no cobre e no FR4, convecção pelas
+duas faces) junta o que as outras peças aquecem os pads de cada uma e dá o mapa contínuo
+da placa para a câmara térmica.
 
 Procura-se na pasta do pcbsim, na do utilizador (`~/.pcbsim/biblioteca/termicos/`) e
 na do projeto (`<projeto>/pcbsim-biblioteca/termicos/`); com o mesmo id, ganha a última.
@@ -153,34 +155,62 @@ class Termica:
     nl: Netlist
     fichas: dict[str, FichaTermica]  # ref -> ficha
     t_ambiente: float = T_AMBIENTE
+    pcb: Path | None = None  # .kicad_pcb para a grelha térmica
+    ultima: object = None  # grelha_termica.Solucao do último cálculo (mapa da janela)
+    _grelha: object = None
+    _sem_grelha: str | None = None
 
     @classmethod
-    def construir(cls, nl: Netlist, cat: Catalogo, t_ambiente: float = T_AMBIENTE) -> Termica:
+    def construir(cls, nl: Netlist, cat: Catalogo, t_ambiente: float = T_AMBIENTE, pcb: str | Path | None = None) -> Termica:
         fichas = {}
         for comp in nl.components.values():
             f = cat.para(comp)
             if f is not None:
                 fichas[comp.ref] = f
-        return cls(nl, fichas, t_ambiente)
+        return cls(nl, fichas, t_ambiente, Path(pcb) if pcb else None)
 
-    def calcular(self, sol, t_ambiente: float | None = None) -> dict[str, dict]:
-        """ref -> {p_w, t_c, t_max_c, margem_c, estado, ficha}. estado: ok | quente | excesso | sem_ficha."""
+    def grelha(self):
+        """A grelha térmica da placa (feita no primeiro uso), ou None sem .kicad_pcb ou sem numpy."""
+        if self._grelha is None and self._sem_grelha is None:
+            if self.pcb is None:
+                self._sem_grelha = "sem .kicad_pcb"
+            else:
+                try:
+                    from . import grelha_termica
+
+                    self._grelha = grelha_termica.para(self.pcb)
+                except ImportError:
+                    self._sem_grelha = "falta o numpy"
+                except Exception as e:  # noqa: BLE001 — a térmica é informativa: sem grelha, peças sozinhas
+                    self._sem_grelha = f"grelha térmica: {e}"
+        return self._grelha
+
+    def calcular(self, sol, t_ambiente: float | None = None, grelha: bool = True) -> dict[str, dict]:
+        """ref -> {p_w, t_c, t_max_c, margem_c, estado, ficha, vizinhos_c, t_placa_c}.
+        estado: ok | quente | excesso | sem_ficha. Com a grelha, `vizinhos_c` é o que as outras
+        peças aquecem os pads e `t_placa_c` a temperatura da placa nos pads."""
         ta = self.t_ambiente if t_ambiente is None else float(t_ambiente)
+        pot = {ref: float(c.get("p_w") or 0.0) for ref, c in sol.componentes.items()}
+        g = self.grelha() if grelha else None
+        sg = g.resolver(pot) if g is not None else None
+        self.ultima = sg
         out: dict[str, dict] = {}
         for ref, c in sol.componentes.items():
-            p = float(c.get("p_w") or 0.0)
+            p = pot[ref]
             f = self.fichas.get(ref)
+            viz = sg.outros.get(ref, 0.0) if sg is not None else 0.0
+            extra = {"vizinhos_c": viz, "t_placa_c": ta + sg.placa[ref]} if sg is not None and ref in sg.placa else {}
             if f is None:
                 if p >= P_MINIMA:
-                    out[ref] = {"p_w": p, "t_c": None, "estado": "sem_ficha"}
+                    out[ref] = {"p_w": p, "t_c": None, "estado": "sem_ficha", **extra}
                 continue
-            t = ta + p * f.theta_ja
+            t = ta + p * f.theta_ja + viz
             estado = "ok"
             if t > f.t_max or (f.p_max and p > f.p_max):
                 estado = "excesso"
             elif t > f.t_max - MARGEM_C or (f.p_max and p > 0.8 * f.p_max):
                 estado = "quente"
-            out[ref] = {"p_w": p, "t_c": t, "t_max_c": f.t_max, "p_max_w": f.p_max, "margem_c": f.t_max - t, "estado": estado, "ficha": f.id}
+            out[ref] = {"p_w": p, "t_c": t, "t_max_c": f.t_max, "p_max_w": f.p_max, "margem_c": f.t_max - t, "estado": estado, "ficha": f.id, **extra}
         return out
 
 

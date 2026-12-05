@@ -18,7 +18,8 @@ classifiers = [
 ]
 dependencies = [
   "pywebview>=5; sys_platform == 'darwin'",
-  "pypdf[crypto]>=5",  # texto das datasheets (índice de componentes); crypto: PDFs cifrados sem palavra-passe
+  "pypdf[crypto]>=5",
+  "numpy>=1.26",  # grelha térmica (gradiente conjugado)  # texto das datasheets (índice de componentes); crypto: PDFs cifrados sem palavra-passe
 ]
 
 [project.optional-dependencies]

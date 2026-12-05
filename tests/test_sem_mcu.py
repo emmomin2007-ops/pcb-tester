@@ -153,6 +153,10 @@ def test_janela_simula_sem_compilar(tmp_path, monkeypatch):
     fim = time.monotonic() + 5
     while app.fase != "simular" and time.monotonic() < fim:
         time.sleep(0.01)
+    # A fase passa a "simular" antes do sim.start(), que corre com o lock da janela: só
+    # depois de o largar é que o primeiro passo do circuito (K1, D2) já correu.
+    with app.lock:
+        pass
     try:
         assert app.fase == "simular" and not app.erro
         s = app.sim
