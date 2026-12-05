@@ -1,8 +1,9 @@
 """Ficheiros da interface servidos às janelas (Início e simulação).
 
 Só se servem ficheiros do pacote que estão nesta lista (nunca um caminho qualquer):
-os nomeados à mão por cada servidor e tudo o que está em `ui/orca/` (código e
-imagens do OrcaSlicer, ver ui/orca/ORIGEM.md).
+os nomeados à mão por cada servidor, tudo o que está em `ui/orca/` (código e
+imagens do OrcaSlicer, ver ui/orca/ORIGEM.md) e os ícones de `ui/icones/` (os `.svg`
+que não começam por `_`; regras em ui/icones/LEIA-ME.md).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from importlib import resources
 COMUNS = {
     "/barra.css": "ui/barra.css",
     "/sem-placa.svg": "ui/sem-placa.svg",
+    "/logotipo.svg": "ui/logotipo.svg",
 }
 
 TEXTO = ("text/", "application/javascript", "image/svg+xml", "application/json")
@@ -36,9 +38,21 @@ def _orca() -> dict[str, str]:
     return out
 
 
+def icones() -> dict[str, str]:
+    """Os ícones do pcbsim: `/icones/<nome>.svg` (o modelo `_modelo.svg` fica de fora)."""
+    raiz = resources.files("pcbsim").joinpath("ui/icones")
+    if not raiz.is_dir():
+        return {}
+    return {
+        f"/icones/{f.name}": f"ui/icones/{f.name}"
+        for f in raiz.iterdir()
+        if f.name.endswith(".svg") and not f.name.startswith(("_", "."))
+    }
+
+
 def tabela(proprios: dict[str, str]) -> dict[str, str]:
-    """URL -> ficheiro do pacote: os do servidor, os comuns e os do OrcaSlicer."""
-    return {**COMUNS, **_orca(), **proprios}
+    """URL -> ficheiro do pacote: os do servidor, os comuns, os ícones e os do OrcaSlicer."""
+    return {**COMUNS, **icones(), **_orca(), **proprios}
 
 
 def tipo(rel: str) -> str:
