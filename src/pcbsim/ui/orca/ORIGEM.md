@@ -17,7 +17,7 @@ para a app do pcbsim ficar com o aspeto do OrcaSlicer.
 | `i18n.js` | `resources/web/include/i18n.js` | Não (os textos em português estão em `../ponte.js`) |
 | `jquery-3.6.0.min.js` | `resources/web/include/jquery-3.6.0.min.js` | Não (jQuery, licença MIT) |
 | `img/i4.png`, `img/i5.png` | `resources/web/homepage/img/` | Sim: recoloridos de `#009688` para `#2F7FD8` (o mesmo alfa) |
-| `icones/tab_home_active.svg`, `tab_3d_active.svg`, `tab_preview_active.svg` | `resources/images/` | Não |
+| `icones/tab_home_active.svg`, `tab_3d_active.svg`, `tab_preview_active.svg` | `resources/images/` | Não(já não aparecem: os separadores usam os ícones do pcbsim de `../icones/`) |
 
 Derivados, fora desta pasta (também cobertos pela AGPL-3.0):
 

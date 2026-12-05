@@ -253,9 +253,9 @@
 <body>
 <div class="app">
   <div id="Barra">
-    <button class="Separador SoIcone" id="inicio" hidden title="Início: a lista de projetos (este fica aberto)"><img src="/orca/icones/tab_home_active.svg" alt=""></button>
-    <button class="Separador" id="sep-preparar" hidden title="Preparar: a placa, o cobre e os periféricos, sem arrancar o QEMU"><img src="/orca/icones/tab_3d_active.svg" alt=""><span>Preparar</span></button>
-    <button class="Separador Sel" id="sep-simular" title="Simular: compila o firmware e corre-o no QEMU"><img src="/orca/icones/tab_preview_active.svg" alt=""><span>Simular</span></button>
+    <button class="Separador SoIcone" id="inicio" hidden title="Início: a lista de projetos (este fica aberto)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8"/><path d="M5 9.5V21h5v-6h4v6h5V9.5"/></svg></button>
+    <button class="Separador" id="sep-preparar" hidden title="Preparar: a placa, o cobre e os periféricos, sem arrancar o QEMU"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="m2 15 10 5 10-5"/></svg><span>Preparar</span></button>
+    <button class="Separador Sel" id="sep-simular" title="Simular: compila o firmware e corre-o no QEMU"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg><span>Simular</span></button>
     <div class="Espaco"></div>
     <div class="Lado">
       <span class="pill" id="tempo">0,0 s</span>
@@ -277,9 +277,9 @@
         <button data-v="baixo" title="Vista de baixo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="4" width="16" height="8" rx="1.5"/><path d="M12 21.5v-7M9 17.5l3-3 3 3"/></svg></button>
       </div>
       <span class="Traco"></span>
-      <button id="mm-abrir" title="Multímetro: V, A, Ω, continuidade e díodo nos pads da placa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><rect x="8" y="5.5" width="8" height="4" rx=".8"/><circle cx="12" cy="15.5" r="2.8"/><path d="M12 15.5l1.6-1.6" stroke-linecap="round"/></svg></button>
-      <button id="ter-abrir" title="Câmara térmica: temperatura de cada peça (regime permanente)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 14.5V5a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9v7.5"/><path d="M17 6h2.5M17 9.5h2.5"/></svg></button>
-      <button id="osc-abrir" title="Osciloscópio: GPIOs e UART (lógico) e a tensão de qualquer net (analógico, com o ngspice)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="2.5" y="4" width="19" height="14" rx="2"/><path d="M5 13.5c1.5 0 1.8-5 3.5-5s2 5 3.5 5 1.8-5 3.5-5 2 5 3.5 5"/><path d="M8 21h8"/></svg></button>
+      <button id="mm-abrir" title="Multímetro: V, A, Ω, continuidade e díodo nos pads da placa"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><rect x="8" y="5" width="8" height="5" rx="1"/><circle cx="12" cy="16" r="3"/><path d="m12 16 1.5-1.5"/></svg></button>
+      <button id="ter-abrir" title="Câmara térmica: temperatura de cada peça (regime permanente)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="13" rx="2"/><path d="m8 7 2-3h4l2 3"/><circle cx="12" cy="13.5" r="3.5"/></svg></button>
+      <button id="osc-abrir" title="Osciloscópio: GPIOs e UART (lógico) e a tensão de qualquer net (analógico, com o ngspice)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 14h3l2-6 3 8 2-4h4"/></svg></button>
     </div>
     <div id="loading">A carregar a placa…</div>
     <div id="tip"></div>
