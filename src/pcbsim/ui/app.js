@@ -1870,6 +1870,180 @@ function terAbrir(on) {
 $("ter-abrir").addEventListener("click", () => terAbrir(!ter.aberto));
 $("ter-amb").addEventListener("change", terLer);
 
+
+// ---------------------------------------------------------------------------
+// Osciloscópio lógico (POST /osciloscopio): 4 canais, base de tempo, trigger, cursores
+
+const OSC_CORES = ["#f5d90a", "#22d3ee", "#e879f9", "#60a5fa"];
+const OSC_BASES = [1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1, 2, 5];
+const osc = { aberto: false, run: true, single: false, t: null, dados: null, cursores: false, x1: 0.3, x2: 0.7, arrastar: null, iniciado: false };
+
+function oscTempo(s) {
+  const a = Math.abs(s);
+  const f = (x, u) => `${(+x.toPrecision(4)).toString().replace(".", ",")} ${u}`;
+  if (a === 0) return "0 s";
+  if (a < 1e-6) return f(s * 1e9, "ns");
+  if (a < 1e-3) return f(s * 1e6, "µs");
+  if (a < 1) return f(s * 1e3, "ms");
+  return f(s, "s");
+}
+function oscFreq(hz) {
+  if (hz == null) return "—";
+  if (hz >= 1e6) return `${(hz / 1e6).toFixed(3).replace(".", ",")} MHz`;
+  if (hz >= 1e3) return `${(hz / 1e3).toFixed(3).replace(".", ",")} kHz`;
+  return `${hz.toFixed(hz < 10 ? 3 : 1).replace(".", ",")} Hz`;
+}
+
+function oscPreencher(disp) {
+  const atual = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
+  const opts = '<option value="">—</option>' + disp.map((d) => `<option value="${d.id}">${d.id === "uart" ? "UART" : d.id} · ${d.net}</option>`).join("");
+  for (let i = 0; i < 4; i++) { $("osc-c" + i).innerHTML = opts; $("osc-c" + i).value = atual[i] || ""; }
+  const tr = $("osc-trig").value;
+  $("osc-trig").innerHTML = '<option value="">Auto (sem trigger)</option>' + disp.map((d) => `<option value="${d.id}">${d.id === "uart" ? "UART" : d.id}</option>`).join("");
+  $("osc-trig").value = tr;
+  if (!osc.iniciado) { // primeiro canal: o primeiro GPIO com periférico, se houver
+    const comPerif = [...states.values()].filter((c) => c.gpio >= 0).map((c) => "GPIO" + c.gpio);
+    const prim = disp.find((d) => comPerif.includes(d.id)) || disp[0];
+    if (prim) { $("osc-c0").value = prim.id; $("osc-trig").value = prim.id; }
+    if (disp.some((d) => d.id === "uart")) $("osc-c1").value = "uart";
+    osc.iniciado = true;
+  }
+}
+
+async function oscLer() {
+  if (!osc.aberto || (!osc.run && osc.dados)) return;
+  const canais = [0, 1, 2, 3].map((i) => $("osc-c" + i).value).filter(Boolean);
+  const base = parseFloat($("osc-base").value);
+  const corpo = { canais, janela_s: base * 10 };
+  if ($("osc-trig").value) corpo.trigger = { canal: $("osc-trig").value, flanco: $("osc-flanco").value, posicao: 0.5 };
+  try {
+    const r = await fetch("/osciloscopio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!$("osc-c0").options.length || $("osc-c0").options.length !== d.disponiveis.length + 1) oscPreencher(d.disponiveis);
+    if (osc.single && d.disparo == null) return; // à espera do trigger
+    osc.dados = d;
+    if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
+    $("osc-nota").textContent = d.passo_s ? `Resolução: passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos).";
+    oscDesenhar();
+  } catch (e) { /* a janela pode estar a mudar de fase */ }
+}
+
+function oscEstado() {
+  const e = $("osc-estado");
+  e.textContent = osc.single ? "WAIT" : osc.run ? "RUN" : "STOP";
+  e.className = "estado-osc " + (osc.run || osc.single ? "run" : "stop");
+  $("osc-run").classList.toggle("sel", osc.run);
+}
+
+function oscDesenhar() {
+  const cv = $("osc-ecra"), d = osc.dados;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  // grelha 10 × 8
+  g.strokeStyle = "rgba(255,255,255,.09)"; g.lineWidth = 1;
+  for (let i = 0; i <= 10; i++) { const x = Math.round((i * W) / 10) + 0.5; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+  for (let j = 0; j <= 8; j++) { const y = Math.round((j * H) / 8) + 0.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  g.strokeStyle = "rgba(255,255,255,.22)";
+  g.beginPath(); g.moveTo(W / 2 + 0.5, 0); g.lineTo(W / 2 + 0.5, H); g.stroke();
+  if (!d) return;
+  const t0 = d.t0, t1 = d.t1, X = (t) => ((t - t0) / (t1 - t0)) * W;
+  const sel = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
+  const faixa = H / 4;
+  sel.forEach((nome, i) => {
+    if (!nome || !d.canais[nome]) return;
+    const c = d.canais[nome], cor = OSC_CORES[i];
+    const yA = faixa * i + faixa * 0.22, yB = faixa * i + faixa * 0.78, yZ = (yA + yB) / 2;
+    const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
+    g.strokeStyle = cor; g.lineWidth = 1.6; g.setLineDash([]);
+    g.beginPath();
+    let v = c.inicial, x = 0;
+    g.moveTo(0, Y(v));
+    for (const [t, nv] of c.flancos) {
+      const xn = Math.max(0, Math.min(W, X(t)));
+      g.lineTo(xn, Y(v));
+      g.lineTo(xn, Y(nv));
+      v = nv; x = xn;
+    }
+    g.lineTo(W, Y(v));
+    g.stroke();
+    g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
+    g.fillText(`${i + 1} ${nome === "uart" ? "UART" : nome}`, 4, faixa * i + 12);
+    // bytes da UART por cima do traço
+    for (const [a, b, byte] of c.bytes || []) {
+      const xa = X(a), xb = X(b);
+      if (xb - xa < 14) continue;
+      g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(xa, yA - 2, xb - xa, yB - yA + 4);
+      const ch = byte >= 32 && byte < 127 ? String.fromCharCode(byte) : byte === 10 ? "\\n" : "";
+      g.fillStyle = cor;
+      g.fillText(xb - xa > 46 ? `${byte.toString(16).toUpperCase().padStart(2, "0")} ${ch}` : (ch || byte.toString(16)), xa + 2, yZ + 4);
+    }
+  });
+  // trigger
+  if (d.disparo != null) {
+    g.fillStyle = "#f97316";
+    const xt = X(d.disparo);
+    g.beginPath(); g.moveTo(xt - 5, 0); g.lineTo(xt + 5, 0); g.lineTo(xt, 7); g.fill();
+  }
+  // cursores
+  if (osc.cursores) {
+    g.setLineDash([4, 3]); g.strokeStyle = "#fb923c"; g.lineWidth = 1;
+    for (const k of [osc.x1, osc.x2]) { const x = k * W + 0.5; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+    g.setLineDash([]);
+  }
+  // escala e medições
+  g.fillStyle = "#aaa";
+  g.fillText(`${oscTempo((t1 - t0) / 10)}/div · t = ${oscTempo(d.agora)}`, W - 210, H - 6);
+  const med = [];
+  sel.forEach((nome, i) => {
+    if (!nome || !d.canais[nome]) return;
+    const m = d.canais[nome].medidas;
+    med.push(`<div style="color:${OSC_CORES[i]}">${i + 1}: f ${oscFreq(m.frequencia_hz)}</div>`,
+      `<div style="color:${OSC_CORES[i]}">T ${m.periodo_s != null ? oscTempo(m.periodo_s) : "—"}</div>`,
+      `<div style="color:${OSC_CORES[i]}">duty ${m.duty != null ? (m.duty * 100).toFixed(1).replace(".", ",") + " %" : "—"}</div>`,
+      `<div style="color:${OSC_CORES[i]}">+L ${m.largura_alto_s != null ? oscTempo(m.largura_alto_s) : "—"} · ${m.flancos} fl.</div>`);
+  });
+  if (osc.cursores) {
+    const dt = (osc.x2 - osc.x1) * (t1 - t0);
+    med.push(`<div style="color:#fb923c">X1 ${oscTempo(t0 + osc.x1 * (t1 - t0))}</div>`, `<div style="color:#fb923c">X2 ${oscTempo(t0 + osc.x2 * (t1 - t0))}</div>`,
+      `<div style="color:#fb923c">ΔX ${oscTempo(dt)}</div>`, `<div style="color:#fb923c">1/ΔX ${dt ? oscFreq(1 / Math.abs(dt)) : "—"}</div>`);
+  }
+  $("osc-medidas").innerHTML = med.join("");
+}
+
+function oscAbrir(on) {
+  osc.aberto = on;
+  $("osc").hidden = !on;
+  $("osc-abrir").classList.toggle("sel", on);
+  clearInterval(osc.t);
+  if (on) { osc.t = setInterval(oscLer, 200); osc.dados = null; oscLer(); }
+}
+$("osc-base").innerHTML = OSC_BASES.map((b) => `<option value="${b}">${oscTempo(b)}/div</option>`).join("");
+$("osc-base").value = "0.1";
+$("osc-abrir").addEventListener("click", () => oscAbrir(!osc.aberto));
+$("osc-fechar").addEventListener("click", () => oscAbrir(false));
+$("osc-run").addEventListener("click", () => { osc.run = !osc.run; osc.single = false; oscEstado(); oscLer(); });
+$("osc-single").addEventListener("click", () => { osc.single = true; osc.run = true; oscEstado(); });
+$("osc-cursores").addEventListener("click", () => { osc.cursores = !osc.cursores; $("osc-cursores").classList.toggle("sel", osc.cursores); oscDesenhar(); });
+for (const id of ["osc-c0", "osc-c1", "osc-c2", "osc-c3", "osc-base", "osc-trig", "osc-flanco"]) $(id).addEventListener("change", () => { osc.dados = osc.run ? osc.dados : null; oscLer(); oscDesenhar(); });
+$("osc-ecra").addEventListener("pointerdown", (ev) => {
+  if (!osc.cursores) return;
+  const r = ev.target.getBoundingClientRect(), k = (ev.clientX - r.left) / r.width;
+  osc.arrastar = Math.abs(k - osc.x1) < Math.abs(k - osc.x2) ? "x1" : "x2";
+  osc[osc.arrastar] = k; oscDesenhar();
+});
+window.addEventListener("pointermove", (ev) => {
+  if (!osc.arrastar) return;
+  const r = $("osc-ecra").getBoundingClientRect();
+  osc[osc.arrastar] = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); oscDesenhar();
+});
+window.addEventListener("pointerup", () => (osc.arrastar = null));
+window.addEventListener("resize", () => osc.aberto && oscDesenhar());
+
 // ---------------------------------------------------------------------------
 // Arranque
 

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import osciloscopio
 from .board import Ambiente, Periferico
 from .qemu import GpioState, GpioTracker, QemuError, QemuRunner, adc_gpio
 
@@ -492,6 +493,7 @@ class Simulacao:
                     m.ativo = False
         self.serial: list[str] = []
         self._lock = threading.Lock()
+        self.osc = osciloscopio.Registo()  # flancos de cada GPIO, para o osciloscópio
         self.energia = None  # último energia.Estado
         self._brownout = False
         self.houve_brownout = False
@@ -527,6 +529,7 @@ class Simulacao:
                 pass
 
     def _on_serial(self, line: str) -> None:
+        self.osc.uart((line + "\n").encode("utf-8", "replace"), self.tempo())
         with self._lock:
             self.serial = (self.serial + [line])[-500:]
         self._emit("serie", {"linha": line})
@@ -534,6 +537,7 @@ class Simulacao:
     def _on_gpio(self, state: GpioState, gpio: int, level: int) -> None:
         if self.ambiente.alimentacao:
             return
+        self.osc.registar(osciloscopio.gpio(gpio), level if state.is_output(gpio) else None, self.tempo())
         for m in self.models:
             if m.p.gpio == gpio and m.update(state):
                 self._emit("periferico", m.card())
@@ -545,6 +549,8 @@ class Simulacao:
             self._emit("sistema", {"estado": "sem alimentação", "motivo": self.ambiente.alimentacao})
             return
         self.runner.niveis_iniciais = self._niveis()
+        for g, n in self.runner.niveis_iniciais.items():
+            self.osc.registar(osciloscopio.gpio(g), n, 0.0)
         self.runner.adc_inicial = self._tensoes()
         self.runner.i2c_inicial = self._i2c()
         self._passo_tracao(0.0, aplicar=False)
@@ -1013,6 +1019,8 @@ class Simulacao:
                             self.runner.set_adc(self._tensoes())
                         else:
                             self.runner.set_inputs(self._niveis())
+                    if m.p.gpio >= 0 and not m.analogico:
+                        self.osc.registar(osciloscopio.gpio(m.p.gpio), m.nivel(), self.tempo())
                     self._emit("periferico", m.card())
                 return True
         return False
