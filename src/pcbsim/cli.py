@@ -146,6 +146,11 @@ def cmd_verificar(args) -> int:
         print(f"ngspice: {sp.caminho} ({sp.versao or 'versão desconhecida'}{cm})")
     except spice.ErroSpice as e:  # ainda não é preciso para simular: só para o osciloscópio analógico
         print(f"ngspice: {e}")
+    from . import renode
+
+    rn = renode.encontrar()
+    print(f"Renode (STM32): {' '.join(rn)}" if rn else "Renode (STM32): não encontrado; só é preciso para placas com STM32 "
+          "(renode-<versão>.osx-arm64-portable.dmg em https://github.com/renode/renode/releases)")
     return 0 if ok else 1
 
 
@@ -229,6 +234,13 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     amb.avisos = [a for a in amb.avisos if a.gravidade == "erro"] + [a for a in novos if a.gravidade == "erro"] + [
         a for a in amb.avisos + novos if a.gravidade != "erro" and (a in novos or a in amb.avisos)
     ]
+    if amb.mcu is not None and amb.mcu.familia.startswith("stm32"):
+        # As mensagens falam em "GPIO<n>"; num STM32 o pino chama-se PA5, PC13...
+        import re as _re
+
+        nome = lambda m: board.nome_gpio(amb.mcu.familia, int(m.group(1)))  # noqa: E731
+        for a in amb.avisos:
+            a.mensagem = _re.sub(r"\bGPIO(\d+)\b", nome, a.mensagem)
     if amb.alimentacao and not any(a.mensagem == amb.alimentacao for a in amb.avisos):
         amb.avisos.insert(0, board.Aviso("erro", amb.alimentacao, [amb.mcu.ref] if amb.mcu else [], "alimentacao"))
     return amb, ver, pcb, usada
@@ -296,6 +308,13 @@ def _build_flash(fw_dir: Path, env: str | None, out_dir: Path, familia: str = "e
     """Compila o firmware e devolve a imagem de flash. Tudo o que se gera fica em `out_dir`
     (o PlatformIO trabalha em `out_dir/pio`): a pasta do firmware só é lida.
     `saida` recebe a saída do compilador linha a linha (a janela mostra-a)."""
+    if familia.startswith("stm32"):
+        # STM32 (Renode): só o PlatformIO, e o Renode carrega o ELF (não há imagem de flash).
+        if not (fw_dir / "platformio.ini").exists():
+            raise firmware.FirmwareError(f"o firmware de um STM32 tem de ser um projeto do PlatformIO (falta o platformio.ini em {fw_dir})")
+        b = firmware.build(fw_dir, env, log=log, saida=saida, pasta=out_dir / "pio")
+        log(f"Firmware: {b.elf}")
+        return b.elf
     if firmware.e_sketch(fw_dir) and not (fw_dir / "platformio.ini").exists():
         from . import qemu
 

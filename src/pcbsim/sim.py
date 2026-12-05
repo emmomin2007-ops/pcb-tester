@@ -560,6 +560,12 @@ class Simulacao:
     def _criar_runner(self, familia: str):
         if self.ambiente.mcu is None:  # placa sem MCU: só o circuito, com o relógio do pcbsim
             return _SemFirmware()
+        from . import renode
+
+        if renode.e_stm32(familia):  # STM32: o Renode, com o ELF (flash_image é o ELF)
+            gpios = sorted(set(self.ambiente.mcu.gpio_por_pino.values()))
+            return renode.RenodeRunner(self.flash_image, familia, gpios, on_serial=self._on_serial, on_gpio=self._on_gpio,
+                                       relogio_hz=getattr(self, "relogio_hz", None))
         return QemuRunner(self.flash_image, qemu=self.qemu, on_serial=self._on_serial, on_gpio=self._on_gpio, familia=familia)
 
     # --- eventos ---------------------------------------------------------
