@@ -12,7 +12,7 @@ que fica para o ESP32), este teste responde no teu Mac a quatro perguntas do pla
 
 ## Como correr
 
-1. Instala o Renode: descarrega o `renode_<versão>.dmg` da página
+1. Instala o Renode (não há cask no Homebrew): descarrega o `renode-<versão>.osx-arm64-portable.dmg` da página
    https://github.com/renode/renode/releases e arrasta-o para Aplicações. Se o macOS
    o bloquear: `xattr -dr com.apple.quarantine /Applications/Renode.app`.
 2. No clone do repositório:
@@ -41,3 +41,22 @@ Opções: `--passos 5000` (mais tempo virtual), `--sem-compilar --elf <firmware.
 
 Com isto decide-se a integração: `src/pcbsim/renode.py` com a mesma interface do
 `QemuRunner` (GPIO, UART, entradas, relógio por passos).
+
+## Resultado (2026-12-05, Apple M3 Pro, macOS 27.2.1)
+
+- Renode v1.17.1 (`renode-1.17.1.osx-arm64-portable.dmg`), nativo arm64, 198 MB, sem
+  aviso do Gatekeeper. Não há cask `renode` no Homebrew: instala-se pelo .dmg.
+- Arranque até o monitor responder: 0,92 s.
+- 2000 passos de 1 ms (`RunFor` + ler o LED): 6,2 s reais, 1,8 a 2,4 ms por passo
+  (cerca de 1/3 do tempo real, sobretudo pelo vaivém no monitor TCP).
+  2 s virtuais seguidos: 1,8 s reais (mais depressa do que o tempo real).
+- LED PD12 com período de 500,0 ms virtuais e a UART (`sysbus.usart2`) com
+  "blink 0" a "blink 15" em 4 s virtuais — depois de acertar o SysTick: o
+  `stm32f4.repl` traz 72 MHz e o core Arduino põe o F407 a 168 MHz
+  (`sysbus.nvic Frequency 168000000`, opção `--systick-hz`). O `renode.py` tem de
+  fazer o mesmo consoante o relógio do firmware.
+- Avisos no renode.log que não impedem nada: o DWT (0xE0001000) não está modelado, o
+  RCC e o controlador da flash ignoram alguns bits (PLL, caches).
+- Conclusão: as quatro perguntas têm resposta «sim». Para passos curtos, juntar o
+  `RunFor` e a leitura dos GPIO num só pedido (ou um script/plugin no Renode) para
+  cortar o vaivém no monitor.

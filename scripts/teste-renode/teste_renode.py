@@ -121,6 +121,8 @@ def main() -> int:
     ap.add_argument("--sem-compilar", action="store_true")
     ap.add_argument("--elf", type=Path)
     ap.add_argument("--passos", type=int, default=2000, help="passos de 1 ms (por omissão 2000 = 2 s virtuais)")
+    ap.add_argument("--systick-hz", type=int, default=168_000_000,
+                    help="relógio do SysTick no Renode (o core Arduino põe o F407 a 168 MHz)")
     args = ap.parse_args()
     TRABALHO.mkdir(parents=True, exist_ok=True)
     rel: dict = {"mac": platform.platform(), "maquina": platform.machine(), "data": time.strftime("%Y-%m-%d %H:%M")}
@@ -136,7 +138,7 @@ def main() -> int:
         versao = subprocess.run(renode + ["--version"], capture_output=True, text=True, timeout=120, check=False).stdout.strip()
     except subprocess.TimeoutExpired:
         ajuda, versao = "", "?"
-    rel["versao"] = versao.splitlines()[-1] if versao else "?"
+    rel["versao"] = versao.splitlines()[0].strip() if versao else "?"  # 1.ª linha: "Renode vX.Y.Z"
     app = Path("/Applications/Renode.app")
     rel["tamanho"] = tamanho(app) if app.exists() else tamanho(Path(renode[-1]).resolve().parent)
     print(f"== Renode: {rel['versao']} ({rel['renode']}), {rel['tamanho']}")
@@ -163,6 +165,10 @@ def main() -> int:
             if "error" in r.lower() or "could not" in r.lower():
                 rel["erro"] = f"{c}: {r}"
                 raise RuntimeError(rel["erro"])
+        # O stm32f4.repl do Renode traz o SysTick a 72 MHz, mas o core Arduino põe o F407
+        # a 168 MHz (HSE 8 MHz + PLL): sem isto cada delay(250) dura 583 ms virtuais.
+        r = mon.cmd(f"sysbus.nvic Frequency {args.systick_hz}")
+        rel["systick_hz"] = args.systick_hz if not r else f"{args.systick_hz} ({r[:120]})"
         for uart in ("sysbus.usart2", "sysbus.uart2"):
             r = mon.cmd(f"{uart} CreateFileBackend @{uart_txt} true")
             if "error" not in r.lower() and "no such" not in r.lower():
@@ -219,7 +225,8 @@ def main() -> int:
         if k in rel:
             print(f"   {k}: {rel[k]}")
     if rel.get("uart_saida"):
-        print("   UART (fim):", rel["uart_saida"].strip().splitlines()[-1] if rel["uart_saida"].strip() else "")
+        completas = rel["uart_saida"].splitlines()[:-1] or rel["uart_saida"].splitlines()  # a última pode ir a meio
+        print("   UART (fim):", completas[-1].strip() if completas else "")
     print(f"\nRelatório: {TRABALHO / 'relatorio.json'} (registo do Renode em {TRABALHO / 'renode.log'})")
     return 1 if "erro" in rel else 0
 
