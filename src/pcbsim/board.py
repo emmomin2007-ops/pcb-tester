@@ -80,6 +80,8 @@ class Ambiente:
     energia: object = None  # energia.Energia: consumos, reguladores e baterias (preenchido em cli._build)
     termica: object = None  # termica.Termica: a ficha térmica de cada peça (cli._build)
     dc: object = None  # dc.PlacaDC: o circuito da placa inteira, para o multímetro e a térmica (cli._build)
+    bib: object = None  # biblioteca.Biblioteca usada (a netlist SPICE da co-simulação; cli._build)
+    pasta: object = None  # pasta do projeto (modelos SPICE relativos), ou None
     rails: dict[str, float] = field(default_factory=dict)  # tensão de cada alimentação
     sem_fonte_ok: set[str] = field(default_factory=set)  # nets de fontes desligadas no .pcb_sim (ex.: USB por ligar)
 

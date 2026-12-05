@@ -12,6 +12,11 @@ que a linha chegou. Vem com a descodificação de cada byte.
 
 Resolução: no modo por passos, os flancos de um passo ficam todos no fim do passo
 (o rasto do QEMU não traz o tempo de cada escrita). Diz-se na janela.
+
+Canais analógicos (`V:<net>`): a tensão de uma net ao longo do tempo, da co-simulação
+com o ngspice (`cosim.py`), que só corre enquanto a janela pede um canal analógico.
+Medições: mín., máx., pico a pico, média, eficaz, frequência (passagens pelo meio, com
+histerese), tempo de subida e de descida (10–90 %). Trigger por nível.
 """
 
 from __future__ import annotations
@@ -22,7 +27,103 @@ from collections import deque
 from dataclasses import dataclass, field
 
 MAX_FLANCOS = 200_000  # por canal
+MAX_AMOSTRAS = 1_000_000  # por canal analógico (10 s com pontos de 10 µs)
+MAX_PONTOS = 2000  # pontos mandados à janela por canal (mín./máx. por coluna)
 UART = "uart"
+PREFIXO_V = "V:"
+
+
+def e_analogico(nome: str) -> bool:
+    return nome.startswith(PREFIXO_V)
+
+
+def canal_v(net: str) -> str:
+    return PREFIXO_V + net.lstrip("/")
+
+
+@dataclass
+class Analogico:
+    nome: str
+    t: deque = field(default_factory=lambda: deque(maxlen=MAX_AMOSTRAS))
+    v: deque = field(default_factory=lambda: deque(maxlen=MAX_AMOSTRAS))
+
+    def janela(self, t0: float, t1: float) -> tuple[list[float], list[float]]:
+        ts = self.t
+        i = max(bisect_left(ts, t0) - 1, 0)
+        j = min(bisect_right(ts, t1) + 1, len(ts))
+        return [ts[k] for k in range(i, j)], [self.v[k] for k in range(i, j)]
+
+
+def _pontos(ts: list[float], vs: list[float], t0: float, t1: float, n: int = MAX_PONTOS) -> list[list[float]]:
+    """Reduz a `n` colunas com o mínimo e o máximo de cada uma (não se perdem picos)."""
+    if len(ts) <= n:
+        return [[t, v] for t, v in zip(ts, vs)]
+    larg = (t1 - t0) / (n // 2) or 1.0
+    out: list[list[float]] = []
+    col, lo, hi = None, None, None
+    for t, v in zip(ts, vs):
+        c = int((t - t0) / larg)
+        if c != col:
+            if col is not None:
+                out += sorted([lo, hi], key=lambda p: p[0]) if lo is not hi else [lo]
+            col, lo, hi = c, [t, v], [t, v]
+        else:
+            if v < lo[1]:
+                lo = [t, v]
+            if v > hi[1]:
+                hi = [t, v]
+    if col is not None:
+        out += sorted([lo, hi], key=lambda p: p[0]) if lo is not hi else [lo]
+    return out
+
+
+def medir_analogico(ts: list[float], vs: list[float], t0: float, t1: float) -> dict:
+    """Medições de um osciloscópio sobre as amostras entre t0 e t1."""
+    pares = [(t, v) for t, v in zip(ts, vs) if t0 <= t <= t1]
+    if len(pares) < 2:
+        return {"amostras": len(pares)}
+    tt, vv = [p[0] for p in pares], [p[1] for p in pares]
+    vmin, vmax = min(vv), max(vv)
+    # Média e eficaz pesadas pelo tempo (os pontos do ngspice não são equidistantes).
+    area = area2 = dur = 0.0
+    for k in range(1, len(tt)):
+        dt = tt[k] - tt[k - 1]
+        m = (vv[k] + vv[k - 1]) / 2
+        area += m * dt
+        area2 += (vv[k] ** 2 + vv[k - 1] ** 2) / 2 * dt
+        dur += dt
+    out = {"amostras": len(pares), "v_min": vmin, "v_max": vmax, "v_pp": vmax - vmin,
+           "v_media": area / dur if dur else vv[-1], "v_rms": (area2 / dur) ** 0.5 if dur else abs(vv[-1])}
+    pp = vmax - vmin
+    if pp < 1e-3:
+        return out
+    meio, hist = (vmax + vmin) / 2, pp * 0.1
+    subidas, estado = [], None
+    for t, v in pares:
+        if v > meio + hist:
+            if estado is False:
+                subidas.append(t)
+            estado = True
+        elif v < meio - hist:
+            estado = False
+    if len(subidas) >= 2:
+        per = (subidas[-1] - subidas[0]) / (len(subidas) - 1)
+        out["periodo_s"] = per
+        out["frequencia_hz"] = 1 / per if per > 0 else None
+    lo, hi = vmin + 0.1 * pp, vmin + 0.9 * pp
+    for chave, a, b in (("subida_s", lo, hi), ("descida_s", hi, lo)):
+        ta = None
+        for k in range(1, len(pares)):
+            (tp, vp), (tc, vc) = pares[k - 1], pares[k]
+            cruza = (lambda x: vp < x <= vc) if b > a else (lambda x: vp > x >= vc)
+            if ta is None and cruza(a):
+                ta = tp + (a - vp) / (vc - vp) * (tc - tp) if vc != vp else tc
+            elif ta is not None and cruza(b):
+                out[chave] = (tp + (b - vp) / (vc - vp) * (tc - tp) if vc != vp else tc) - ta
+                break
+            elif ta is not None and ((b > a and vc < a) or (b < a and vc > a)):
+                ta = None  # voltou para trás antes de chegar: recomeça
+    return out
 
 
 @dataclass
@@ -43,8 +144,44 @@ class Canal:
 @dataclass
 class Registo:
     canais: dict[str, Canal] = field(default_factory=dict)
+    analogicos: dict[str, Analogico] = field(default_factory=dict)
     baud: int = 115200
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def amostras(self, nome: str, pontos) -> None:
+        """Amostras (t, V) de um canal analógico, por ordem de tempo."""
+        with self._lock:
+            c = self.analogicos.get(nome)
+            if c is None:
+                c = self.analogicos[nome] = Analogico(nome)
+            for t, v in pontos:
+                if c.t and t <= c.t[-1]:
+                    continue
+                c.t.append(t)
+                c.v.append(v)
+
+    def forma_analogica(self, nome: str, t0: float, t1: float) -> dict:
+        with self._lock:
+            c = self.analogicos.get(nome)
+            ts, vs = c.janela(t0, t1) if c is not None else ([], [])
+        out = {"canal": nome, "analogico": True, "pontos": _pontos(ts, vs, t0, t1)}
+        out["medidas"] = medir_analogico(ts, vs, t0, t1)
+        return out
+
+    def trigger_analogico(self, nome: str, nivel: float, flanco: str = "subida", antes_de: float | None = None) -> float | None:
+        """Última passagem por `nivel` antes de `antes_de`."""
+        with self._lock:
+            c = self.analogicos.get(nome)
+            if c is None or len(c.t) < 2:
+                return None
+            fim = bisect_right(c.t, antes_de) if antes_de is not None else len(c.t)
+            ini = max(fim - 200_000, 1)
+            ts, vs = c.t, c.v
+            for k in range(fim - 1, ini - 1, -1):
+                a, b = vs[k - 1], vs[k]
+                if (flanco in ("subida", "qualquer") and a < nivel <= b) or (flanco in ("descida", "qualquer") and a > nivel >= b):
+                    return ts[k - 1] + (nivel - a) / (b - a) * (ts[k] - ts[k - 1]) if b != a else ts[k]
+        return None
 
     def canal(self, nome: str) -> Canal:
         c = self.canais.get(nome)
@@ -181,12 +318,23 @@ def pedido(sim, body: dict) -> dict:
     janela = _num(body.get("janela_s"), 0.01, 1e-6, 60.0)
     canais = [str(c) for c in (body.get("canais") or [])][:8]
     trig = body.get("trigger") or {}
+    analogicos = [c for c in canais + [str(trig.get("canal") or "")] if e_analogico(c)]
+    estado_analogico = None
+    if analogicos and hasattr(sim, "pedir_analogico"):
+        estado_analogico = sim.pedir_analogico([c[len(PREFIXO_V):] for c in analogicos])
     disparo = None
     if isinstance(body.get("t0"), (int, float)) and isinstance(body.get("t1"), (int, float)) and body["t1"] > body["t0"]:
         t0, t1 = float(body["t0"]), float(body["t1"])
     else:
         pos = _num(trig.get("posicao"), 0.5, 0.0, 1.0)  # onde fica o trigger no ecrã (0,5 = ao centro)
-        if trig.get("canal"):
+        if trig.get("canal") and e_analogico(str(trig["canal"])):
+            nivel = trig.get("nivel")
+            if not isinstance(nivel, (int, float)) or isinstance(nivel, bool):
+                m = osc.forma_analogica(str(trig["canal"]), agora - janela, agora)["medidas"]
+                nivel = (m["v_min"] + m["v_max"]) / 2 if "v_min" in m else 0.0
+            disparo = osc.trigger_analogico(str(trig["canal"]), float(nivel), str(trig.get("flanco") or "subida"),
+                                            antes_de=agora - janela * (1 - pos))
+        elif trig.get("canal"):
             disparo = osc.trigger(str(trig["canal"]), str(trig.get("flanco") or "subida"), antes_de=agora - janela * (1 - pos))
         if disparo is not None:
             t0 = disparo - janela * pos
@@ -195,11 +343,17 @@ def pedido(sim, body: dict) -> dict:
         t1 = t0 + janela
     out = {"agora": agora, "t0": t0, "t1": t1, "disparo": disparo, "canais": {}}
     for c in canais:
+        if e_analogico(c):
+            out["canais"][c] = osc.forma_analogica(c, t0, t1)
+            continue
         f = osc.forma(c, t0, t1)
         f["medidas"] = osc.medir(c, t0, t1)
         out["canais"][c] = f
     placa = getattr(sim.ambiente, "dc", None)
     gpios = sorted(placa.gpio_net.items()) if placa is not None else []
     out["disponiveis"] = [{"id": gpio(g), "net": net.lstrip("/")} for g, net in gpios] + [{"id": UART, "net": f"UART0 TX ({osc.baud} baud)"}]
+    spice_nets = sim.nets_analogicas() if hasattr(sim, "nets_analogicas") else []
+    out["disponiveis"] += [{"id": canal_v(n), "net": n.lstrip("/"), "analogico": True} for n in spice_nets]
+    out["analogico"] = estado_analogico or (sim.estado_analogico() if hasattr(sim, "estado_analogico") else None)
     out["passo_s"] = getattr(sim, "passo_s", None)
     return out

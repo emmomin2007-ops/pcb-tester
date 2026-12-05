@@ -1881,7 +1881,8 @@ $("ter-amb").addEventListener("change", terLer);
 
 
 // ---------------------------------------------------------------------------
-// Osciloscópio lógico (POST /osciloscopio): 4 canais, base de tempo, trigger, cursores
+// Osciloscópio (POST /osciloscopio): 4 canais lógicos (GPIO, UART) ou analógicos (V:<net>,
+// co-simulação com o ngspice), base de tempo, trigger, cursores
 
 const OSC_CORES = ["#f5d90a", "#22d3ee", "#e879f9", "#60a5fa"];
 const OSC_BASES = [1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1, 2, 5];
@@ -1903,13 +1904,27 @@ function oscFreq(hz) {
   return `${hz.toFixed(hz < 10 ? 3 : 1).replace(".", ",")} Hz`;
 }
 
+function oscVolt(v) {
+  if (v == null) return "—";
+  if (Math.abs(v) < 5e-6) return "0 V";
+  const a = Math.abs(v);
+  if (a < 1 && a > 0) return `${(v * 1000).toFixed(a < 0.01 ? 2 : 1).replace(".", ",")} mV`;
+  return `${v.toFixed(3).replace(".", ",")} V`;
+}
+function oscNome(id) { return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : id; }
+
 function oscPreencher(disp) {
   const atual = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
-  const opts = '<option value="">—</option>' + disp.map((d) => `<option value="${d.id}">${d.id === "uart" ? "UART" : d.id} · ${d.net}</option>`).join("");
+  const op = (d, rot) => `<option value="${d.id}">${rot(d)}</option>`;
+  const dig = disp.filter((d) => !d.analogico), ana = disp.filter((d) => d.analogico);
+  const lista = (rot) => `<optgroup label="Lógicos">${dig.map((d) => op(d, rot)).join("")}</optgroup>` +
+    (ana.length ? `<optgroup label="Analógicos (ngspice)">${ana.map((d) => op(d, rot)).join("")}</optgroup>` : "");
+  const opts = '<option value="">—</option>' + lista((d) => d.analogico ? `V · ${d.net}` : `${oscNome(d.id)} · ${d.net}`);
   for (let i = 0; i < 4; i++) { $("osc-c" + i).innerHTML = opts; $("osc-c" + i).value = atual[i] || ""; }
   const tr = $("osc-trig").value;
-  $("osc-trig").innerHTML = '<option value="">Auto (sem trigger)</option>' + disp.map((d) => `<option value="${d.id}">${d.id === "uart" ? "UART" : d.id}</option>`).join("");
+  $("osc-trig").innerHTML = '<option value="">Auto (sem trigger)</option>' + lista((d) => d.analogico ? `V · ${d.net}` : oscNome(d.id));
   $("osc-trig").value = tr;
+  $("osc-nivel-l").hidden = !tr.startsWith("V:");
   if (!osc.iniciado) { // primeiro canal: o primeiro GPIO com periférico, se houver
     const comPerif = [...states.values()].filter((c) => c.gpio >= 0).map((c) => "GPIO" + c.gpio);
     const prim = disp.find((d) => comPerif.includes(d.id)) || disp[0];
@@ -1924,7 +1939,11 @@ async function oscLer() {
   const canais = [0, 1, 2, 3].map((i) => $("osc-c" + i).value).filter(Boolean);
   const base = parseFloat($("osc-base").value);
   const corpo = { canais, janela_s: base * 10 };
-  if ($("osc-trig").value) corpo.trigger = { canal: $("osc-trig").value, flanco: $("osc-flanco").value, posicao: 0.5 };
+  if ($("osc-trig").value) {
+    corpo.trigger = { canal: $("osc-trig").value, flanco: $("osc-flanco").value, posicao: 0.5 };
+    const nv = parseFloat(($("osc-nivel").value || "").replace(",", "."));
+    if (!isNaN(nv)) corpo.trigger.nivel = nv;
+  }
   try {
     const r = await fetch("/osciloscopio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
     if (!r.ok) return;
@@ -1933,7 +1952,16 @@ async function oscLer() {
     if (osc.single && d.disparo == null) return; // à espera do trigger
     osc.dados = d;
     if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
-    $("osc-nota").textContent = d.passo_s ? `Resolução: passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos).";
+    const notas = [d.passo_s ? `Lógicos: resolução do passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos)."];
+    const an = d.analogico;
+    if (an && an.erro) notas.push(`Analógicos: ${an.erro}`);
+    else if (an && an.motivo) notas.push(`Analógicos: ${an.motivo}.`);
+    else if (an && an.ativo) {
+      notas.push(`Analógicos: ngspice com passo máximo de ${oscTempo(an.passo_max_s)}; os GPIO mudam no fim de cada passo do relógio.`);
+      const om = Object.keys(an.omitidos || {});
+      if (om.length) notas.push(`Sem modelo SPICE (fora do circuito): ${om.slice(0, 8).join(", ")}${om.length > 8 ? "…" : ""}.`);
+    } else if (an) notas.push("Analógicos: a arrancar o ngspice…");
+    $("osc-nota").textContent = notas.join(" ");
     oscDesenhar();
   } catch (e) { /* a janela pode estar a mudar de fase */ }
 }
@@ -1967,6 +1995,20 @@ function oscDesenhar() {
     if (!nome || !d.canais[nome]) return;
     const c = d.canais[nome], cor = OSC_CORES[i];
     const yA = faixa * i + faixa * 0.22, yB = faixa * i + faixa * 0.78, yZ = (yA + yB) / 2;
+    if (c.analogico) { // escala automática na faixa do canal (de 0 V ou do mínimo até ao máximo)
+      const m = c.medidas || {};
+      let lo = Math.min(0, m.v_min ?? 0), hi = Math.max(m.v_max ?? 1, lo + 0.1);
+      const Yv = (v) => yB - ((v - lo) / (hi - lo)) * (yB - yA);
+      g.strokeStyle = "rgba(255,255,255,.15)"; g.setLineDash([2, 3]);
+      g.beginPath(); g.moveTo(0, Yv(0)); g.lineTo(W, Yv(0)); g.stroke(); g.setLineDash([]);
+      g.strokeStyle = cor; g.lineWidth = 1.4;
+      g.beginPath();
+      c.pontos.forEach(([t, v], k) => { const x = X(t), y = Yv(v); if (k) g.lineTo(x, y); else g.moveTo(x, y); });
+      g.stroke();
+      g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
+      g.fillText(`${i + 1} ${oscNome(nome)}  ${oscVolt(lo)} … ${oscVolt(hi)}`, 4, faixa * i + 12);
+      return;
+    }
     const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
     g.strokeStyle = cor; g.lineWidth = 1.6; g.setLineDash([]);
     g.beginPath();
@@ -2011,6 +2053,13 @@ function oscDesenhar() {
   sel.forEach((nome, i) => {
     if (!nome || !d.canais[nome]) return;
     const m = d.canais[nome].medidas;
+    if (d.canais[nome].analogico) {
+      const c = OSC_CORES[i];
+      med.push(`<div style="color:${c}">${i + 1}: Vpp ${oscVolt(m.v_pp)}</div>`, `<div style="color:${c}">Vmáx ${oscVolt(m.v_max)} · Vmín ${oscVolt(m.v_min)}</div>`,
+        `<div style="color:${c}">Vrms ${oscVolt(m.v_rms)} · f ${oscFreq(m.frequencia_hz)}</div>`,
+        `<div style="color:${c}">subida ${m.subida_s != null ? oscTempo(m.subida_s) : "—"} · descida ${m.descida_s != null ? oscTempo(m.descida_s) : "—"}</div>`);
+      return;
+    }
     med.push(`<div style="color:${OSC_CORES[i]}">${i + 1}: f ${oscFreq(m.frequencia_hz)}</div>`,
       `<div style="color:${OSC_CORES[i]}">T ${m.periodo_s != null ? oscTempo(m.periodo_s) : "—"}</div>`,
       `<div style="color:${OSC_CORES[i]}">duty ${m.duty != null ? (m.duty * 100).toFixed(1).replace(".", ",") + " %" : "—"}</div>`,
@@ -2038,7 +2087,8 @@ $("osc-fechar").addEventListener("click", () => oscAbrir(false));
 $("osc-run").addEventListener("click", () => { osc.run = !osc.run; osc.single = false; oscEstado(); oscLer(); });
 $("osc-single").addEventListener("click", () => { osc.single = true; osc.run = true; oscEstado(); });
 $("osc-cursores").addEventListener("click", () => { osc.cursores = !osc.cursores; $("osc-cursores").classList.toggle("sel", osc.cursores); oscDesenhar(); });
-for (const id of ["osc-c0", "osc-c1", "osc-c2", "osc-c3", "osc-base", "osc-trig", "osc-flanco"]) $(id).addEventListener("change", () => { osc.dados = osc.run ? osc.dados : null; oscLer(); oscDesenhar(); });
+$("osc-trig").addEventListener("change", () => ($("osc-nivel-l").hidden = !$("osc-trig").value.startsWith("V:")));
+for (const id of ["osc-c0", "osc-c1", "osc-c2", "osc-c3", "osc-base", "osc-trig", "osc-flanco", "osc-nivel"]) $(id).addEventListener("change", () => { osc.dados = osc.run ? osc.dados : null; oscLer(); oscDesenhar(); });
 $("osc-ecra").addEventListener("pointerdown", (ev) => {
   if (!osc.cursores) return;
   const r = ev.target.getBoundingClientRect(), k = (ev.clientX - r.left) / r.width;
