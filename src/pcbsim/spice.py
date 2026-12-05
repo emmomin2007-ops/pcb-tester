@@ -192,7 +192,7 @@ class Ngspice:
             raise ErroSpice("netlist vazia")
         if linhas[-1].strip().lower() == ".end":
             linhas.pop()
-        if analise and not any(x.strip().lower().startswith((".tran", ".op", ".dc", ".ac")) for x in linhas):
+        if analise and not any((x.split() or [""])[0].lower() in (".tran", ".op", ".dc", ".ac") for x in linhas):  # .option não conta
             linhas.append("." + analise.strip().lstrip("."))
         linhas.append(".end")
         with self._cadeado:

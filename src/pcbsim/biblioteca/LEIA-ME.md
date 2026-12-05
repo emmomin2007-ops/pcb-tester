@@ -24,3 +24,21 @@ quando uma peça não é reconhecida; fica guardada para a próxima vez.
 
 Tipos: resistencia, condensador, bobine, fusivel, led, diodo, npn, pnp, nmos, pmos,
 opto, rele, regulador, mcu, conector, botao, interruptor, protecao, ci, buffer, cristal, mecanico.
+
+## Modelo SPICE do fabricante (`[peca.spice]`, opcional)
+
+Para o ngspice (`pcbsim spice`, MCP `netlist_spice`, osciloscópio analógico) a peça
+entra com o modelo do fabricante quando a ficha o tem:
+
+```toml
+[peca.spice]
+ficheiro = "modelos/BC817.lib"   # relativo ao .toml da ficha (o .lib/.mod do fabricante)
+modelo = "BC817"                 # nome do .model ou do .subckt
+elemento = "Q"                   # Q, D, M, X (subcircuito, por omissão)...
+pinos = ["c", "b", "e"]          # papéis da ficha (pinos/unidades), pela ordem do modelo
+```
+
+Sem `[peca.spice]`, o pcbsim usa os campos `Sim.*` do esquemático do KiCad (se os
+houver) ou um modelo feito com os números do `eletrico` (Vf, hFE, Vgs(th), Rds(on),
+CTR, bobina e contactos do relé). Os ficheiros dos fabricantes guardam-se com as
+fichas do projeto ou do utilizador; confirma a licença antes de os pôr no pcbsim.
