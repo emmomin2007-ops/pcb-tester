@@ -211,6 +211,15 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                     self._json(400, {"erro": str(e)})
                     return
                 self._json(200, m.para_dict())
+            elif path == "/osciloscopio":
+                from . import osciloscopio
+
+                atual = ctx.atual()
+                osc = getattr(atual, "osc", None)
+                if osc is None:
+                    self._json(404, {"erro": "sem simulação"})
+                    return
+                self._json(200, osciloscopio.pedido(atual, body))
             elif path == "/termica":
                 from . import termica
 

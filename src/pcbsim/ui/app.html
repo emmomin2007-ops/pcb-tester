@@ -164,6 +164,28 @@
   /* Multímetro: um aparelho por cima da vista 3D */
   #mm-abrir { position: absolute; top: 10px; right: 12px; z-index: 3; }
   #ter-abrir { position: absolute; top: 10px; right: 112px; z-index: 3; }
+  #osc-abrir { position: absolute; top: 10px; right: 246px; z-index: 3; }
+  #osc-abrir.sel { color: #111; background: #f5d90a; }
+  /* Osciloscópio: ecrã com grelha 10×8, 4 canais, trigger, cursores e medições */
+  #osc { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 330px; z-index: 4; display: grid; grid-template-columns: 1fr 210px;
+    grid-template-rows: 1fr auto; gap: 6px; background: #1b1d22; border: 1px solid #3a3d45; border-radius: 10px; padding: 8px; color: #ddd;
+    font: 11px var(--mono); box-shadow: 0 8px 28px rgba(0,0,0,.45); }
+  #osc[hidden] { display: none; }
+  #osc canvas { width: 100%; height: 100%; background: #05070a; border-radius: 4px; cursor: crosshair; display: block; }
+  #osc .ecra { position: relative; min-height: 0; }
+  #osc .estado-osc { position: absolute; top: 4px; right: 8px; font-weight: 700; }
+  #osc .estado-osc.run { color: #4ade80; } #osc .estado-osc.stop { color: #f87171; }
+  #osc .ctl { grid-row: span 2; display: flex; flex-direction: column; gap: 5px; overflow: auto; }
+  #osc .ctl .linha { display: flex; gap: 4px; align-items: center; }
+  #osc .ctl select, #osc .ctl button { background: #2a2d35; color: #eee; border: 1px solid #444; border-radius: 4px; font: inherit; padding: 2px 4px; min-width: 0; }
+  #osc .ctl select { flex: 1; }
+  #osc .ctl button { cursor: pointer; }
+  #osc .ctl button.sel { background: #f5d90a; color: #111; }
+  #osc .ctl .tit { color: #888; text-transform: uppercase; letter-spacing: .06em; margin-top: 3px; }
+  #osc .ctl i { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  #osc .medidas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 10px; }
+  #osc .medidas div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #osc .nota-osc { color: #888; }
   #ter-abrir.sel { color: var(--button-fg-light); background: #c2410c; }
   #termica { position: absolute; left: 12px; top: 10px; z-index: 3; background: rgba(12,12,16,.86); color: #eee; border-radius: 8px; padding: 8px 10px;
     font: 11px var(--mono); box-shadow: 0 4px 14px rgba(0,0,0,.35); width: 230px; }
@@ -240,6 +262,26 @@
         <button class="mini" id="ed-como" hidden>Guardar como…</button>
         <button class="mini prim" id="ed-guardar">Guardar e aplicar</button>
       </div>
+    </div>
+    <button class="mini" id="osc-abrir" title="Osciloscópio lógico: GPIOs e UART no tempo da simulação">Osciloscópio</button>
+    <div id="osc" hidden>
+      <div class="ecra"><canvas id="osc-ecra"></canvas><span class="estado-osc run" id="osc-estado">RUN</span></div>
+      <div class="ctl">
+        <div class="linha"><b style="flex:1">Osciloscópio lógico</b><button id="osc-fechar" title="Fechar">✕</button></div>
+        <div class="tit">Canais</div>
+        <div class="linha"><i style="background:#f5d90a"></i><select id="osc-c0"></select></div>
+        <div class="linha"><i style="background:#22d3ee"></i><select id="osc-c1"></select></div>
+        <div class="linha"><i style="background:#e879f9"></i><select id="osc-c2"></select></div>
+        <div class="linha"><i style="background:#60a5fa"></i><select id="osc-c3"></select></div>
+        <div class="tit">Horizontal</div>
+        <div class="linha"><select id="osc-base"></select></div>
+        <div class="tit">Trigger</div>
+        <div class="linha"><select id="osc-trig"></select><select id="osc-flanco" style="flex:0 0 50px"><option value="subida">↑</option><option value="descida">↓</option><option value="qualquer">↕</option></select></div>
+        <div class="linha"><button id="osc-run" class="sel" style="flex:1">Run/Stop</button><button id="osc-single" style="flex:1">Single</button></div>
+        <div class="linha"><button id="osc-cursores" style="flex:1" title="Cursores X1/X2: arrasta no ecrã">Cursores</button></div>
+        <div class="nota-osc" id="osc-nota"></div>
+      </div>
+      <div class="medidas" id="osc-medidas"></div>
     </div>
     <button class="mini" id="ter-abrir" title="Câmara térmica: temperatura de cada peça (regime permanente)">Câmara térmica</button>
     <div id="termica" hidden>
