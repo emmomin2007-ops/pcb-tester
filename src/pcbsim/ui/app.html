@@ -177,15 +177,24 @@
   #osc .estado-osc.run { color: #4ade80; } #osc .estado-osc.stop { color: #f87171; }
   #osc .ctl { grid-row: span 2; display: flex; flex-direction: column; gap: 5px; overflow: auto; }
   #osc .ctl .linha { display: flex; gap: 4px; align-items: center; }
+  #osc .ctl .linha[hidden] { display: none; }
   #osc .ctl select, #osc .ctl button { background: #2a2d35; color: #eee; border: 1px solid #444; border-radius: 4px; font: inherit; padding: 2px 4px; min-width: 0; }
   #osc .ctl select { flex: 1; }
   #osc .ctl button { cursor: pointer; }
   #osc .ctl button.sel { background: #f5d90a; color: #111; }
   #osc .ctl .tit { color: #888; text-transform: uppercase; letter-spacing: .06em; margin-top: 3px; }
   #osc .ctl i { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  #osc .ponta-osc { display: grid; grid-template-columns: 10px auto 1fr auto auto; gap: 5px; align-items: center; background: #1f2229; border: 1px solid #333;
+    border-radius: 4px; padding: 2px 4px; cursor: pointer; min-width: 0; }
+  #osc .ponta-osc.alvo { border-color: #f5d90a; box-shadow: inset 0 0 0 1px #f5d90a; }
+  #osc .ponta-osc b { font: 600 11px var(--mono); white-space: nowrap; }
+  #osc .ponta-osc span { font: 10px var(--mono); color: #999; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #osc .ponta-osc button { padding: 0 4px; font: 600 10px var(--mono); }
+  #osc .ponta-osc button.tirar { background: none; border: 0; color: #888; }
   #osc .medidas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 10px; }
   #osc .medidas div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #osc .nota-osc { color: #888; }
+  #osc .nota-osc.err { color: #f87171; }
   #ter-abrir.sel { color: var(--button-fg-light); background: #c2410c; }
   #termica { position: absolute; left: 12px; top: 10px; z-index: 3; background: rgba(12,12,16,.86); color: #eee; border-radius: 8px; padding: 8px 10px;
     font: 11px var(--mono); box-shadow: 0 4px 14px rgba(0,0,0,.35); width: 230px; }
@@ -268,11 +277,12 @@
       <div class="ecra"><canvas id="osc-ecra"></canvas><span class="estado-osc run" id="osc-estado">RUN</span></div>
       <div class="ctl">
         <div class="linha"><b style="flex:1">Osciloscópio</b><button id="osc-fechar" title="Fechar">✕</button></div>
-        <div class="tit">Canais</div>
-        <div class="linha"><i style="background:#f5d90a"></i><select id="osc-c0"></select></div>
-        <div class="linha"><i style="background:#22d3ee"></i><select id="osc-c1"></select></div>
-        <div class="linha"><i style="background:#e879f9"></i><select id="osc-c2"></select></div>
-        <div class="linha"><i style="background:#60a5fa"></i><select id="osc-c3"></select></div>
+        <div class="tit">Pontas</div>
+        <div class="ponta-osc" id="osc-c0" data-i="0" title="Carrega aqui e depois num pad da placa"><i style="background:#f5d90a"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
+        <div class="ponta-osc" id="osc-c1" data-i="1" title="Carrega aqui e depois num pad da placa"><i style="background:#22d3ee"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
+        <div class="ponta-osc" id="osc-c2" data-i="2" title="Carrega aqui e depois num pad da placa"><i style="background:#e879f9"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
+        <div class="ponta-osc" id="osc-c3" data-i="3" title="Carrega aqui e depois num pad da placa"><i style="background:#60a5fa"></i><b>—</b><span></span><button class="modo" title="Lógico (L), analógico com o ngspice (A) ou UART (U)" hidden></button><button class="tirar" title="Tirar a ponta" hidden>✕</button></div>
+        <div class="nota-osc" id="osc-dica"></div>
         <div class="tit">Horizontal</div>
         <div class="linha"><select id="osc-base"></select></div>
         <div class="tit">Trigger</div>

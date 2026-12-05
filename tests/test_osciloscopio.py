@@ -1,6 +1,7 @@
 """Osciloscópio lógico (osciloscopio.py): flancos, trigger, medições, UART e o pedido da janela."""
 
 import json
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -83,3 +84,36 @@ def test_simulacao_regista_e_a_janela_le():
     assert {"id": "GPIO2", "net": "LED_STATUS"} in d["disponiveis"] and "uart" in ids
     # Depois dos digitais, as nets para os canais analógicos (co-simulação com o ngspice).
     assert ids.index("uart") < ids.index("V:LED_STATUS")
+
+
+def test_ponta_num_pad_como_no_multimetro():
+    """A ponta do osciloscópio escolhe-se como a do multímetro: REF.pino de um pad."""
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    sim.runner = _RunnerFalso()
+    # Pad numa net de um GPIO: lógico (o GPIO2) e analógico na mesma net; começa no lógico.
+    p = osciloscopio.ponta(sim, "R1.1")
+    assert p["net"] == "LED_STATUS" and p["canais"]["logico"] == "GPIO2" and p["canais"]["uart"] is None
+    assert p["canais"]["analogico"] == "V:LED_STATUS" and p["padrao"] == "GPIO2"
+    # Do outro lado da resistência já não há GPIO: só o analógico.
+    p = osciloscopio.ponta(sim, "R1.2")
+    assert p["canais"]["logico"] is None and p["padrao"] == "V:Net-(D1-A)"
+    # No pino do TX da UART0 (GPIO1 no ESP32), a UART descodificada.
+    p = osciloscopio.ponta(sim, "U1.35")
+    assert p["canais"]["logico"] == "GPIO1" and p["padrao"] == "uart"
+    with pytest.raises(osciloscopio.ErroPonta, match="massa"):
+        osciloscopio.ponta(sim, "D1.1")
+    with pytest.raises(osciloscopio.ErroPonta, match="Não encontro"):
+        osciloscopio.ponta(sim, "X9.1")
+    httpd = serve(sim, port=0)
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/osciloscopio/ponta"
+        req = urllib.request.Request(url, json.dumps({"ponta": "R1.1"}).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as r:
+            assert json.loads(r.read())["canais"]["logico"] == "GPIO2"
+        req = urllib.request.Request(url, json.dumps({"ponta": "D1.1"}).encode(), {"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 400 and "massa" in json.loads(e.value.read())["erro"]
+    finally:
+        httpd.shutdown()

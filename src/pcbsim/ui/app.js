@@ -1650,7 +1650,7 @@ renderer.domElement.addEventListener("pointerleave", () => (tip.style.display = 
 let premido = null;
 renderer.domElement.addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
-  if (mm.aberto) return; // com o multímetro, carregar põe a ponta (ver Multímetro)
+  if (quemPoePontas()) return; // com o multímetro ou o osciloscópio a pôr pontas, carregar põe a ponta (ver Pontas)
   const r = renderer.domElement.getBoundingClientRect();
   mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
@@ -1673,7 +1673,7 @@ window.addEventListener("pointerup", () => {
 // ---------------------------------------------------------------------------
 // Multímetro: pontas nos pads da placa, leitura pelo servidor (POST /medir)
 
-const mm = { aberto: false, modo: "v", vermelha: null, preta: null, ref: null, alvo: "vermelha", pads: [], marcas: {}, t: null, down: null };
+const mm = { aberto: false, modo: "v", vermelha: null, preta: null, ref: null, alvo: "vermelha", pads: [], marcas: {}, t: null };
 const MM_MODOS = { v: "V⎓", a: "A", ohm: "Ω", continuidade: "•))", diodo: "▶|" };
 
 function mmPads(pcb) {
@@ -1687,10 +1687,8 @@ function mmPads(pcb) {
   }
 }
 
-function mmMarca(qual, pad) {
-  if (mm.marcas[qual]) { root.remove(mm.marcas[qual]); mm.marcas[qual] = null; }
-  if (!pad) return;
-  const cor = qual === "vermelha" ? 0xd3271d : 0x111111;
+// Uma ponta (do multímetro ou do osciloscópio) espetada num pad, com o cabo da cor `cor`.
+function marcaPonta(cor, pad) {
   const g = new THREE.Group();
   const ponta = new THREE.Mesh(new THREE.ConeGeometry(0.35, 2.2, 16), new THREE.MeshStandardMaterial({ color: 0xcccccc, metalness: 0.9, roughness: 0.2 }));
   ponta.rotation.x = Math.PI; ponta.position.y = 1.1;
@@ -1702,19 +1700,26 @@ function mmMarca(qual, pad) {
   g.position.set(pad.x, y, pad.y);
   if (!pad.topo) g.rotation.x = Math.PI;
   root.add(g);
-  mm.marcas[qual] = g;
+  return g;
 }
 
-function mmPadMaisPerto(ev) {
+function mmMarca(qual, pad) {
+  if (mm.marcas[qual]) { root.remove(mm.marcas[qual]); mm.marcas[qual] = null; }
+  if (pad) mm.marcas[qual] = marcaPonta(qual === "vermelha" ? 0xd3271d : 0x111111, pad);
+}
+
+// O pad onde se carregou (o mais perto do ponto da peça; `porPeca`: só os pads dessa peça).
+function padMaisPerto(ev, porPeca) {
   const r = renderer.domElement.getBoundingClientRect();
   mouse.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(mouse, camera);
-  const hits = ray.intersectObjects(root.children, true).filter((h) => !Object.values(mm.marcas).some((m) => m && m.getObjectById(h.object.id)));
+  const marcas = [...Object.values(mm.marcas), ...osc.marcas].filter(Boolean);
+  const hits = ray.intersectObjects(root.children, true).filter((h) => !marcas.some((m) => m.getObjectById(h.object.id)));
   const hit = hits[0];
   if (!hit) return null;
   const p = root.worldToLocal(hit.point.clone());
   const ref = (() => { for (let o = hit.object; o; o = o.parent) if (o.userData && o.userData.ref) return o.userData.ref; return null; })();
-  const lista = ref && mm.modo !== "a" ? mm.pads.filter((q) => q.ref === ref) : mm.pads;
+  const lista = ref && porPeca ? mm.pads.filter((q) => q.ref === ref) : mm.pads;
   let melhor = null, dmin = Infinity;
   for (const q of lista) {
     const d = Math.hypot(q.x - p.x, q.y - p.z) - q.r;
@@ -1768,6 +1773,7 @@ async function mmLer() {
 
 function mmAbrir(on) {
   mm.aberto = on;
+  if (on) pontasPara = "mm";
   $("multimetro").hidden = !on;
   $("mm-abrir").classList.toggle("sel", on);
   clearInterval(mm.t);
@@ -1779,20 +1785,34 @@ function mmAbrir(on) {
 $("mm-abrir").addEventListener("click", () => mmAbrir(!mm.aberto));
 $("mm-fechar").addEventListener("click", () => mmAbrir(false));
 document.querySelectorAll("#mm-modos button").forEach((b) => b.addEventListener("click", () => mmModo(b.dataset.m)));
-$("mm-vermelha").addEventListener("click", () => { mm.alvo = "vermelha"; mmMostrarPonta("vermelha"); });
+$("mm-vermelha").addEventListener("click", () => { pontasPara = "mm"; mm.alvo = "vermelha"; mmMostrarPonta("vermelha"); });
 $("mm-preta").addEventListener("click", () => {
+  pontasPara = "mm";
   if (mm.alvo === "preta" && mm.preta) { mm.preta = null; mmMarca("preta", null); mm.alvo = "vermelha"; mmLer(); } // segundo clique: volta à massa
   else mm.alvo = "preta";
   mmMostrarPonta("preta");
 });
-// Um clique (sem arrastar) põe a ponta; arrastar continua a rodar a placa.
-renderer.domElement.addEventListener("pointerdown", (ev) => { if (mm.aberto && ev.button === 0) mm.down = [ev.clientX, ev.clientY]; });
+// ---------------------------------------------------------------------------
+// Pontas: o multímetro e o osciloscópio escolhem a net da mesma maneira, carregando num
+// pad da placa. Um clique (sem arrastar) põe a ponta; arrastar continua a rodar a placa.
+// Com os dois abertos, as pontas vão para o último em que se carregou.
+
+let pontasPara = null; // "mm" | "osc"
+let pontaDown = null;
+function quemPoePontas() {
+  const oscQuer = osc.aberto && osc.alvo != null;
+  if (oscQuer && (pontasPara === "osc" || !mm.aberto)) return "osc";
+  return mm.aberto ? "mm" : null;
+}
+renderer.domElement.addEventListener("pointerdown", (ev) => { pontaDown = quemPoePontas() && ev.button === 0 ? [ev.clientX, ev.clientY] : null; });
 renderer.domElement.addEventListener("pointerup", (ev) => {
-  if (!mm.aberto || !mm.down || ev.button !== 0) return;
-  const [x0, y0] = mm.down;
-  mm.down = null;
+  const quem = quemPoePontas();
+  if (!quem || !pontaDown || ev.button !== 0) return;
+  const [x0, y0] = pontaDown;
+  pontaDown = null;
   if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 4) return;
-  const got = mmPadMaisPerto(ev);
+  if (quem === "osc") { const got = padMaisPerto(ev, true); if (got && got.pad) oscPorPonta(osc.alvo, got.pad); return; }
+  const got = padMaisPerto(ev, mm.modo !== "a");
   if (!got) return;
   if (mm.modo === "a") {
     if (!got.ref) return;
@@ -1944,7 +1964,10 @@ $("ter-amb").addEventListener("change", terLer);
 
 const OSC_CORES = ["#f5d90a", "#22d3ee", "#e879f9", "#60a5fa"];
 const OSC_BASES = [1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1, 2, 5];
-const osc = { aberto: false, run: true, single: false, t: null, dados: null, cursores: false, x1: 0.3, x2: 0.7, arrastar: null, iniciado: false };
+// pontas[i]: { pad, ponta: "REF.pino", net, canais: {logico, uart, analogico}, modo } (POST /osciloscopio/ponta)
+const osc = { aberto: false, run: true, single: false, t: null, dados: null, cursores: false, x1: 0.3, x2: 0.7, arrastar: null,
+  pontas: [null, null, null, null], marcas: [null, null, null, null], alvo: 0, erro: "" };
+const OSC_MODOS = { logico: "L", analogico: "A", uart: "U" };
 
 function oscTempo(s) {
   const a = Math.abs(s);
@@ -1971,34 +1994,64 @@ function oscVolt(v) {
 }
 function oscNome(id) { return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
-function oscPreencher(disp) {
-  const atual = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
-  const op = (d, rot) => `<option value="${d.id}">${rot(d)}</option>`;
-  const dig = disp.filter((d) => !d.analogico), ana = disp.filter((d) => d.analogico);
-  const lista = (rot) => `<optgroup label="Lógicos">${dig.map((d) => op(d, rot)).join("")}</optgroup>` +
-    (ana.length ? `<optgroup label="Analógicos (ngspice)">${ana.map((d) => op(d, rot)).join("")}</optgroup>` : "");
-  const opts = '<option value="">—</option>' + lista((d) => d.analogico ? `V · ${d.net}` : `${oscNome(d.id)} · ${d.net}`);
-  for (let i = 0; i < 4; i++) { $("osc-c" + i).innerHTML = opts; $("osc-c" + i).value = atual[i] || ""; }
-  const tr = $("osc-trig").value;
-  $("osc-trig").innerHTML = '<option value="">Auto (sem trigger)</option>' + lista((d) => d.analogico ? `V · ${d.net}` : oscNome(d.id));
-  $("osc-trig").value = tr;
-  $("osc-nivel-l").hidden = !tr.startsWith("V:");
-  if (!osc.iniciado) { // primeiro canal: o primeiro GPIO com periférico, se houver
-    const comPerif = [...states.values()].filter((c) => c.gpio >= 0).map((c) => "GPIO" + c.gpio);
-    const prim = disp.find((d) => comPerif.includes(d.id)) || disp[0];
-    if (prim) { $("osc-c0").value = prim.id; $("osc-trig").value = prim.id; }
-    if (disp.some((d) => d.id === "uart")) $("osc-c1").value = "uart";
-    osc.iniciado = true;
+function oscCanal(i) { const p = osc.pontas[i]; return p ? p.canais[p.modo] || "" : ""; }
+function oscCanalTrigger() { const v = $("osc-trig").value; return v === "" ? "" : oscCanal(+v); }
+
+function oscMostrarPontas() {
+  for (let i = 0; i < 4; i++) {
+    const el = $("osc-c" + i), p = osc.pontas[i];
+    el.classList.toggle("alvo", osc.alvo === i);
+    el.querySelector("b").textContent = p ? p.ponta : "—";
+    el.querySelector("span").textContent = p ? p.net : "";
+    const modos = p ? Object.keys(OSC_MODOS).filter((m) => p.canais[m]) : [];
+    const bm = el.querySelector("button.modo");
+    bm.hidden = modos.length < 2;
+    bm.textContent = p ? OSC_MODOS[p.modo] : "";
+    el.querySelector("button.tirar").hidden = !p;
   }
+  const tr = $("osc-trig").value;
+  $("osc-trig").innerHTML = '<option value="">Auto (sem trigger)</option>' +
+    [0, 1, 2, 3].filter((i) => oscCanal(i)).map((i) => `<option value="${i}">${i + 1} · ${oscNome(oscCanal(i))}</option>`).join("");
+  $("osc-trig").value = oscCanal(+tr) ? tr : "";
+  $("osc-nivel-l").hidden = !oscCanalTrigger().startsWith("V:");
+  $("osc-dica").className = "nota-osc" + (osc.erro ? " err" : "");
+  $("osc-dica").textContent = osc.erro || (osc.alvo != null ? `Carrega num pad da placa para pôr a ponta ${osc.alvo + 1}.` : "");
 }
+
+async function oscPorPonta(i, pad) {
+  const alvo = `${pad.ref}.${pad.n}`;
+  try {
+    const r = await fetch("/osciloscopio/ponta", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ponta: alvo }) });
+    const d = await r.json();
+    if (!r.ok) { osc.erro = d.erro || "erro"; oscMostrarPontas(); return; }
+    osc.erro = "";
+    const antes = osc.pontas[i], primeira = !osc.pontas.some(Boolean);
+    // Mantém o modo que se escolheu (lógico/analógico) se a nova net também o tiver.
+    const modo = antes && d.canais[antes.modo] ? antes.modo : Object.keys(OSC_MODOS).find((m) => d.canais[m] === d.padrao);
+    osc.pontas[i] = { pad: { ...pad }, ponta: alvo, net: d.net, canais: d.canais, modo };
+    oscMarca(i);
+    osc.alvo = null; // até se carregar noutra ponta, os cliques voltam aos botões da placa
+    if (primeira) { oscMostrarPontas(); $("osc-trig").value = String(i); } // a primeira ponta faz de trigger
+    oscMostrarPontas();
+    oscMudou();
+  } catch (e) { /* a janela pode estar a mudar de fase */ }
+}
+
+function oscMarca(i) {
+  if (osc.marcas[i]) { root.remove(osc.marcas[i]); osc.marcas[i] = null; }
+  const p = osc.pontas[i];
+  if (p && osc.aberto) osc.marcas[i] = marcaPonta(new THREE.Color(OSC_CORES[i]).getHex(), p.pad);
+}
+
+function oscMudou() { osc.dados = osc.run ? osc.dados : null; oscLer(); oscDesenhar(); }
 
 async function oscLer() {
   if (!osc.aberto || (!osc.run && osc.dados)) return;
-  const canais = [0, 1, 2, 3].map((i) => $("osc-c" + i).value).filter(Boolean);
+  const canais = [...new Set([0, 1, 2, 3].map(oscCanal).filter(Boolean))];
   const base = parseFloat($("osc-base").value);
   const corpo = { canais, janela_s: base * 10 };
-  if ($("osc-trig").value) {
-    corpo.trigger = { canal: $("osc-trig").value, flanco: $("osc-flanco").value, posicao: 0.5 };
+  if (oscCanalTrigger()) {
+    corpo.trigger = { canal: oscCanalTrigger(), flanco: $("osc-flanco").value, posicao: 0.5 };
     const nv = parseFloat(($("osc-nivel").value || "").replace(",", "."));
     if (!isNaN(nv)) corpo.trigger.nivel = nv;
   }
@@ -2006,7 +2059,6 @@ async function oscLer() {
     const r = await fetch("/osciloscopio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
     if (!r.ok) return;
     const d = await r.json();
-    if (!$("osc-c0").options.length || $("osc-c0").options.length !== d.disponiveis.length + 1) oscPreencher(d.disponiveis);
     if (osc.single && d.disparo == null) return; // à espera do trigger
     osc.dados = d;
     if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
@@ -2047,7 +2099,7 @@ function oscDesenhar() {
   g.beginPath(); g.moveTo(W / 2 + 0.5, 0); g.lineTo(W / 2 + 0.5, H); g.stroke();
   if (!d) return;
   const t0 = d.t0, t1 = d.t1, X = (t) => ((t - t0) / (t1 - t0)) * W;
-  const sel = [0, 1, 2, 3].map((i) => $("osc-c" + i).value);
+  const sel = [0, 1, 2, 3].map(oscCanal);
   const faixa = H / 4;
   sel.forEach((nome, i) => {
     if (!nome || !d.canais[nome]) return;
@@ -2064,7 +2116,7 @@ function oscDesenhar() {
       c.pontos.forEach(([t, v], k) => { const x = X(t), y = Yv(v); if (k) g.lineTo(x, y); else g.moveTo(x, y); });
       g.stroke();
       g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
-      g.fillText(`${i + 1} ${oscNome(nome)}  ${oscVolt(lo)} … ${oscVolt(hi)}`, 4, faixa * i + 12);
+      g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}  ${oscVolt(lo)} … ${oscVolt(hi)}`, 4, faixa * i + 12);
       return;
     }
     const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
@@ -2081,7 +2133,7 @@ function oscDesenhar() {
     g.lineTo(W, Y(v));
     g.stroke();
     g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
-    g.fillText(`${i + 1} ${nome === "uart" ? "UART" : nome}`, 4, faixa * i + 12);
+    g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}`, 4, faixa * i + 12);
     // bytes da UART por cima do traço
     for (const [a, b, byte] of c.bytes || []) {
       const xa = X(a), xb = X(b);
@@ -2136,7 +2188,13 @@ function oscAbrir(on) {
   $("osc").hidden = !on;
   $("osc-abrir").classList.toggle("sel", on);
   clearInterval(osc.t);
-  if (on) { osc.t = setInterval(oscLer, 200); osc.dados = null; oscLer(); }
+  if (on) {
+    pontasPara = "osc";
+    if (!osc.pontas.some(Boolean)) osc.alvo = 0; // sem pontas: o primeiro clique num pad põe a ponta 1
+    osc.t = setInterval(oscLer, 200); osc.dados = null; oscLer();
+  }
+  for (let i = 0; i < 4; i++) oscMarca(i);
+  oscMostrarPontas();
 }
 $("osc-base").innerHTML = OSC_BASES.map((b) => `<option value="${b}">${oscTempo(b)}/div</option>`).join("");
 $("osc-base").value = "0.1";
@@ -2145,8 +2203,27 @@ $("osc-fechar").addEventListener("click", () => oscAbrir(false));
 $("osc-run").addEventListener("click", () => { osc.run = !osc.run; osc.single = false; oscEstado(); oscLer(); });
 $("osc-single").addEventListener("click", () => { osc.single = true; osc.run = true; oscEstado(); });
 $("osc-cursores").addEventListener("click", () => { osc.cursores = !osc.cursores; $("osc-cursores").classList.toggle("sel", osc.cursores); oscDesenhar(); });
-$("osc-trig").addEventListener("change", () => ($("osc-nivel-l").hidden = !$("osc-trig").value.startsWith("V:")));
-for (const id of ["osc-c0", "osc-c1", "osc-c2", "osc-c3", "osc-base", "osc-trig", "osc-flanco", "osc-nivel"]) $(id).addEventListener("change", () => { osc.dados = osc.run ? osc.dados : null; oscLer(); oscDesenhar(); });
+$("osc-trig").addEventListener("change", () => ($("osc-nivel-l").hidden = !oscCanalTrigger().startsWith("V:")));
+for (const id of ["osc-base", "osc-trig", "osc-flanco", "osc-nivel"]) $(id).addEventListener("change", oscMudou);
+for (let i = 0; i < 4; i++) {
+  const el = $("osc-c" + i);
+  el.addEventListener("click", (ev) => {
+    if (ev.target.closest("button")) return;
+    osc.alvo = osc.alvo === i && quemPoePontas() === "osc" ? null : i; // segundo clique: deixa de pôr pontas
+    pontasPara = "osc";
+    osc.erro = "";
+    oscMostrarPontas();
+  });
+  el.querySelector("button.modo").addEventListener("click", () => {
+    const p = osc.pontas[i], modos = Object.keys(OSC_MODOS).filter((m) => p.canais[m]);
+    p.modo = modos[(modos.indexOf(p.modo) + 1) % modos.length];
+    oscMostrarPontas(); oscMudou();
+  });
+  el.querySelector("button.tirar").addEventListener("click", () => {
+    osc.pontas[i] = null; oscMarca(i); osc.alvo = i; pontasPara = "osc";
+    oscMostrarPontas(); oscMudou();
+  });
+}
 $("osc-ecra").addEventListener("pointerdown", (ev) => {
   if (!osc.cursores) return;
   const r = ev.target.getBoundingClientRect(), k = (ev.clientX - r.left) / r.width;
