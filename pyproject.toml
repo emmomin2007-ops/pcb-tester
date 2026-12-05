@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcbsim"
-version = "0.0.1"
+version = "0.1.0"
 description = "Simulador de PCBs: importa KiCad, compila o firmware e corre a placa virtual"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

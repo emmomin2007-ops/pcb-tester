@@ -1,6 +1,6 @@
 name: Erro
 description: Algo não funciona como devia (bug report)
-labels: ["erro"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:

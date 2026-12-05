@@ -1,6 +1,6 @@
 name: Peça ou periférico novo
 description: Pedir (ou propor) uma ficha para a biblioteca de peças ou o catálogo de periféricos
-labels: ["biblioteca"]
+labels: ["enhancement"]
 body:
   - type: dropdown
     id: tipo
