@@ -157,3 +157,15 @@ def test_criar_sem_firmware(reles, capsys):
     texto = (reles / "reles.pcb_sim").read_text(encoding="utf-8")
     assert "não encontrei o firmware" in capsys.readouterr().out
     assert 'esquematico = "reles-4-canais.kicad_sch"' in texto
+
+
+def test_criar_liga_so_a_fonte_principal():
+    from pcbsim.board import Ambiente, Periferico
+
+    def fonte(ref, v):
+        return Periferico("fonte", ref, -1, "", f"/{v}V", {"nome": ref, "net": f"/{v}V", "tensao_v": v, "corrente_max_a": 1.0},
+                          local="externo", conector=f"{ref}.1")
+
+    amb = Ambiente(None, [fonte("J4", 3.3), fonte("J1", 12.0), fonte("J3", 5.0)], [])
+    ligado = {e["id"]: e["ligado"] for e in projeto_sim.externos_para_criar(amb)}
+    assert ligado == {"J4": False, "J1": True, "J3": False}

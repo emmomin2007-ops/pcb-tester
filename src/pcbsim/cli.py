@@ -426,7 +426,7 @@ def cmd_criar(args) -> int:
         raise SystemExit(f"{cfg.caminho} já existe (usa --substituir para o reescrever)")
     nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
     amb, _, _ = build_environment(nl, sch, pcb is not None, cfg, pcb)
-    cfg.externos = projeto_sim.externos_atuais(amb)
+    cfg.externos = projeto_sim.externos_para_criar(amb)
     print(f"Criado {projeto_sim.guardar(cfg)} com {len(cfg.externos)} periférico(s) externo(s).")
     _indexar(nl, sch, amb)
     return 0

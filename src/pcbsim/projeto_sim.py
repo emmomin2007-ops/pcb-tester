@@ -688,6 +688,25 @@ def externos_atuais(amb: Ambiente, completo: bool = False) -> list[dict]:
     return out
 
 
+def externos_para_criar(amb: Ambiente) -> list[dict]:
+    """Os [[externo]] de um .pcb_sim novo: os encontrados, com uma só fonte ligada.
+
+    Uma placa com várias entradas de alimentação (12 V no conector principal, USB, o
+    3V3 da ficha de programação...) arranca com todas ligadas ao mesmo tempo, e a de
+    tensão mais baixa alimenta o MCU por cima dos reguladores, que ficam sem carga.
+    Fica ligada a de tensão mais alta (a entrada principal); as outras ficam no
+    ficheiro com `ligado = false`, para se ligarem na janela.
+    """
+    out = externos_atuais(amb)
+    fontes = [e for e in out if e.get("tipo") in ALIMENTACAO]
+    if len(fontes) > 1:
+        principal = max(fontes, key=lambda e: float((e.get("parametros") or {}).get("tensao_v") or 0.0))
+        for e in fontes:
+            if e is not principal:
+                e["ligado"] = False
+    return out
+
+
 def conectores(nl: Netlist, mcu: Mcu | None) -> list[dict]:
     """Pinos dos conectores da placa, para escolher onde ligar um periférico."""
     out = []

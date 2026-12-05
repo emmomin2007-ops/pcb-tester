@@ -216,7 +216,7 @@ class Espaco:
                 amb, ver, _ = cli.build_environment(nl, sch, pcb is not None, cfg, pcb)
             except (kicad.KicadError, SystemExit) as e:
                 raise ErroEspaco(f"não consegui ler o projeto KiCad: {e}")
-            cfg.externos = projeto_sim.externos_atuais(amb)
+            cfg.externos = projeto_sim.externos_para_criar(amb)
             resumo = resumo_de(nl, amb, ver)
         resumo.update(resumo_rapido(cfg))
         destino.mkdir(parents=True, exist_ok=False)

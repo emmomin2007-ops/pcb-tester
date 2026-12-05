@@ -276,7 +276,7 @@ def t_criar_pcb_sim(a: dict) -> str:
         raise ErroFerramenta(f"{cfg.caminho} já existe: lê-o com ler_pcb_sim, ou passa substituir=true")
     nl = kicad.load(sch)
     amb, _, _ = build_environment(nl, sch, pcb is not None, cfg, pcb)
-    cfg.externos = projeto_sim.externos_atuais(amb)
+    cfg.externos = projeto_sim.externos_para_criar(amb)
     f = projeto_sim.guardar(cfg)
     from . import componentes
 
