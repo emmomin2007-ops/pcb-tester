@@ -24,22 +24,38 @@ hdiutil attach ~/Downloads/PCBSim-*.dmg
 ```
 
 ```sh
-rm -rf /Applications/PCBSim.app && ditto "/Volumes/PCBSim "*/PCBSim.app /Applications/PCBSim.app && hdiutil detach "/Volumes/PCBSim "*
+rm -rf /Applications/PCBSim.app && ditto --noqtn "/Volumes/PCBSim "*/PCBSim.app /Applications/PCBSim.app && hdiutil detach "/Volumes/PCBSim "*
 ```
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/PCBSim.app && open /Applications/PCBSim.app
 ```
 
-Sem o `xattr`, o macOS segura a app antes de ela correr qualquer código (a app
-descarregada no Safari fica em quarentena e só tem assinatura ad hoc): fica a
-saltar na Dock, não abre janela e não escreve nada em
-`~/Library/Logs/pcbsim/pcbsim.log`. Se isso já aconteceu, fecha a cópia presa
-antes de correr o `xattr`:
+O `--noqtn` e o `xattr` tiram a marca de quarentena que o Safari põe no .dmg. Sem
+eles, o macOS segura a app antes de ela correr qualquer código (só tem assinatura
+ad hoc): fica a saltar na Dock, não abre janela e não escreve nada em
+`~/Library/Logs/pcbsim/pcbsim.log`.
+
+Se a app já foi aberta com a quarentena (por exemplo, arrastada no Finder e aberta
+com duplo clique), tirar a quarentena depois não chega. No macOS 27.2.1 o bloqueio
+ficou preso ao caminho `/Applications/PCBSim.app`: o processo ficava parado no
+`_dyld_start`, a 0 % de CPU, mesmo com uma cópia nova e sem quarentena nesse sítio,
+e os mesmos ficheiros arrancavam noutra pasta, com o mesmo nome. Nesse caso,
+instala-a na pasta Aplicações do utilizador e apaga a de `/Applications`:
 
 ```sh
 pkill -x PCBSim
 ```
+
+```sh
+mkdir -p ~/Applications && ditto --noqtn "/Volumes/PCBSim "*/PCBSim.app ~/Applications/PCBSim.app && open ~/Applications/PCBSim.app
+```
+
+```sh
+rm -rf /Applications/PCBSim.app
+```
+
+Por confirmar: se reiniciar o Mac limpa o bloqueio de `/Applications/PCBSim.app`.
 
 Num .dmg anterior a 5 dez 2026, o `xattr` dá `Permission denied` no arduino-cli e
 nos modelos do ngspice (vinham só de leitura) e deixa-os em quarentena, bloqueados

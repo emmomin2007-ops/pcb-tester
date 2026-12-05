@@ -14,9 +14,14 @@ deixa arrancar: fica a saltar na Dock e não abre janela nenhuma.
 
    open /Applications/PCBSim.app
 
-Se já a tentaste abrir e ficou a saltar na Dock, fecha essa cópia antes do
-passo 2:
+Se já a abriste antes do passo 2 e ficou a saltar na Dock, tirar a quarentena
+já não chega: o macOS continua a bloquear a app nesse sítio, mesmo copiada de
+novo. Fecha-a, apaga-a e instala-a na pasta Aplicações do teu utilizador:
 
    pkill -x PCBSim
+   rm -rf /Applications/PCBSim.app
+   mkdir -p ~/Applications
+   ditto --noqtn "/Volumes/PCBSim @VERSAO@/PCBSim.app" ~/Applications/PCBSim.app
+   open ~/Applications/PCBSim.app
 
 Mais informação em docs/app-mac.md, no repositório.

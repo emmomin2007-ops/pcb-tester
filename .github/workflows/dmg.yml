@@ -134,10 +134,14 @@ jobs:
           open /Applications/PCBSim.app
           \`\`\`
 
-          Sem isto, o macOS segura a app antes de ela arrancar: fica a saltar na Dock e não abre janela. Se já aconteceu, fecha essa cópia antes do \`xattr\`:
+          Sem isto, o macOS segura a app antes de ela arrancar: fica a saltar na Dock e não abre janela. Se já aconteceu, tirar a quarentena depois não chega, porque o macOS continua a bloquear esse sítio: fecha-a, apaga-a e instala-a em \`~/Applications\`:
 
           \`\`\`sh
-          pkill -x PCBSim
+          pkill -x PCBSim && rm -rf /Applications/PCBSim.app
+          \`\`\`
+
+          \`\`\`sh
+          mkdir -p ~/Applications && ditto --noqtn "/Volumes/PCBSim $VERSAO/PCBSim.app" ~/Applications/PCBSim.app && open ~/Applications/PCBSim.app
           \`\`\`
 
           Os mesmos passos estão no \`LEIA-ME antes de abrir.txt\` dentro do .dmg.
