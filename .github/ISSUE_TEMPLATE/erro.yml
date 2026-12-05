@@ -1,0 +1,66 @@
+name: Erro
+description: Algo não funciona como devia (bug report)
+labels: ["erro"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por relatar! Issues em inglês também são bem-vindas.
+  - type: textarea
+    id: o-que
+    attributes:
+      label: O que aconteceu
+      description: O que fizeste, o que esperavas e o que aconteceu.
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como reproduzir
+      description: Comando (`pcbsim ...`) ou passos na janela. Se puderes, junta um projeto KiCad e firmware mínimos.
+      placeholder: |
+        1. pcbsim simular examples/blink
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do pcbsim
+      description: "`pcbsim --version`, o commit, ou a versão da app."
+    validations:
+      required: true
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: Sistema
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Windows
+        - Outro
+    validations:
+      required: true
+  - type: dropdown
+    id: mcu
+    attributes:
+      label: MCU
+      options:
+        - ESP32
+        - ESP32-S3
+        - Não se aplica
+  - type: dropdown
+    id: qemu
+    attributes:
+      label: QEMU
+      options:
+        - Com o patch do pcbsim (pcbsim instalar-qemu --compilar)
+        - O oficial da Espressif
+        - Não sei / não se aplica
+  - type: textarea
+    id: registo
+    attributes:
+      label: Saída / registo
+      description: Mensagens de erro, saída do terminal ou do Monitor série.
+      render: text

@@ -1,5 +1,26 @@
 # pcb-tester
 
+[![testes](https://github.com/rafaelandresmaio2005-ui/pcb-tester/actions/workflows/testes.yml/badge.svg)](https://github.com/rafaelandresmaio2005-ui/pcb-tester/actions/workflows/testes.yml)
+[![Licença: AGPL-3.0](https://img.shields.io/badge/licen%C3%A7a-AGPL--3.0-blue.svg)](LICENSE)
+[![Plataforma: macOS Apple Silicon](https://img.shields.io/badge/plataforma-macOS%20Apple%20Silicon-lightgrey.svg)](docs/app-mac.md)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+
+> **Atualmente só macOS (Apple Silicon).** Os testes que não precisam do QEMU
+> também correm em Linux (é onde corre o CI), mas a app e o QEMU com o patch só
+> estão preparados para o Mac. Suporte a Linux está no [ROADMAP](ROADMAP.md).
+
+**In English.** pcb-tester (`pcbsim`) is a PCB simulator that runs the *real*
+ESP32 / ESP32-S3 firmware of a board on Espressif's QEMU, before you order it. It
+imports a KiCad project, builds the firmware with PlatformIO, and shows the
+physical board in 3D in a native window, with off-board peripherals in a side
+panel. Connectivity comes from the copper of the PCB (not the schematic) and each
+part has a DC electrical model, so a missing trace or a wrong resistor makes the
+simulated board fail. An AI assistant can set up the simulation through an MCP
+server, but the simulation itself never calls the AI. The rest of the
+documentation is in European Portuguese.
+
+![A placa de 4 relés no separador Simular, com o multímetro](docs/imagens/simular-multimetro.png)
+
 Simulador de PCBs com o firmware real do MCU, para verificar uma placa antes de a
 encomendar. Importa o projeto KiCad, compila o projeto do microcontrolador, corre-o
 no QEMU da Espressif e mostra a placa física em 3D numa janela própria, com os
@@ -7,11 +28,12 @@ periféricos externos num painel. As ligações vêm do cobre da PCB e cada comp
 tem um modelo elétrico DC: uma pista em falta ou um valor errado fazem a placa
 falhar. A IA só prepara o ambiente (via MCP); a simulação corre sem IA.
 
-Plano completo: https://claude.ai/artifact/WwpER242BZ8ugm4CEXf3dP
+O que vem a seguir está no [ROADMAP](ROADMAP.md). Para contribuir, ver
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Estado
 
-Ferramenta interna, só macOS (Apple Silicon). Simula placas com **ESP32** e
+Em desenvolvimento, só macOS (Apple Silicon). Simula placas com **ESP32** e
 **ESP32-S3** e já corre o firmware real da placa de pré-carga ELP Precharge
 (EV02). A IA só prepara o `.pcb_sim` pelo servidor MCP; a simulação corre sem ela.
 
@@ -262,6 +284,8 @@ pcbsim perifericos                          # o catálogo, por categoria
 
 ## Desenvolvimento
 
+Como preparar o ambiente, correr os testes e abrir um PR: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ```sh
 pytest                       # testes
 graphify update .            # grafo do código em graphify-out/ (sem IA)
@@ -381,6 +405,16 @@ ou, para um analógico, `--entrada J3.1=2.5@2` (volts).
 
 - A interface usa código do [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer)
   (**AGPL-3.0**) em `src/pcbsim/ui/orca/`: a lista e a licença estão em
-  `src/pcbsim/ui/orca/ORIGEM.md`. Para uso interno nada muda; quem receber a app tem de
-  receber também o código do pcbsim sob a AGPL-3.0.
+  `src/pcbsim/ui/orca/ORIGEM.md`. Por isso o pcbsim inteiro é
+  AGPL-3.0-or-later: quem distribuir a app tem de dar também o código-fonte.
 - three.js, occt-import-js e OCCT em `src/pcbsim/ui/vendor/` (licenças na mesma pasta).
+- O patch ao QEMU (`src/pcbsim/qemu_patches/`) é uma alteração ao QEMU e fica sob a
+  licença do QEMU, **GPL-2.0-or-later**.
+- `examples/reles-4-canais/` é um projeto aberto de terceiros (CERN-OHL-P, ver
+  `ORIGEM.md` e `LICENSE` nessa pasta).
+
+## Licença
+
+O pcbsim é software livre sob a **GNU Affero General Public License v3.0 ou
+posterior** ([LICENSE](LICENSE)), porque inclui código do OrcaSlicer (AGPL-3.0). As
+exceções estão em [Código de terceiros](#código-de-terceiros).

@@ -1,0 +1,26 @@
+name: Pedido de funcionalidade
+description: Uma ideia ou melhoria (feature request)
+labels: ["melhoria"]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Que problema resolve
+      description: O que queres testar na tua placa e hoje não dá.
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Proposta
+      description: Como imaginas que funcione (na janela, no `.pcb_sim`, no MCP...).
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas que consideraste
+  - type: checkboxes
+    id: ajuda
+    attributes:
+      label: Contribuir
+      options:
+        - label: Posso ajudar a implementar isto
