@@ -43,9 +43,11 @@ Os valores vêm da datasheet, não de memória. A IA lê-a com as ferramentas MC
 `procurar_componente` e `ler_datasheet` (índice local em `~/.pcbsim/componentes`,
 ver `src/pcbsim/componentes.py`).
 
-Ordem de procura: biblioteca do projeto (`<projeto>/pcbsim-biblioteca/`), a do
+Ordem de procura: as fichas `[[peca]]` do próprio `.pcb_sim`, a biblioteca do projeto
+(`pcbsim-biblioteca/` ao lado do `.pcb_sim` e ao lado do esquemático), a do
 utilizador (`~/.pcbsim/biblioteca/`) e esta. A IA só tem de escrever uma ficha
-quando uma peça não é reconhecida; fica guardada para a próxima vez.
+quando uma peça não é reconhecida; com a ferramenta MCP `guardar_ficha` fica na
+biblioteca do utilizador (um ficheiro `<id>.toml`) e serve para a próxima vez.
 
 Tipos: resistencia, condensador, bobine, fusivel, led, diodo, npn, pnp, nmos, pmos,
 opto, rele, regulador, mcu, conector, botao, interruptor, protecao, ci, buffer, cristal, mecanico.

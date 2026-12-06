@@ -227,10 +227,16 @@ def _temperaturas_pior(amb) -> dict:
     return amb.termica.calcular(sol)
 
 
+def _pastas_biblioteca(cfg, sch: Path) -> list[Path]:
+    """Onde há `pcbsim-biblioteca/` de peças: ao lado do .pcb_sim (o espaço de trabalho) e do esquemático."""
+    pastas = [cfg.pasta] if cfg is not None and getattr(cfg, "caminho", None) else []
+    return pastas + [Path(sch).parent]
+
+
 def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = None):
     from . import biblioteca, eletrico, projeto_sim
 
-    bib = biblioteca.Biblioteca.carregar(Path(sch).parent, extras=cfg.pecas if cfg else None)
+    bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas if cfg else None)
     pcb = (pcb or find_pcb(Path(sch))) if usar_cobre else None
     if pcb is None:
         amb, ver, usada = board.analyse(nl, bib), None, nl
@@ -582,7 +588,7 @@ def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[
     for ref in fechados or {}:
         if ref not in usada.components:
             raise SystemExit(f"--fechado: não há nenhum {ref} na placa")
-    bib = biblioteca.Biblioteca.carregar(Path(sch).parent, extras=cfg.pecas if cfg else None)
+    bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas if cfg else None)
     pasta = cfg.pasta if getattr(cfg, "caminho", None) else Path(sch).parent
     return netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
                                pasta=pasta, titulo=cfg.nome or Path(sch).stem)

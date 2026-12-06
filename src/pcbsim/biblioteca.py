@@ -7,6 +7,7 @@ O que não for reconhecido fica numa lista: é isso que a IA terá de descrever.
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -15,8 +16,21 @@ from pathlib import Path
 
 from .netlist import Component, Netlist, Pin
 
-USER_DIR = Path.home() / ".pcbsim" / "biblioteca"
+USER_DIR = Path.home() / ".pcbsim" / "biblioteca"  # sem PCBSIM_CASA; ver dir_utilizador()
 PROJECT_DIR = "pcbsim-biblioteca"
+TIPOS = ("resistencia", "condensador", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele",
+         "regulador", "mcu", "conector", "botao", "interruptor", "protecao", "ci", "buffer", "cristal", "mecanico", "jumper")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+
+
+def dir_utilizador() -> Path:
+    """~/.pcbsim/biblioteca (PCBSIM_CASA muda o ~/.pcbsim, como no espaço de trabalho)."""
+    casa = os.environ.get("PCBSIM_CASA")
+    return Path(casa).expanduser() / "biblioteca" if casa else USER_DIR
+
+
+class ErroFicha(ValueError):
+    pass
 
 
 @dataclass
@@ -110,18 +124,25 @@ class Biblioteca:
         self._cache: dict[tuple, Reconhecido | None] = {}
 
     @classmethod
-    def carregar(cls, projeto: str | Path | None = None, extras: list[dict] | None = None, origem_extras: str = ".pcb_sim") -> "Biblioteca":
-        """`extras`: fichas escritas no próprio .pcb_sim, que ganham a todas as outras."""
+    def carregar(cls, projeto: str | Path | list | tuple | None = None, extras: list[dict] | None = None,
+                 origem_extras: str = ".pcb_sim") -> "Biblioteca":
+        """`extras`: fichas escritas no próprio .pcb_sim, que ganham a todas as outras.
+
+        `projeto`: a pasta (ou as pastas) com `pcbsim-biblioteca/`: a do .pcb_sim e a do
+        esquemático, quando são diferentes (a do .pcb_sim primeiro)."""
         pecas: list[Peca] = [_peca(d, origem_extras, 1000) for d in extras or []]
-        dirs: list[Path] = []
-        if projeto is not None:
-            dirs.append(Path(projeto) / PROJECT_DIR)
-        dirs.append(USER_DIR)
-        for i, d in enumerate(dirs):
+        pastas = [] if projeto is None else list(projeto) if isinstance(projeto, (list, tuple)) else [projeto]
+        dirs: list[tuple[Path, int]] = []
+        for pasta in pastas:
+            d = Path(pasta) / PROJECT_DIR
+            if all(d.resolve() != x.resolve() for x, _ in dirs):
+                dirs.append((d, 20))
+        dirs.append((dir_utilizador(), 10))
+        for d, bonus in dirs:
             if d.is_dir():
                 for f in sorted(d.glob("*.toml")):
                     # Fichas do projeto e do utilizador ganham às do pcbsim com a mesma força.
-                    pecas += _load_file(f.read_bytes(), str(f), bonus=20 - 10 * i)
+                    pecas += _load_file(f.read_bytes(), str(f), bonus=bonus)
         pkg = resources.files("pcbsim").joinpath("biblioteca")
         for f in sorted(pkg.iterdir(), key=lambda p: p.name):
             if f.name.endswith(".toml"):
@@ -176,6 +197,31 @@ def _peca(d: dict, origem: str, bonus: int = 0) -> Peca:
         origem=origem,
         spice=d.get("spice", {}),
     )
+
+
+def validar_ficha(d: dict) -> Peca:
+    """Uma [[peca]] escrita à mão (ou pela IA) -> Peca, ou ErroFicha com o que está mal."""
+    if not isinstance(d, dict):
+        raise ErroFicha("a [[peca]] tem de ser uma tabela")
+    fid = str(d.get("id") or "").strip()
+    if not _ID.fullmatch(fid):
+        raise ErroFicha(f"id {fid!r} inválido: letras, algarismos, _, . e - (até 80), a começar por letra ou algarismo")
+    if d.get("tipo") not in TIPOS:
+        raise ErroFicha(f"{fid}: tipo {d.get('tipo')!r} desconhecido (tipos: {', '.join(TIPOS)})")
+    rec = d.get("reconhecer")
+    if not isinstance(rec, dict) or not any(k in rec for k in ("valor", "lib", "footprint")):
+        raise ErroFicha(f"{fid}: falta reconhecer.valor, reconhecer.lib ou reconhecer.footprint (sem isso nunca é reconhecida)")
+    for chave in ("pinos", "eletrico", "spice"):
+        if chave in d and not isinstance(d[chave], dict):
+            raise ErroFicha(f"{fid}: {chave} tem de ser uma tabela")
+    if "unidades" in d and not (isinstance(d["unidades"], list) and all(isinstance(u, dict) for u in d["unidades"])):
+        raise ErroFicha(f"{fid}: unidades tem de ser uma lista de tabelas ([[peca.unidades]])")
+    try:
+        return _peca(d, "ficha nova")
+    except re.error as e:
+        raise ErroFicha(f"{fid}: expressão regular inválida em reconhecer ({e})") from None
+    except (TypeError, ValueError) as e:
+        raise ErroFicha(f"{fid}: {e}") from None
 
 
 def _natural(ref: str):
