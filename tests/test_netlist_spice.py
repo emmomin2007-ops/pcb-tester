@@ -64,11 +64,16 @@ def test_campos_sim_do_kicad_e_modelo_do_fabricante(tmp_path):
 
 # Nets quase soltas (ex.: o reset automático do reles-4-canais, cujo CH340 fica de fora, ou a
 # base de um transístor com o opto apagado e sem resistência para a massa) só têm junções sem
-# corrente: cada modelo, e cada versão do ngspice, põe-nas onde calha. Encontram-se correndo a
-# mesma netlist com uma fuga maior em cada nó (`rshunt`): numa net com quem a imponha, a tensão
-# quase não mexe; numa quase solta, vai para outro sítio.
-RSHUNT_SOLTAS = "1e+09"
+# corrente: cada modelo, e cada versão do ngspice, põe-nas onde calha (a base do Q3 dá 0,50 V no
+# ngspice 42 e -0,04 V no 47). Encontram-se correndo a mesma netlist com I_SONDA a entrar em cada
+# nó: numa net com quem a imponha, a tensão quase não mexe (10 kΩ · 10 nA = 0,1 mV); numa quase
+# solta (R de Thévenin > MEXE_SOLTA_V / I_SONDA = 2 MΩ), mexe.
+I_SONDA = "10n"
 MEXE_SOLTA_V = 0.02
+
+
+def _com_sondas(texto: str, nos) -> str:
+    return texto + "\n" + "\n".join(f"ISONDA{i} 0 {no} DC {I_SONDA}" for i, no in enumerate(sorted(set(nos)))) + "\n"
 needs_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem libngspice")
 
 
@@ -82,8 +87,7 @@ def test_ngspice_da_o_mesmo_que_o_dc(alvo, niveis, fechados):
     amb, ns = _ns(alvo, niveis, fechados)
     sp = spice.Ngspice.carregar()
     r = sp.correr(ns.texto, "op")
-    assert f"rshunt={netlist_spice._num(netlist_spice.RSHUNT)}" in ns.texto
-    r_fuga = sp.correr(ns.texto.replace(f"rshunt={netlist_spice._num(netlist_spice.RSHUNT)}", f"rshunt={RSHUNT_SOLTAS}"), "op")
+    r_sonda = sp.correr(_com_sondas(ns.texto, [no for no in ns.nos.values() if no != "0"]), "op")
     sol = amb.dc.resolver(niveis, None, None, fechados)
     comparadas = 0
     for net, no in ns.nos.items():
@@ -91,7 +95,7 @@ def test_ngspice_da_o_mesmo_que_o_dc(alvo, niveis, fechados):
         if no == "0" or vd is None:
             continue
         vs = r[no][0]
-        if abs(vs - r_fuga[no][0]) > MEXE_SOLTA_V:  # quase solta: não há valor certo para comparar
+        if abs(vs - r_sonda[no][0]) > MEXE_SOLTA_V:  # quase solta: não há valor certo para comparar
             continue
         # Os transístores têm modelos diferentes (Vbe fixo no dc.py, IS no SPICE): 0,1 V de folga.
         assert vs == pytest.approx(vd, abs=0.1), net
