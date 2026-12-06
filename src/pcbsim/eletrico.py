@@ -18,7 +18,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-from .biblioteca import Biblioteca, Reconhecido, nao_montado, valor_si
+from .biblioteca import Biblioteca, Reconhecido, _natural, nao_montado, valor_si
 from .board import GROUND_NETS, Ambiente, Aviso, _is_rail, _led_colour, _supply_voltage
 from .netlist import Netlist
 
@@ -358,6 +358,84 @@ def power_tree(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> tuple[dict[str, f
     return rails, avisos, True
 
 
+# --- sobretensões ----------------------------------------------------------------
+
+_DESTRUIDO = " Na placa real fica destruído; a simulação continua como se aguentasse."
+
+
+def _vg(v: float) -> str:
+    """48 -> '48 V', 3.6 -> '3,6 V' (limites e tensões dos rails, sem casas a mais)."""
+    return f"{round(v, 3):g} V".replace(".", ",")
+
+
+def sobretensoes(nl: Netlist, bib: Biblioteca, amb: Ambiente, rails: dict[str, float]) -> list[Aviso]:
+    """Peças acima do máximo absoluto da ficha (pior caso: os rails sem carga). São erros.
+
+    - MCU: alimentação (`v_max_alim_v`) e GPIOs ligados diretamente a um rail (`v_max_pino_v`);
+    - reguladores: entrada (`v_max_entrada_v`, por peça: `Reconhecido.limite`);
+    - relés: bobina (`v_max_bobina` × `v_bobina_v`), com o lado que não está num rail
+      ligado à massa (o transístor que a comanda a conduzir);
+    - fontes com tensão negativa: polaridade invertida (o modelo DC só trata tensões positivas).
+
+    Uma ficha sem o máximo não é verificada: os valores vêm da datasheet, não se inventam.
+    """
+    avisos: list[Aviso] = []
+
+    def erro(ref: str, msg: str) -> None:
+        avisos.append(Aviso("erro", msg + _DESTRUIDO, [ref], "sobretensao"))
+
+    for p in amb.perifericos:
+        v = p.detalhes.get("tensao_v") if p.tipo in ("fonte", "bateria") else None
+        if not p.net or not isinstance(v, (int, float)) or v >= 0:
+            continue
+        nome = p.net.lstrip("/")
+        if nome.startswith("-") or re.search(r"VEE|NEG", nome, re.I):  # alimentação negativa de propósito
+            avisos.append(Aviso("aviso", f"{p.ref}: fonte de {_vg(v)} na net {nome}; o pcbsim só simula tensões positivas e não a usa.", [p.ref], "sobretensao"))
+            continue
+        pecas = sorted({c.ref for c, _ in nl.members(p.net) if bib.tipo(c) not in (None, "conector")})
+        lista = f" (ligada a {', '.join(pecas[:6])}{'...' if len(pecas) > 6 else ''})" if pecas else ""
+        avisos.append(Aviso("erro", f"{p.ref} dá {_vg(v)} na net {nome}{lista}: polaridade invertida. As peças ligadas ficam com "
+                            "tensão inversa; a simulação trata a net como se estivesse a 0 V.", [p.ref, *pecas], "sobretensao"))
+
+    if amb.mcu is not None and amb.mcu.ref in nl.components:
+        comp = nl.components[amb.mcu.ref]
+        r = bib.identificar(comp)
+        if r is not None:
+            vmax, sup = r.limite("v_max_alim_v"), r.pino("alimentacao")
+            if vmax and sup is not None and rails.get(sup.net, 0.0) > vmax + 1e-6:
+                erro(comp.ref, f"Sobretensão: o {comp.ref} recebe {_vg(rails[sup.net])} em {sup.net.lstrip('/')}, acima do máximo "
+                               f"absoluto da alimentação ({_vg(vmax)}, ficha {r.peca.id}).")
+            vpino = r.limite("v_max_pino_v")
+            for num, g in sorted(amb.mcu.gpio_por_pino.items(), key=lambda x: x[1]):
+                pin = comp.pins.get(num)
+                if vpino and pin is not None and pin.net and rails.get(pin.net, 0.0) > vpino + 1e-6:
+                    erro(comp.ref, f"Sobretensão: o GPIO{g} do {comp.ref} está ligado a {pin.net.lstrip('/')} ({_vg(rails[pin.net])}), "
+                                   f"acima do máximo de um pino ({_vg(vpino)}, ficha {r.peca.id}).")
+
+    for comp in sorted(nl.components.values(), key=lambda c: _natural(c.ref)):
+        if nao_montado(comp) or (amb.mcu is not None and comp.ref == amb.mcu.ref):
+            continue
+        r = bib.identificar(comp)
+        if r is None:
+            continue
+        if r.tipo == "regulador":
+            vmax, pin = r.limite("v_max_entrada_v"), r.pino("entrada")
+            if vmax and pin is not None and rails.get(pin.net, 0.0) > vmax + 1e-6:
+                erro(comp.ref, f"Sobretensão: o {comp.ref} ({comp.value or r.peca.id}) recebe {_vg(rails[pin.net])} na entrada "
+                               f"({pin.net.lstrip('/')}), acima do máximo absoluto ({_vg(vmax)}).")
+        elif r.tipo == "rele":
+            frac, vnom = r.limite("v_max_bobina"), r.peca.eletrico.get("v_bobina_v")
+            a, b = r.pino("bobina_a"), r.pino("bobina_b")
+            if not (frac and vnom and a is not None and b is not None) or (a.net not in rails and b.net not in rails):
+                continue
+            v = abs(rails.get(a.net, 0.0) - rails.get(b.net, 0.0))
+            if v > frac * vnom + 1e-6:
+                rail = a.net if rails.get(a.net) else b.net
+                erro(comp.ref, f"Sobretensão: a bobina de {_vg(vnom)} do {comp.ref} fica com {_vg(v)} ({rail.lstrip('/')}) quando liga, "
+                               f"acima do máximo admissível ({_vg(frac * vnom)}, {frac * 100:.0f} % da nominal).")
+    return avisos
+
+
 # --- circuito de cada GPIO --------------------------------------------------------
 
 _SIMULA = {"resistencia", "bobine", "fusivel", "led", "diodo", "npn", "pnp", "nmos", "pmos", "opto", "rele"}
@@ -506,6 +584,7 @@ def _state_of(circ: Circuito, ctx: _Ctx) -> dict[str, dict]:
 
 def analyse(nl: Netlist, bib: Biblioteca, amb: Ambiente) -> Resultado:
     rails, avisos, _ = power_tree(nl, bib, amb)
+    avisos[:0] = sobretensoes(nl, bib, amb, rails)  # primeiro: explicam os outros erros (térmica, correntes)
     res = Resultado(rails, avisos)
     if amb.mcu is None:
         return res

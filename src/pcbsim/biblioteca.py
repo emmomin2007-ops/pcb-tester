@@ -41,7 +41,7 @@ class Peca:
         if "ref" in r and not any(p.search(comp.ref) for p in r["ref"]):
             return 0
         textos = {
-            "valor": [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))],
+            "valor": textos_valor(comp),
             "lib": [comp.lib_id],
             "footprint": [comp.footprint],
         }
@@ -69,6 +69,27 @@ class Reconhecido:
     def unidades(self) -> list[dict[str, Pin | None]]:
         mapas = self.peca.unidades or [self.peca.pinos]
         return [{papel: resolve_pin(self.comp, nomes) for papel, nomes in m.items()} for m in mapas]
+
+    def limite(self, chave: str) -> float | None:
+        """Um máximo do `eletrico` da ficha para esta peça (ex.: `v_max_entrada_v`).
+
+        É um número, ou uma tabela {expressão regular do valor/MPN: número} quando a ficha
+        junta peças com máximos diferentes (AMS1117 e LM1117 na mesma ficha). Sem número
+        para esta peça, None: o máximo não se verifica (não se inventa um valor).
+        """
+        v = self.peca.eletrico.get(chave)
+        if isinstance(v, dict):
+            textos = [t for t in textos_valor(self.comp) if t]
+            for padrao, x in v.items():
+                if any(re.search(padrao, t, re.I) for t in textos):
+                    return float(x)
+            return None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def textos_valor(comp: Component) -> list[str]:
+    """O valor e os campos com o número da peça (MPN, LCSC...), onde se reconhece a peça."""
+    return [comp.value, *(v for k, v in comp.fields.items() if re.search(r"mpn|part|manufacturer_part|lcsc|pn$", k, re.I))]
 
 
 def resolve_pin(comp: Component, nomes: list[str]) -> Pin | None:

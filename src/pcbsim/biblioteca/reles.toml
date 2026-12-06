@@ -1,5 +1,6 @@
 # Relés: tensão nominal da bobina, resistência, e percentagem da tensão para
-# fechar (operar) e para abrir (libertar).
+# fechar (operar) e para abrir (libertar). v_max_bobina: tensão máxima admissível
+# na bobina, em fração da nominal (sem ele, a bobina não é verificada).
 
 [[peca]]
 id = "SRD-05VDC-SL-C"
@@ -8,7 +9,8 @@ descricao = "Relé Songle 5 V, 1 contacto inversor 10 A"
 prioridade = 100
 reconhecer.valor = ["SRD-0?5VDC"]
 pinos = { bobina_a = ["A1", "1"], bobina_b = ["A2", "2"], com = ["COM"], no = ["NO"], nc = ["NC"] }
-eletrico = { v_bobina_v = 5.0, r_bobina_ohm = 70, operar = 0.75, libertar = 0.10, contacto_a = 10 }
+# Bobina: máx. admissível 130 % da nominal (datasheet Songle SRD, "Coil Data").
+eletrico = { v_bobina_v = 5.0, r_bobina_ohm = 70, operar = 0.75, libertar = 0.10, contacto_a = 10, v_max_bobina = 1.3 }
 
 [[peca]]
 id = "SRD-12VDC-SL-C"
@@ -17,7 +19,8 @@ descricao = "Relé Songle 12 V, 1 contacto inversor 10 A"
 prioridade = 100
 reconhecer.valor = ["SRD-12VDC"]
 pinos = { bobina_a = ["A1", "1"], bobina_b = ["A2", "2"], com = ["COM"], no = ["NO"], nc = ["NC"] }
-eletrico = { v_bobina_v = 12.0, r_bobina_ohm = 400, operar = 0.75, libertar = 0.10, contacto_a = 10 }
+# Bobina: máx. admissível 130 % da nominal (datasheet Songle SRD, "Coil Data").
+eletrico = { v_bobina_v = 12.0, r_bobina_ohm = 400, operar = 0.75, libertar = 0.10, contacto_a = 10, v_max_bobina = 1.3 }
 
 [[peca]]
 id = "RAS-05"

@@ -427,8 +427,12 @@ def t_escrever_pcb_sim(a: dict) -> str:
     pcb = cfg.pcb_path if cfg.pcb else None
     if pcb is not None and not pcb.exists():
         raise ErroFerramenta(f"a PCB {cfg.pcb!r} não existe")
-    usar = cfg.ligacoes == "cobre" and pcb is not None
-    texto, erros = _resumo(cfg, sch, pcb, cfg.firmware_path, usar)
+    from .cli import pcb_do_ficheiro
+
+    # Como o carregar_projeto: sem `pcb =`, a PCB ao lado do esquemático (com aviso), e um erro
+    # se não houver nenhuma com ligacoes = "cobre" (nunca o esquemático em silêncio).
+    pcb = pcb_do_ficheiro(cfg, sch, pcb)
+    texto, erros = _resumo(cfg, sch, pcb, cfg.firmware_path, cfg.ligacoes == "cobre")
     if a.get("apenas_validar"):
         return "Não escrevi nada (apenas_validar).\n\n" + texto
     if destino.exists() and not a.get("substituir", True):
