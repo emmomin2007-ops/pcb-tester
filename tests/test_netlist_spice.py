@@ -62,9 +62,13 @@ def test_campos_sim_do_kicad_e_modelo_do_fabricante(tmp_path):
     assert ns.origem == {"D1": "Sim.*", "Q1": "fabricante", "R1": "ficha"}
 
 
-# Reset automático do reles-4-canais (Q1 entre DTR e RTS): o CH340 que o comanda fica de fora,
-# por isso estas nets só têm junções sem corrente e cada modelo põe-nas onde calha.
-SOLTAS = {"/DTR", "/RTS", "Net-(Q1-B1)", "Net-(Q1-E1)"}
+# Nets quase soltas (ex.: o reset automático do reles-4-canais, cujo CH340 fica de fora, ou a
+# base de um transístor com o opto apagado e sem resistência para a massa) só têm junções sem
+# corrente: cada modelo, e cada versão do ngspice, põe-nas onde calha. Encontram-se correndo a
+# mesma netlist com uma fuga maior em cada nó (`rshunt`): numa net com quem a imponha, a tensão
+# quase não mexe; numa quase solta, vai para outro sítio.
+RSHUNT_SOLTAS = "1e+09"
+MEXE_SOLTA_V = 0.02
 needs_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem libngspice")
 
 
@@ -76,14 +80,19 @@ needs_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem libngspic
 ])
 def test_ngspice_da_o_mesmo_que_o_dc(alvo, niveis, fechados):
     amb, ns = _ns(alvo, niveis, fechados)
-    r = spice.Ngspice.carregar().correr(ns.texto, "op")
+    sp = spice.Ngspice.carregar()
+    r = sp.correr(ns.texto, "op")
+    assert f"rshunt={netlist_spice._num(netlist_spice.RSHUNT)}" in ns.texto
+    r_fuga = sp.correr(ns.texto.replace(f"rshunt={netlist_spice._num(netlist_spice.RSHUNT)}", f"rshunt={RSHUNT_SOLTAS}"), "op")
     sol = amb.dc.resolver(niveis, None, None, fechados)
     comparadas = 0
     for net, no in ns.nos.items():
         vd = sol.tensao(net)
-        if no == "0" or vd is None or net in SOLTAS:
+        if no == "0" or vd is None:
             continue
         vs = r[no][0]
+        if abs(vs - r_fuga[no][0]) > MEXE_SOLTA_V:  # quase solta: não há valor certo para comparar
+            continue
         # Os transístores têm modelos diferentes (Vbe fixo no dc.py, IS no SPICE): 0,1 V de folga.
         assert vs == pytest.approx(vd, abs=0.1), net
         comparadas += 1
