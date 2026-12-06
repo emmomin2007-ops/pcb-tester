@@ -132,3 +132,30 @@ def test_simulacao_mostra_a_net_no_osciloscopio():
     finally:
         sim._parar_cosim()
     assert sim.cosim is None
+
+
+def test_net_fora_do_circuito_spice():
+    """Uma net que só liga a peças sem modelo SPICE não existe para o ngspice: o osciloscópio
+    diz porquê em vez de ficar vazio (caso do CAN_H/CAN_L com o transcetor omitido)."""
+    ns = _rc()
+    assert ns.tem("/A") and ns.tem("/C") and ns.tem("GND") and not ns.tem("/CAN_H")
+
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    comp = next(c for c in amb.dc.nl.components.values() if c.ref != amb.mcu.ref
+                and any(p.net and netlist_spice._no(p.net) != "0" for p in c.pins.values()))
+    net = next(p.net for p in comp.pins.values() if p.net and netlist_spice._no(p.net) != "0")
+    assert sim.analogico_fora(net) is None  # sem co-simulação ainda não se sabe
+
+    class _CoSimFalsa:
+        def __init__(self, ns):
+            self.ns = ns
+
+    sim.cosim = _CoSimFalsa(NetlistSpice(texto=RC, nos={}, omitidos={comp.ref: "tipo ci sem modelo SPICE"}))
+    sim._cosim_quer = {net}
+    porque = sim.analogico_fora(net)
+    assert porque and comp.ref in porque and "sem modelo SPICE" in porque
+    assert sim.estado_analogico()["fora"] == {net.lstrip("/"): porque}
+    sim.cosim = _CoSimFalsa(_rc())
+    assert sim.analogico_fora("/A") is None
+    sim.cosim = None

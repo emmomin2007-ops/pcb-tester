@@ -1027,9 +1027,27 @@ class Simulacao:
             motivo = "sem placa"
         else:
             motivo = ""
+        fora = {n.lstrip("/"): r for n in sorted(self._cosim_quer) if (r := self.analogico_fora(n))}
         return {"ativo": cs is not None, "erro": self._cosim_erro or None, "motivo": motivo or None,
                 "passo_max_s": cosim.PASSO_MAX_S, "nets": sorted(self._cosim_quer),
-                "omitidos": dict(cs.ns.omitidos) if cs is not None else None}
+                "omitidos": dict(cs.ns.omitidos) if cs is not None else None, "fora": fora}
+
+    def analogico_fora(self, net: str) -> str | None:
+        """Porque é que o ngspice não dá esta net (None se está no circuito ou ainda não se sabe).
+
+        Uma net que só liga a peças sem modelo SPICE (ex.: CAN_H/CAN_L com o transcetor e o
+        TVS omitidos) não existe na netlist: o canal fica sem amostras."""
+        cs = self.cosim
+        if cs is None or cs.ns.tem(net):
+            return None
+        placa = self.ambiente.dc
+        pecas = sorted({c.ref for c in placa.nl.components.values() for p in c.pins.values()
+                        if p.net and p.net.lstrip("/") == net.lstrip("/")})
+        omitidas = [f"{r} {placa.nl.components[r].value} ({cs.ns.omitidos[r]})".replace("  ", " ")
+                    for r in pecas if r in cs.ns.omitidos]
+        if omitidas:
+            return "só liga a peças sem modelo SPICE: " + ", ".join(omitidas)
+        return "não liga a nenhuma peça com modelo SPICE"
 
     def pedir_analogico(self, nets: list[str]) -> dict:
         """A janela quer ver estas nets: a co-simulação arranca (ou continua) no próximo passo."""

@@ -47,9 +47,34 @@ class NetlistSpice:
     gpios: dict[int, str] = field(default_factory=dict)  # GPIO -> fonte do pino
     externas: dict[str, str] = field(default_factory=dict)  # net -> fonte de um conector (só com `externo`)
     avisos: list[str] = field(default_factory=list)
+    no_circuito: set[str] | None = None  # nós (minúsculas) que aparecem nos elementos da netlist
 
     def no(self, net: str) -> str:
         return self.nos.get(net, _no(net))
+
+    def tem(self, net: str) -> bool:
+        """A net está no circuito (alguma peça com modelo SPICE liga a ela)?
+
+        Sem isto, uma net que só liga a peças omitidas não existe para o ngspice e o
+        osciloscópio ficava sem amostras, sem dizer porquê."""
+        no = self.no(net).lower()
+        if no == "0":
+            return True
+        if self.no_circuito is None:
+            self.no_circuito = _nos_usados(self.texto)
+        return no in self.no_circuito
+
+
+def _nos_usados(texto: str) -> set[str]:
+    """Os nomes que aparecem nas linhas de elementos (por excesso: também apanha valores e
+    nomes de modelos, o que só faz uma net parecer presente, como antes)."""
+    out: set[str] = set()
+    for linha in texto.splitlines():
+        t = linha.split()
+        if not t or t[0][0] in "*.+":
+            continue
+        out.update(x.lower() for x in t[1:])
+    return out
 
 
 def _no(net: str) -> str:
