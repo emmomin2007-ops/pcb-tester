@@ -148,12 +148,24 @@ class CoSim:
 
     def avancar(self, t1: float, timeout: float = 30.0) -> bool:
         """Deixa o circuito andar até `t1` (s desde o início). False se o ngspice parou."""
+        return self.lancar(t1) and self.esperar(timeout)
+
+    def lancar(self, t1: float) -> bool:
+        """Deixa o circuito andar até `t1` sem esperar (o ngspice calcula no fio dele).
+
+        Até `esperar()` voltar não se mexe nas fontes nem nas sondas."""
         if not self._a_correr:
             return False
         self._chegou.clear()
         with self._cond:
             self._limite = max(t1, self._limite)
             self._cond.notify_all()
+        return True
+
+    def esperar(self, timeout: float = 30.0) -> bool:
+        """Espera que o ngspice chegue ao fim do passo lançado. False se parou."""
+        if not self._a_correr:
+            return False
         if not self._chegou.wait(timeout):
             self.erro = "o ngspice não chegou ao fim do passo a tempo"
             return False

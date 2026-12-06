@@ -245,3 +245,33 @@ def test_ponta_nova_fora_do_recorte_volta_a_recortar():
         assert sim.cosim is not antes and fora in sim.cosim.ns.recorte
     finally:
         sim._parar_cosim()
+
+
+@sem_ngspice
+def test_ngspice_em_paralelo_da_o_mesmo():
+    """Com o ngspice a calcular no fio dele enquanto o QEMU anda, as amostras são as mesmas
+    (só chegam um passo mais tarde)."""
+    resultados = []
+    for paralelo in (False, True):
+        _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+        sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+        sim.cosim_paralelo = paralelo
+        sim.runner = _RunnerFalso()
+        sim.runner.passos = True
+        agora = [0.0]
+        sim.tempo = lambda: agora[0]
+        st = sim.runner.tracker.state
+        st.enable |= 1 << 2
+        try:
+            osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})
+            for k in range(1, 11):
+                if k % 2 == 0:
+                    st.out ^= 1 << 2
+                agora[0] = k * 1e-3
+                sim._passo_cosim(agora[0])
+                assert sim._cosim_lancado == paralelo
+            assert sim._cosim_recolher() and not sim._cosim_lancado
+            resultados.append(osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})["canais"]["V:LED_STATUS"])
+        finally:
+            sim._parar_cosim()
+    assert resultados[0]["pontos"] == resultados[1]["pontos"] and resultados[0]["medidas"]["v_max"] > 3.0
