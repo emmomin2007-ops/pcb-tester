@@ -67,6 +67,11 @@ Regras:
 - Em `notas`, resume a bancada que o ficheiro descreve (em português de Portugal).
 - As ligações vêm sempre do cobre da PCB: o .pcb_sim nunca muda as pistas.
 
+Modelos SPICE (osciloscópio analógico): `modelos_spice_em_falta` diz que peças ficam
+fora do ngspice e como lhes dar um modelo a partir da datasheet (`guardar_ficha` com
+`modelo_spice`). Um modelo do fabricante ganha a um feito por ti; um feito por ti usa
+só valores da datasheet, com a página.
+
 Modelos 3D (opcional, só para a vista): `modelos3d_em_falta` diz que peças ficam sem
 modelo na janela. Se o utilizador tiver o STEP do fabricante (um ficheiro local ou um
 endereço direto), `associar_modelo3d` junta-o à biblioteca.
@@ -513,13 +518,24 @@ def t_guardar_ficha(a: dict) -> str:
     destino = base / f"{f.id}.toml"
     if destino.exists() and not a.get("substituir"):
         raise ErroFerramenta(f"{destino} já existe: passa substituir = true para a trocar")
+    lib_spice = _modelo_spice_da_ficha(f, a.get("modelo_spice"), base) if tipo == "peca" else None
     base.mkdir(parents=True, exist_ok=True)
+    if lib_spice is not None:
+        lib_destino, lib_texto = lib_spice
+        lib_destino.parent.mkdir(parents=True, exist_ok=True)
+        tmp = lib_destino.with_name(lib_destino.name + ".tmp")
+        tmp.write_text(f"* Modelo escrito pela IA (pcbsim mcp, guardar_ficha) em {date.today().isoformat()} "
+                       f"para a ficha {f.id}.\n" + lib_texto.strip() + "\n", encoding="utf-8")
+        os.replace(tmp, lib_destino)
     cabeca = f"# Ficha escrita pela IA (pcbsim mcp, guardar_ficha) em {date.today().isoformat()}.\n"
     tmp = destino.with_name(destino.name + ".tmp")
     tmp.write_text(cabeca + conteudo.strip() + "\n", encoding="utf-8")
     os.replace(tmp, destino)
 
     linhas = [f"Guardada {destino} ({'peça' if tipo == 'peca' else 'térmica'} {f.id!r})."]
+    if lib_spice is not None:
+        linhas.append(f"Modelo SPICE em {lib_spice[0]} (o ngspice aceitou-o)." if _ngspice_ok()
+                      else f"Modelo SPICE em {lib_spice[0]} (sem a libngspice aqui: só verifiquei o nome e as portas).")
     if tipo == "peca" and not d.get("datasheet"):
         linhas.append("Atenção: a ficha não tem `datasheet`; põe o endereço e, num comentário, a página de cada valor.")
     if tipo == "termico" and not d.get("fonte"):
@@ -531,6 +547,8 @@ def t_guardar_ficha(a: dict) -> str:
         if tipo == "peca":
             bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas)
             usam = [c.ref for c in nl.components.values() if (r := bib.identificar(c)) and r.peca.id == f.id]
+            if f.spice and usam:
+                linhas.append(_estado_spice(a["projeto"], usam))
             if any(p.get("id") == f.id for p in cfg.pecas):
                 linhas.append(f"O .pcb_sim tem uma [[peca]] com o id {f.id!r}, que ganha a esta: tira-a de lá com escrever_pcb_sim.")
         else:
@@ -538,6 +556,110 @@ def t_guardar_ficha(a: dict) -> str:
             usam = [c.ref for c in nl.components.values() if (x := cat.para(c)) and x.id == f.id]
         linhas.append(f"Neste projeto usam-na: {', '.join(sorted(usam, key=biblioteca._natural)) if usam else 'nenhum componente (o reconhecer não bate, ou outra ficha ganha)'}.")
     return "\n".join(linhas)
+
+
+def _ngspice_ok() -> bool:
+    from . import spice
+
+    return spice.disponivel()
+
+
+def _modelo_spice_da_ficha(f, texto, base: Path):
+    """Valida o [peca.spice] da ficha e o texto do modelo; (destino do .lib, texto) ou None."""
+    from . import netlist_spice
+
+    sp = f.spice
+    if not sp:
+        if texto:
+            raise ErroFerramenta("deste modelo_spice mas a ficha não tem [peca.spice] (modelo, elemento, pinos, ficheiro)")
+        return None
+    papeis = sp.get("pinos")
+    if not sp.get("modelo") or not isinstance(papeis, list) or not papeis:
+        raise ErroFerramenta(f"{f.id}: [peca.spice] precisa de `modelo` e de `pinos` (os papéis da ficha, pela ordem do modelo)")
+    mapa = f.unidades[0] if f.unidades else f.pinos
+    falta = [p for p in papeis if p not in mapa]
+    if falta:
+        raise ErroFerramenta(f"{f.id}: os pinos {', '.join(falta)} do [peca.spice] não estão em `pinos` da ficha "
+                             f"(papéis da ficha: {', '.join(mapa) or 'nenhum'}). Cada papel diz que pinos do símbolo "
+                             "são (nome ou número), ex.: pinos = { txd = [\"TXD\", \"1\"], canh = [\"CANH\", \"7\"] }")
+    if not texto:
+        return None  # um ficheiro do fabricante que já lá está: o netlist_spice avisa se faltar
+    esperado = f"modelos/{f.id}.lib"
+    if sp.get("ficheiro") != esperado:
+        raise ErroFerramenta(f"com modelo_spice, põe ficheiro = \"{esperado}\" no [peca.spice] (é onde o guardo)")
+    erros = netlist_spice.validar_modelo(texto, sp["modelo"], sp.get("elemento") or "X", papeis)
+    if erros:
+        raise ErroFerramenta("modelo SPICE recusado:\n- " + "\n- ".join(erros))
+    return base / esperado, texto
+
+
+def _estado_spice(projeto: str, refs: list[str]) -> str:
+    """Diz se as peças `refs` já entram na netlist SPICE do projeto."""
+    from .cli import spice_do_projeto
+
+    try:
+        ns = spice_do_projeto(projeto)
+    except Exception as e:  # noqa: BLE001 — a ficha já ficou guardada
+        return f"Não consegui gerar a netlist SPICE para confirmar: {e}"
+    partes = []
+    for ref in refs:
+        if ns.origem.get(ref) == "fabricante":
+            partes.append(f"{ref} entra no ngspice com este modelo")
+        else:
+            partes.append(f"{ref} continua fora ({ns.omitidos.get(ref, 'outro modelo ganha')})")
+    avisos = [x for x in ns.avisos if any(x.startswith(r + ":") for r in refs)]
+    return "SPICE: " + "; ".join(partes) + "." + "".join(f"\nAviso: {x}" for x in avisos)
+
+
+def t_modelos_spice_em_falta(a: dict) -> str:
+    """Peças que ficam fora da netlist SPICE (osciloscópio analógico) e o que é preciso para entrarem."""
+    from .cli import spice_e_placa
+
+    ns, nl, bib = spice_e_placa(a["projeto"])
+    if not ns.omitidos:
+        return "Todas as peças entram na netlist SPICE (com campos Sim.*, modelo do fabricante ou modelo pelo tipo)."
+    blocos = []
+    from .biblioteca import _natural
+
+    for ref in sorted(ns.omitidos, key=_natural):
+        c = nl.components.get(ref)
+        if c is None:
+            continue
+        cab = f"{ref} · {c.value or '?'}"
+        for campo in ("MPN", "Manufacturer", "Datasheet", "LCSC"):
+            v = (c.fields.get(campo) or "").strip()
+            if v and v != "~":
+                cab += f" · {campo}: {v}"
+        r = bib.identificar(c)
+        ficha = (f"ficha {r.peca.id} (tipo {r.tipo}, {r.peca.origem}, prioridade {r.peca.prioridade}"
+                 + (f", papéis: {', '.join(r.peca.pinos)}" if r.peca.pinos else ", sem pinos") + ")") if r else "sem ficha"
+        pinos = ", ".join(f"{p.number}{'/' + p.name if p.name and p.name != p.number else ''} → {p.net or 'solto'}"
+                          for p in sorted(c.pins.values(), key=lambda p: (len(p.number), p.number)))
+        blocos.append(f"{cab}\n  porquê: {ns.omitidos[ref]}\n  {ficha}\n  footprint: {c.footprint or '?'}\n  pinos: {pinos}")
+    return (f"{len(blocos)} peça(s) fora da netlist SPICE (sem elas, as nets que só ligam a estas peças ficam sem "
+            "sinal no osciloscópio analógico):\n\n" + "\n\n".join(blocos) + "\n\n" + COMO_MODELO_SPICE)
+
+
+COMO_MODELO_SPICE = """\
+Para pôr uma peça no ngspice:
+1. Datasheet: `ler_datasheet` com o mpn (e `url` de um PDF do fabricante, se o esquemático
+   não o tiver: procura-o na internet). Se o fabricante publica um modelo SPICE (.lib,
+   .mod, .cir), usa esse, tal como está, e diz de onde veio.
+2. Sem modelo do fabricante, escreve um modelo comportamental para o ngspice com os
+   números da datasheet (página de cada um num comentário `*`): fontes B/E/G,
+   interruptores S, díodos D, R e C. Só o que a placa precisa (ex.: transcetor CAN:
+   CANH/CANL dominante/recessivo pelo TXD, RXD pelo diferencial; TVS: díodos com a
+   tensão de rutura; cristal: o circuito equivalente RLC). Sem .include nem ficheiros.
+3. `guardar_ficha` com uma [[peca]] nova só para essa peça: id próprio (ex.: o MPN),
+   o tipo da ficha que a reconhece hoje, `reconhecer` pelo valor/MPN dela (as fichas do
+   pcbsim juntam peças diferentes, ex.: todos os TVS) e prioridade maior que a dessa
+   ficha, para ganhar; `pinos` com os papéis; e um [peca.spice] com
+   `modelo`, `elemento = "X"`, `pinos` (os papéis pela ordem das portas do .subckt) e
+   `ficheiro = "modelos/<id>.lib"`, e o texto do modelo em `modelo_spice`. O pcbsim
+   valida-o no ngspice e diz se a peça já entra.
+4. `netlist_spice` com `analise = "op"` para confirmar as tensões.
+Limites: o ngspice anda com passos de até 10 µs (sinais acima de ~50 kHz não se veem),
+e o CAN do S3 é por tramas no QEMU: os pinos do TWAI não mostram bits."""
 
 
 def _placa_com_modelos(alvo: Path):
@@ -773,7 +895,8 @@ FERRAMENTAS = {
     ),
     "guardar_ficha": (
         t_guardar_ficha,
-        "Guarda uma ficha de peça [[peca]] (de uma peça que a biblioteca não reconhece) ou uma ficha térmica [[termico]] "
+        "Guarda uma ficha de peça [[peca]] (de uma peça que a biblioteca não reconhece, ou para dar um modelo SPICE a "
+        "uma que o pcbsim reconhece sem modelo: id próprio, reconhecer pelo MPN e prioridade maior) ou uma ficha térmica [[termico]] "
         "na biblioteca, para valer nas próximas placas em vez de ficar só neste .pcb_sim. Valida-a antes (id, tipo, "
         "reconhecer, expressões regulares) e diz que componentes do projeto passam a usá-la. Por omissão fica na "
         "biblioteca do utilizador (~/.pcbsim/biblioteca/); com biblioteca = \"projeto\", ao lado do .pcb_sim.",
@@ -781,8 +904,19 @@ FERRAMENTAS = {
          "conteudo": _P("Uma só [[peca]] ou [[termico]] em TOML, no formato da ferramenta `formato`, com datasheet/fonte e a página de cada valor"),
          "projeto": _P("Pasta do projeto ou .pcb_sim: diz que peças a usam (obrigatório com biblioteca = \"projeto\")"),
          "biblioteca": {"type": "string", "enum": ["utilizador", "projeto"], "description": "Onde guardar (por omissão, utilizador)"},
-         "substituir": {"type": "boolean", "description": "Troca uma ficha com o mesmo id já guardada (por omissão, não)"}},
+         "substituir": {"type": "boolean", "description": "Troca uma ficha com o mesmo id já guardada (por omissão, não)"},
+         "modelo_spice": _P("Texto do modelo SPICE (.subckt ou .model) da peça, para o ngspice: fica em "
+                            "modelos/<id>.lib ao lado da ficha, que tem de ter [peca.spice] com ficheiro = "
+                            "\"modelos/<id>.lib\", modelo, elemento e pinos. É validado no ngspice antes de guardar.")},
         ["tipo", "conteudo"],
+    ),
+    "modelos_spice_em_falta": (
+        t_modelos_spice_em_falta,
+        "Peças da placa que ficam fora da netlist SPICE (osciloscópio analógico, co-simulação com o ngspice), com o "
+        "porquê, a ficha que as reconhece, o MPN/datasheet e cada pino com a net. Termina com os passos para lhes dar "
+        "um modelo (datasheet → modelo do fabricante ou comportamental → guardar_ficha com modelo_spice).",
+        {"projeto": _P("Pasta do projeto ou .pcb_sim")},
+        ["projeto"],
     ),
     "modelos3d_em_falta": (
         t_modelos3d_em_falta,

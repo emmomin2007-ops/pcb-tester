@@ -108,6 +108,48 @@ def _subckt_portas(ficheiro: Path, nome: str) -> list[str] | None:
     return None
 
 
+def validar_modelo(texto: str, modelo: str, elemento: str, papeis: list[str]) -> list[str]:
+    """Erros de um modelo SPICE escrito para uma ficha ([peca.spice] + o texto do .lib).
+
+    Confirma que o `.subckt`/`.model` existe com o nome da ficha, que as portas batem
+    com os `pinos` da ficha e, com a libngspice, que o ngspice o aceita e resolve o
+    ponto de funcionamento com cada porta à massa por 1 MΩ."""
+    erros: list[str] = []
+    letra = (elemento or "X").upper()
+    linhas = texto.splitlines()
+    if letra == "X":
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "m.lib"
+            f.write_text(texto, encoding="utf-8")
+            portas = _subckt_portas(f, modelo)
+        if portas is None:
+            return [f"o texto não tem `.subckt {modelo} ...` (o nome tem de ser o `modelo` da ficha)"]
+        if len(portas) != len(papeis):
+            erros.append(f".subckt {modelo} tem {len(portas)} portas ({' '.join(portas)}) e a ficha dá {len(papeis)} "
+                         f"pinos ({', '.join(papeis)}): têm de ser os mesmos, pela mesma ordem")
+        if not any((x.split() or [""])[0].lower() == ".ends" for x in linhas):
+            erros.append("falta o `.ends` do subcircuito")
+    elif not any(len(t := x.split()) >= 2 and t[0].lower() == ".model" and t[1].lower() == modelo.lower() for x in linhas):
+        erros.append(f"o texto não tem `.model {modelo} ...` (o nome tem de ser o `modelo` da ficha)")
+    if erros:
+        return erros
+    from . import spice
+
+    if not spice.disponivel():
+        return []
+    nos = [f"p{i}" for i in range(len(papeis))]
+    teste = ["* teste do modelo (pcbsim guardar_ficha)", *linhas,
+             f"{letra}TESTE {' '.join(nos)} {modelo}", *[f"RT{i} {n} 0 1meg" for i, n in enumerate(nos)],
+             f".option rshunt={RSHUNT:g}"]
+    try:
+        spice.Ngspice.carregar().correr("\n".join(teste), "op")
+    except spice.ErroSpice as e:
+        erros.append(f"o ngspice não o aceita: {e}")
+    return erros
+
+
 class _Gerador:
     def __init__(self, nl: Netlist, bib: Biblioteca, pasta: Path | None):
         self.nl, self.bib, self.pasta = nl, bib, pasta
