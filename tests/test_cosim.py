@@ -318,3 +318,33 @@ def test_ponte_em_c_da_o_mesmo():
     c = _cenario_rc(True)
     assert len(c[0]["/C"]) > 100
     assert c == python
+
+
+def test_ponta_no_terminal_pede_a_net(capsys):
+    """`pcbsim simular --sem-interface --ponta NET` pede a net ao osciloscópio analógico,
+    como a janela, e avisa das que não estão no circuito SPICE."""
+    import time
+
+    from pcbsim import cli
+
+    class _Sim:
+        pedidos: list = []  # noqa: RUF012
+        vivo = True
+
+        class runner:
+            @staticmethod
+            def running():
+                return _Sim.vivo
+
+        def nets_analogicas(self):
+            return ["/CAN_H"]
+
+        def pedir_analogico(self, nets):
+            self.pedidos.append(list(nets))
+
+    sim = _Sim()
+    cli._manter_pontas(sim, ["V:CAN_H", "NAO_EXISTE"])
+    time.sleep(0.05)
+    _Sim.vivo = False
+    assert sim.pedidos[0] == ["CAN_H", "NAO_EXISTE"]
+    assert "NAO_EXISTE" in capsys.readouterr().out

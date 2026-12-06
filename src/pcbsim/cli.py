@@ -807,6 +807,10 @@ def _correr(sim, args, amb) -> int:
     agendar_entradas(sim, args.entrada, args.duracao)
     sim.start()
     avisos_do_arranque(sim, args.tempo_real)
+    t_real0 = time.monotonic()
+    pontas = getattr(args, "ponta", None) or []
+    if pontas:
+        _manter_pontas(sim, pontas)
     try:
         if args.duracao:
             sim.wait(args.duracao)
@@ -816,7 +820,13 @@ def _correr(sim, args, amb) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        t_real = time.monotonic() - t_real0
+        t_sim = sim.tempo()
         sim.stop()
+    if t_sim > 0 and t_real > 0:  # quanto tempo real custou cada segundo simulado
+        print(f"Ritmo: {t_sim:.2f} s simulados em {t_real:.2f} s reais = {t_real / t_sim:.2f} s reais por s simulado".replace(".", ","))
+    if pontas and getattr(sim, "_cosim_erro", ""):
+        print(f"Osciloscópio analógico: {sim._cosim_erro}", file=sys.stderr)
     if sim.erro:
         print(f"Erro: {sim.erro}", file=sys.stderr)
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
@@ -851,6 +861,26 @@ def _correr(sim, args, amb) -> int:
                 print(f"  {m.p.ref}: {m.transicoes} mudança(s){porque}")
             return 2
     return 0
+
+
+def _manter_pontas(sim, pontas: list[str]) -> None:
+    """Pede as nets `pontas` ao osciloscópio analógico enquanto a simulação corre, como a
+    janela faz com as pontas `V:` postas (o ngspice só corre enquanto há pedidos)."""
+    import threading
+
+    nets = [p.removeprefix("V:") for p in pontas]
+    conhecidas = {n.lstrip("/") for n in sim.nets_analogicas()}
+    fora = [n for n in nets if n.lstrip("/") not in conhecidas]
+    if fora:
+        print(f"Aviso: sem estas nets no circuito SPICE: {', '.join(fora)}")
+
+    def _pedir():
+        while sim.runner.running():
+            sim.pedir_analogico(nets)
+            time.sleep(0.5)
+
+    sim.pedir_analogico(nets)
+    threading.Thread(target=_pedir, daemon=True, name="pontas").start()
 
 
 def _marcar_recente(ficheiro: Path, nl, amb, ver) -> None:
@@ -1113,6 +1143,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--passo-ms", type=_positivo, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
     s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
+    s.add_argument("--ponta", action="append", metavar="NET", help="com --sem-interface: calcula esta net no ngspice durante a simulação, como uma ponta V: do osciloscópio (pode repetir-se); mostra o ritmo no fim")
     s.add_argument("--spice-paralelo", action="store_true", help="o ngspice do osciloscópio calcula enquanto o QEMU corre (mais rápido; as tensões do circuito chegam ao firmware um passo mais tarde)")
     s.set_defaults(fn=cmd_simular)
 
