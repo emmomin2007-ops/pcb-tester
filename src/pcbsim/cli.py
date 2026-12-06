@@ -575,6 +575,12 @@ def cmd_validar(args) -> int:
 def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None,
                      sem_kicad_cli: bool = False):
     """Netlist SPICE (netlist_spice.NetlistSpice) de um projeto, pelas ligações da simulação (cobre)."""
+    return spice_e_placa(alvo, niveis, fechados, sem_kicad_cli)[0]
+
+
+def spice_e_placa(alvo, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None,
+                  sem_kicad_cli: bool = False):
+    """(NetlistSpice, netlist usada (cobre), Biblioteca) de um projeto."""
     from . import biblioteca, netlist_spice
 
     cfg, sch, pcb, _, usar_cobre = carregar_projeto(alvo)
@@ -590,8 +596,9 @@ def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[
             raise SystemExit(f"--fechado: não há nenhum {ref} na placa")
     bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas if cfg else None)
     pasta = cfg.pasta if getattr(cfg, "caminho", None) else Path(sch).parent
-    return netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
-                               pasta=pasta, titulo=cfg.nome or Path(sch).stem)
+    ns = netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
+                             pasta=pasta, titulo=cfg.nome or Path(sch).stem)
+    return ns, usada, bib
 
 
 def cmd_spice(args) -> int:

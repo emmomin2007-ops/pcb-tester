@@ -269,3 +269,69 @@ reconhecer = { footprint = ["LED_0603"] }
     assert not erro and "termicos" in t and "usam-na: D1" in t, t
     erro, t = _chamar("guardar_ficha", tipo="termico", conteudo=termico.replace("theta_ja_c_w = 500", ""))
     assert erro and "theta_ja_c_w e t_max_c são obrigatórios" in t
+
+
+PRTR = '''
+[[peca]]
+id = "PRTR5V0U2X-teste"
+tipo = "protecao"
+descricao = "ESD de 2 linhas USB (teste)"
+prioridade = 200
+datasheet = "https://exemplo.invalido/prtr5v0u2x.pdf"
+reconhecer = { valor = ["^PRTR5V0U2X$"] }
+pinos = { gnd = ["GND", "1"], io1 = ["IO1", "2"], io2 = ["IO2", "3"], vcc = ["VCC", "4"] }
+
+[peca.spice]
+modelo = "PRTR5V0U2X"
+elemento = "X"
+pinos = ["io1", "io2", "vcc", "gnd"]
+ficheiro = "modelos/PRTR5V0U2X-teste.lib"
+'''
+
+PRTR_MODELO = '''.subckt PRTR5V0U2X io1 io2 vcc gnd
+* díodos de clamp para o VCC e a massa, zener de 5,5 V entre VCC e GND (p. 2)
+D1 io1 vcc DCL
+D2 gnd io1 DCL
+D3 io2 vcc DCL
+D4 gnd io2 DCL
+DZ gnd vcc DZ55
+.model DCL D(IS=1e-12 N=1.2)
+.model DZ55 D(IS=1e-12 BV=5.5 IBV=1e-3)
+.ends
+'''
+
+
+@pytest.fixture
+def reles(tmp_path) -> Path:
+    d = tmp_path / "reles"
+    shutil.copytree(EX / "reles-4-canais", d, ignore=shutil.ignore_patterns(".pcbsim", "firmware"))
+    return d / "reles-4-canais.pcb_sim"
+
+
+def test_modelos_spice_em_falta_e_modelo_da_ia(reles):
+    from pcbsim import spice
+
+    erro, t = _chamar("modelos_spice_em_falta", projeto=str(reles))
+    assert not erro and "U3 · PRTR5V0U2X" in t and "ficha tvs-esd" in t and "2/IO1 → /DP" in t, t
+    assert "guardar_ficha" in t and "modelo_spice" in t
+    casos = {
+        (PRTR.replace('ficheiro = "modelos/PRTR5V0U2X-teste.lib"', 'ficheiro = "x.lib"'), PRTR_MODELO): "ficheiro = \"modelos/PRTR5V0U2X-teste.lib\"",
+        (PRTR.replace('"vcc", "gnd"]', '"vcc", "terra"]'), PRTR_MODELO): "terra",
+        (PRTR.replace('"vcc", "gnd"]', '"vcc"]'), PRTR_MODELO): "tem 4 portas",
+        (PRTR, PRTR_MODELO.replace(".subckt PRTR5V0U2X", ".subckt OUTRO")): ".subckt PRTR5V0U2X",
+        (PRTR.split("[peca.spice]")[0], PRTR_MODELO): "não tem [peca.spice]",
+    }
+    if spice.disponivel():
+        casos[(PRTR, PRTR_MODELO.replace("DZ gnd vcc DZ55", "DZ gnd vcc"))] = "o ngspice não o aceita"
+    for (ficha, modelo), msg in casos.items():
+        erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=ficha, modelo_spice=modelo, projeto=str(reles))
+        assert erro and msg in t, (msg, t)
+    from pcbsim import biblioteca
+
+    assert not (biblioteca.dir_utilizador() / "modelos").exists()  # nada fica guardado quando é recusado
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=PRTR, modelo_spice=PRTR_MODELO, projeto=str(reles))
+    lib = biblioteca.dir_utilizador() / "modelos" / "PRTR5V0U2X-teste.lib"
+    assert not erro and lib.exists() and "U3 entra no ngspice com este modelo" in t and "usam-na: U3" in t, t
+    assert ".subckt PRTR5V0U2X" in lib.read_text(encoding="utf-8")
+    erro, t = _chamar("modelos_spice_em_falta", projeto=str(reles))
+    assert not erro and "U3 ·" not in t and "U2 · CH340C" in t
