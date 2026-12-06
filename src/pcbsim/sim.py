@@ -563,6 +563,8 @@ class Simulacao:
         self.cosim_paralelo = False
         self._cosim_lancado = False
         self._ultima_sol = None  # última dc.Solucao (a resistência de Thévenin de cada entrada)
+        # Tempo real (s) gasto em cada parte do ciclo por passos (`pcbsim simular --perfil`).
+        self.perfil = {"qemu": 0.0, "modelos": 0.0, "cosim": 0.0, "passos": 0}
 
     def _criar_runner(self, familia: str):
         if self.ambiente.mcu is None:  # placa sem MCU: só o circuito, com o relógio do pcbsim
@@ -669,7 +671,9 @@ class Simulacao:
         t_circuito = -1.0
         versao_ecra = -1
         inicio_real = time.monotonic()
+        pf = self.perfil
         while not self._parar and r.running():
+            t_ini = time.perf_counter()
             antes = self.tempo()
             if r.em_reset:
                 time.sleep(passo)  # o chip está parado, mas lá fora o tempo continua
@@ -686,6 +690,9 @@ class Simulacao:
                         r.stop()
                     break
             agora = self.tempo()
+            t_qemu = time.perf_counter()
+            pf["qemu"] += t_qemu - t_ini
+            t_cosim = 0.0
             try:
                 self._aplicar_pendentes(agora)
                 if any(isinstance(m, (TracaoModel, AdcIsoladoModel)) for m in self.models):
@@ -707,10 +714,15 @@ class Simulacao:
                     t_circuito = agora
                     self.passo_circuito()
                 if self._cosim_quer or self.cosim is not None:
+                    t_c = time.perf_counter()
                     self._passo_cosim(agora)
+                    t_cosim = time.perf_counter() - t_c
             except Exception:  # noqa: BLE001 — o QEMU a fechar; um modelo não pode parar a simulação
                 if not r.running():
                     break
+            pf["modelos"] += time.perf_counter() - t_qemu - t_cosim
+            pf["cosim"] += t_cosim
+            pf["passos"] += 1
             if self.ritmo_real:  # com icount o firmware pode andar mais depressa do que o Mac
                 adiantado = agora - (time.monotonic() - inicio_real)
                 if adiantado > 0.002:

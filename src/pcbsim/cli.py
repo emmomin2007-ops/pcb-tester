@@ -825,6 +825,8 @@ def _correr(sim, args, amb) -> int:
         sim.stop()
     if t_sim > 0 and t_real > 0:  # quanto tempo real custou cada segundo simulado
         print(f"Ritmo: {t_sim:.2f} s simulados em {t_real:.2f} s reais = {t_real / t_sim:.2f} s reais por s simulado".replace(".", ","))
+    if getattr(args, "perfil", False):
+        mostrar_perfil(sim, t_real)
     if pontas and getattr(sim, "_cosim_erro", ""):
         print(f"Osciloscópio analógico: {sim._cosim_erro}", file=sys.stderr)
     if sim.erro:
@@ -861,6 +863,36 @@ def _correr(sim, args, amb) -> int:
                 print(f"  {m.p.ref}: {m.transicoes} mudança(s){porque}")
             return 2
     return 0
+
+
+def mostrar_perfil(sim, t_real: float) -> None:
+    """Onde foi o tempo real de cada passo do relógio, em µs por passo."""
+    pf = sim.perfil
+    n = pf["passos"]
+    if not n:
+        print("Perfil: sem passos do relógio (a simulação não correu por passos).")
+        return
+
+    def us(s: float) -> str:
+        return f"{s / n * 1e6:7.0f} µs"
+
+    passo = getattr(sim.runner, "passo_s", None) or 0.0
+    linhas = [f"Perfil ({n} passos de {passo * 1e3:g} ms; {t_real / n * 1e6:.0f} µs reais por passo):".replace(".", ",")]
+    q = getattr(sim.runner, "perfil", None)
+    if q and q.get("passos"):
+        linhas += [
+            f"  QEMU, pedido 'cont'        {us(q['cont'])}",
+            f"  QEMU, a correr até parar   {us(q['ate_stop'])}  (sem -icount o relógio virtual anda com o do Mac: ≥ o passo)",
+            f"  QEMU, ler o rasto até lá   {us(q['rasto'])}",
+        ]
+    else:
+        linhas.append(f"  QEMU (total)               {us(pf['qemu'])}")
+    linhas += [
+        f"  modelos, entradas, energia {us(pf['modelos'])}",
+        f"  ngspice (osciloscópio)     {us(pf['cosim'])}",
+        f"  fora do ciclo              {us(max(t_real - pf['qemu'] - pf['modelos'] - pf['cosim'], 0.0))}",
+    ]
+    print("\n".join(linhas))
 
 
 def _manter_pontas(sim, pontas: list[str]) -> None:
@@ -1144,6 +1176,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
     s.add_argument("--ponta", action="append", metavar="NET", help="com --sem-interface: calcula esta net no ngspice durante a simulação, como uma ponta V: do osciloscópio (pode repetir-se); mostra o ritmo no fim")
+    s.add_argument("--perfil", action="store_true", help="com --sem-interface: mostra no fim onde foi o tempo real de cada passo do relógio (QEMU, modelos, ngspice)")
     s.add_argument("--spice-paralelo", action="store_true", help="o ngspice do osciloscópio calcula enquanto o QEMU corre (mais rápido; as tensões do circuito chegam ao firmware um passo mais tarde)")
     s.set_defaults(fn=cmd_simular)
 
