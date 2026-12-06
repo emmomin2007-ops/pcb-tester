@@ -1088,6 +1088,8 @@ class Simulacao:
             self._parar_cosim()
             self._cosim_quer = set()
             return
+        if self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
+            self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:
             if not self._cosim_quer or self._cosim_erro or self.estado_analogico()["motivo"]:
                 return
@@ -1097,6 +1099,12 @@ class Simulacao:
             try:
                 ns = netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True,
                                          pasta=getattr(amb, "pasta", None), externas=self._externas_possiveis())
+                # Só o pedaço da placa ligado às pontas, com os rails como fontes ideais ao valor
+                # da solução DC: menos nós e menos fontes, muito mais depressa.
+                sol = self._ultima_sol or self.solucao_dc()
+                fixas = {n: (sol.nets.get(n) if sol is not None and sol.nets.get(n) is not None else placa.rails.get(n, 0.0))
+                         for n in ns.rigidas}
+                ns = netlist_spice.recortar(ns, self._cosim_quer, fixas) or ns
                 cs = cosim.CoSim(ns)
                 for net in set(placa.gpio_net.values()) | self._cosim_quer:
                     cs.sondar(net)
