@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import servidor_mcp
+from pcbsim import kicad, servidor_mcp
 
 EX = Path(__file__).resolve().parent.parent / "examples"
 
@@ -160,3 +160,77 @@ def test_instalar_com_configuracao_estragada(tmp_path):
     with pytest.raises(servidor_mcp.ErroFerramenta, match="não é JSON válido"):
         servidor_mcp.instalar(cfg)
     assert cfg.read_text() == '{"mcpServers": {' and not (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").exists()
+
+
+LED_VERMELHO = '''
+[[peca]]
+id = "led-vermelho-teste"
+tipo = "led"
+descricao = "LED vermelho 0603 (teste)"
+prioridade = 900
+datasheet = "https://exemplo.invalido/led.pdf"
+reconhecer = { valor = ["^LED_Red$"] }
+pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }
+eletrico = { vf_v = 2.0, if_max_a = 0.02 }  # p. 2
+'''
+
+
+def test_guardar_ficha_de_peca(pot):
+    from pcbsim import biblioteca
+
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO, projeto=str(pot))
+    f = biblioteca.dir_utilizador() / "led-vermelho-teste.toml"
+    assert not erro and f.exists() and "Neste projeto usam-na: D1." in t, t
+    assert "Ficha escrita pela IA" in f.read_text(encoding="utf-8")
+    # Fica na biblioteca: a próxima placa já a reconhece, sem nada no .pcb_sim.
+    d1 = kicad.load(pot / "potenciometro.kicad_sch").components["D1"]
+    assert biblioteca.Biblioteca.carregar().identificar(d1).peca.id == "led-vermelho-teste"
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO)
+    assert erro and "substituir = true" in t
+    assert not _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO.replace("(teste)", "(v2)"), substituir=True)[0]
+    assert "(v2)" in f.read_text(encoding="utf-8")
+
+
+def test_guardar_ficha_recusa(pot):
+    casos = {
+        "isto = = não": "TOML inválido",
+        LED_VERMELHO + LED_VERMELHO.replace("led-vermelho-teste", "outro"): "uma só [[peca]]",
+        LED_VERMELHO + '\n[[externo]]\nid = "x"\n': "tem também: externo",
+        LED_VERMELHO.replace('tipo = "led"', 'tipo = "lampada"'): "tipo 'lampada' desconhecido",
+        LED_VERMELHO.replace('reconhecer = { valor = ["^LED_Red$"] }', ""): "falta reconhecer",
+        LED_VERMELHO.replace('"^LED_Red$"', '"(LED"'): "expressão regular inválida",
+        LED_VERMELHO.replace('id = "led-vermelho-teste"', 'id = "../fora"'): "inválido",
+    }
+    for conteudo, msg in casos.items():
+        erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=conteudo)
+        assert erro and msg in t, (msg, t)
+    # Na biblioteca do projeto: precisa do .pcb_sim e nunca na pasta do KiCad.
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO, biblioteca="projeto")
+    assert erro and "indica o projeto" in t
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO, biblioteca="projeto", projeto=str(pot))
+    assert erro and "ainda não o tem" in t
+    shutil.copy(EX / "potenciometro" / "potenciometro.pcb_sim", pot)  # um .pcb_sim antigo, ao lado do esquemático
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO, biblioteca="projeto", projeto=str(pot))
+    assert erro and "só lê" in t and not (pot / "pcbsim-biblioteca").exists()
+
+
+def test_guardar_ficha_no_projeto_do_espaco_de_trabalho(pot):
+    """A biblioteca do projeto fica ao lado do .pcb_sim (espaço de trabalho) e a simulação lê-a."""
+    erro, t = _chamar("criar_pcb_sim", projeto=str(pot))
+    sim = t.split("Criado ", 1)[1].split(" (", 1)[0]
+    erro, t = _chamar("guardar_ficha", tipo="peca", conteudo=LED_VERMELHO, biblioteca="projeto", projeto=sim)
+    assert not erro and "pcbsim-biblioteca" in t and "usam-na: D1" in t, t
+    termico = '''
+[[termico]]
+id = "led-0603-teste"
+descricao = "LED 0603 (teste)"
+theta_ja_c_w = 500
+t_max_c = 85
+fonte = "datasheet de teste, p. 3"
+prioridade = 900
+reconhecer = { footprint = ["LED_0603"] }
+'''
+    erro, t = _chamar("guardar_ficha", tipo="termico", conteudo=termico, biblioteca="projeto", projeto=sim)
+    assert not erro and "termicos" in t and "usam-na: D1" in t, t
+    erro, t = _chamar("guardar_ficha", tipo="termico", conteudo=termico.replace("theta_ja_c_w = 500", ""))
+    assert erro and "theta_ja_c_w e t_max_c são obrigatórios" in t

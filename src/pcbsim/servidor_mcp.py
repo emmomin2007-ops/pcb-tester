@@ -48,7 +48,9 @@ Passos:
 5. Para cada peça que o pcbsim não reconhece, lê a datasheet antes de escrever a
    ficha [[peca]] (`procurar_componente` com o projeto, `ler_datasheet`). Os valores
    elétricos vêm da datasheet, não de memória: põe `datasheet = "<url>"` e, num
-   comentário, a página de cada valor.
+   comentário, a página de cada valor. Depois de a ficha dar certo no .pcb_sim, guarda-a
+   com `guardar_ficha` (biblioteca do utilizador) para servir nas próximas placas, e
+   tira-a do .pcb_sim. O mesmo para as fichas térmicas [[termico]] que faltarem.
 6. `criar_pcb_sim` para partir do que foi encontrado (fica no espaço de trabalho,
    ~/Documents/pcbsim-placas/<id>/), depois `escrever_pcb_sim` com o ficheiro completo
    no mesmo caminho. Nunca escrevas na pasta do KiCad nem na do firmware: são do
@@ -444,6 +446,80 @@ def t_escrever_pcb_sim(a: dict) -> str:
     return f"Escrito {destino}.{aviso}\n\n{texto}"
 
 
+def t_guardar_ficha(a: dict) -> str:
+    """Guarda uma ficha [[peca]] ou [[termico]] na biblioteca do utilizador ou do projeto."""
+    from datetime import date
+
+    from . import biblioteca, espaco, termica
+
+    tipo = a.get("tipo")
+    if tipo not in ("peca", "termico"):
+        raise ErroFerramenta("tipo é \"peca\" ou \"termico\"")
+    conteudo = a.get("conteudo") or ""
+    try:
+        doc = tomllib.loads(conteudo)
+    except tomllib.TOMLDecodeError as e:
+        raise ErroFerramenta(f"TOML inválido: {e}")
+    fichas, outros = doc.get(tipo), [k for k in doc if k != tipo]
+    if outros or not isinstance(fichas, list) or len(fichas) != 1:
+        raise ErroFerramenta(f"o conteudo tem de ter uma só [[{tipo}]] e mais nada"
+                             + (f" (tem também: {', '.join(outros)})" if outros else ""))
+    d = fichas[0]
+    try:
+        f = biblioteca.validar_ficha(d) if tipo == "peca" else termica.ficha(d, "ficha nova")
+    except (biblioteca.ErroFicha, termica.ErroFicha) as e:
+        raise ErroFerramenta(str(e))
+    if tipo == "termico" and not biblioteca._ID.fullmatch(f.id):
+        raise ErroFerramenta(f"id {f.id!r} inválido: letras, algarismos, _, . e - (até 80)")
+
+    onde = a.get("biblioteca") or "utilizador"
+    if onde not in ("utilizador", "projeto"):
+        raise ErroFerramenta("biblioteca é \"utilizador\" ou \"projeto\"")
+    cfg = sch = None
+    if a.get("projeto"):
+        cfg, sch, _, _, _ = _projeto(_caminho(a["projeto"]))
+    if onde == "projeto":
+        if cfg is None:
+            raise ErroFerramenta("com biblioteca = \"projeto\", indica o projeto (o .pcb_sim)")
+        if not (cfg.caminho and cfg.caminho.exists()):
+            raise ErroFerramenta("a biblioteca do projeto fica ao lado do .pcb_sim, e este projeto ainda não o tem (criar_pcb_sim)")
+        base = cfg.pasta / (biblioteca.PROJECT_DIR if tipo == "peca" else termica.PASTA_PROJETO)
+        for o in (sch.parent, cfg.firmware_path):  # a pasta do KiCad e a do firmware só se leem
+            if o is not None and espaco._dentro(base, Path(o)):
+                raise ErroFerramenta(f"não escrevo em {base}: fica dentro de {o}, a pasta do KiCad ou do firmware, que o "
+                                     "pcbsim só lê. Guarda a ficha na biblioteca do utilizador (biblioteca = \"utilizador\").")
+    else:
+        base = biblioteca.dir_utilizador() if tipo == "peca" else termica.dir_utilizador()
+    destino = base / f"{f.id}.toml"
+    if destino.exists() and not a.get("substituir"):
+        raise ErroFerramenta(f"{destino} já existe: passa substituir = true para a trocar")
+    base.mkdir(parents=True, exist_ok=True)
+    cabeca = f"# Ficha escrita pela IA (pcbsim mcp, guardar_ficha) em {date.today().isoformat()}.\n"
+    tmp = destino.with_name(destino.name + ".tmp")
+    tmp.write_text(cabeca + conteudo.strip() + "\n", encoding="utf-8")
+    os.replace(tmp, destino)
+
+    linhas = [f"Guardada {destino} ({'peça' if tipo == 'peca' else 'térmica'} {f.id!r})."]
+    if tipo == "peca" and not d.get("datasheet"):
+        linhas.append("Atenção: a ficha não tem `datasheet`; põe o endereço e, num comentário, a página de cada valor.")
+    if tipo == "termico" and not d.get("fonte"):
+        linhas.append("Atenção: a ficha não tem `fonte` (de onde vêm o θJA e a T máx.).")
+    if cfg is not None:
+        nl = kicad.load(sch)
+        from .cli import _pastas_biblioteca
+
+        if tipo == "peca":
+            bib = biblioteca.Biblioteca.carregar(_pastas_biblioteca(cfg, sch), extras=cfg.pecas)
+            usam = [c.ref for c in nl.components.values() if (r := bib.identificar(c)) and r.peca.id == f.id]
+            if any(p.get("id") == f.id for p in cfg.pecas):
+                linhas.append(f"O .pcb_sim tem uma [[peca]] com o id {f.id!r}, que ganha a esta: tira-a de lá com escrever_pcb_sim.")
+        else:
+            cat = termica.catalogo(cfg.pasta if cfg.caminho else sch.parent)
+            usam = [c.ref for c in nl.components.values() if (x := cat.para(c)) and x.id == f.id]
+        linhas.append(f"Neste projeto usam-na: {', '.join(sorted(usam, key=biblioteca._natural)) if usam else 'nenhum componente (o reconhecer não bate, ou outra ficha ganha)'}.")
+    return "\n".join(linhas)
+
+
 def _placa_com_modelos(alvo: Path):
     """(cfg, sch, pcb, placa, nl, associações) com os modelos associados à mão já postos."""
     from . import kicad_pcb, modelos3d
@@ -673,6 +749,19 @@ FERRAMENTAS = {
          "url": _P("Endereço http(s) do PDF, se o esquemático não o tiver (opcional)"),
          "ficheiro": _P("Caminho de um PDF local (opcional)")},
         ["mpn"],
+    ),
+    "guardar_ficha": (
+        t_guardar_ficha,
+        "Guarda uma ficha de peça [[peca]] (de uma peça que a biblioteca não reconhece) ou uma ficha térmica [[termico]] "
+        "na biblioteca, para valer nas próximas placas em vez de ficar só neste .pcb_sim. Valida-a antes (id, tipo, "
+        "reconhecer, expressões regulares) e diz que componentes do projeto passam a usá-la. Por omissão fica na "
+        "biblioteca do utilizador (~/.pcbsim/biblioteca/); com biblioteca = \"projeto\", ao lado do .pcb_sim.",
+        {"tipo": {"type": "string", "enum": ["peca", "termico"], "description": "Que ficha é"},
+         "conteudo": _P("Uma só [[peca]] ou [[termico]] em TOML, no formato da ferramenta `formato`, com datasheet/fonte e a página de cada valor"),
+         "projeto": _P("Pasta do projeto ou .pcb_sim: diz que peças a usam (obrigatório com biblioteca = \"projeto\")"),
+         "biblioteca": {"type": "string", "enum": ["utilizador", "projeto"], "description": "Onde guardar (por omissão, utilizador)"},
+         "substituir": {"type": "boolean", "description": "Troca uma ficha com o mesmo id já guardada (por omissão, não)"}},
+        ["tipo", "conteudo"],
     ),
     "modelos3d_em_falta": (
         t_modelos3d_em_falta,

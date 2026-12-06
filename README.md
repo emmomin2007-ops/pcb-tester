@@ -354,6 +354,8 @@ o `.pcb_sim`, e a simulação continua a correr sem IA. Ferramentas: `inspeciona
 descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
 `procurar_componente` e `ler_datasheet` (índice local de componentes e datasheets),
 `modelos3d_em_falta` e `associar_modelo3d` (peças sem modelo 3D e importar um STEP),
+`guardar_ficha` (guarda na biblioteca uma ficha `[[peca]]` ou `[[termico]]` escrita
+pela IA, para servir nas próximas placas),
 `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
 antes de escrever e devolve os erros para a IA corrigir).
 
