@@ -6,7 +6,7 @@ poder ser escrito pela IA, editado na janela do pcbsim ou à mão, e lido de vol
 por qualquer um deles.
 
 ```sh
-pcbsim criar pasta_do_projeto          # escreve <pasta>/<pasta>.pcb_sim com o que encontra
+pcbsim criar pasta_do_projeto          # escreve ~/Documents/pcbsim-placas/<id>/<id>.pcb_sim (-o para outro sítio)
 pcbsim validar projeto.pcb_sim         # mostra o ambiente que dá, sem simular
 pcbsim simular projeto.pcb_sim         # abre a janela e corre
 pcbsim simular pasta_do_projeto        # usa o .pcb_sim da pasta, se houver só um

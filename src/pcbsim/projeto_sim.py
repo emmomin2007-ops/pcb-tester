@@ -49,6 +49,8 @@ TIPOS = {
     "can": "Nó CAN (o resto do carro: envia e recebe mensagens)",
     "pre_carga": "Sistema de tração: acumulador, relés com aux e condensador do inversor",
 }
+# Último número de GPIO de cada família (STM32: porto·16 + pino, até ao porto K).
+GPIO_MAX = {"esp32": 39, "esp32s3": 48, "stm32": 16 * 11 - 1}
 I2C = {"ecra": 0x3C, "sensor": 0x44}  # tipo -> endereço por omissão
 ENTRADAS = {"botao", "interruptor", "entrada", "analogico"}
 ALIMENTACAO = {"fonte", "bateria"}
@@ -116,6 +118,20 @@ def de_dict(doc: dict, caminho: Path | None = None) -> ConfigSim:
         raise ErroPcbSim(f"o ficheiro é da versão {doc['versao']}; este pcbsim só lê até à {VERSAO}")
     placa = doc.get("placa", {})
     fw = doc.get("firmware", {})
+    if not isinstance(placa, dict):
+        raise ErroPcbSim("placa tem de ser uma tabela: [placa] com esquematico = \"...\"")
+    if not isinstance(fw, dict):
+        raise ErroPcbSim("firmware tem de ser uma tabela: [firmware] com pasta = \"...\"")
+    for nome_t, tabela, campos in (("placa", placa, ("esquematico", "pcb", "ligacoes")), ("firmware", fw, ("pasta", "env", "flash"))):
+        for k in campos:
+            if k in tabela and not isinstance(tabela[k], str):
+                raise ErroPcbSim(f"[{nome_t}] {k} tem de ser texto entre aspas, não {tabela[k]!r}")
+    for k in ("nome", "notas"):
+        if k in doc and not isinstance(doc[k], str):
+            raise ErroPcbSim(f"{k} tem de ser texto entre aspas")
+    for k, exemplo in (("externo", "[[externo]]"), ("peca", "[[peca]]")):
+        if k in doc and not (isinstance(doc[k], list) and all(isinstance(x, dict) for x in doc[k])):
+            raise ErroPcbSim(f"{k} tem de ser uma lista de tabelas: escreve {exemplo} (com dois parênteses retos)")
     ligacoes = placa.get("ligacoes", "cobre")
     if ligacoes not in ("cobre", "esquema"):
         raise ErroPcbSim(f"[placa] ligacoes tem de ser \"cobre\" ou \"esquema\", não {ligacoes!r}")
@@ -176,6 +192,8 @@ def _limpo(e: dict) -> dict:
                     par[k] = float(par[k])
                 except (TypeError, ValueError):
                     raise ErroPcbSim(f"{out.get('id')}: {k} tem de ser um número")
+        if "nivel" in par and par["nivel"] not in (0, 1):  # True/False também passam (== 1/0)
+            raise ErroPcbSim(f"{out.get('id')}: nivel tem de ser 0 ou 1 (deu {par['nivel']!r})")
         out["parametros"] = {k: v for k, v in par.items() if v is not None and v != ""}
     return out
 
@@ -712,12 +730,24 @@ def _periferico(e: dict, base: Periferico | None, nl: Netlist, amb: Ambiente, ca
         if g is None and base is not None and not mudou_pino:
             g = base.gpio
         if g is None and gpio is None:
+            comp, pino = _pino(nl, conector) if conector else (None, None)
+            if comp is None:
+                porque = f"não há nenhum {conector.split('.')[0]} na placa" if conector else "falta o conector"
+            elif "." in conector and pino is None:
+                porque = f"o {comp.ref} não tem o pino {conector.partition('.')[2]}"
+            else:
+                porque = f"o pino {conector} não chega a nenhum GPIO do MCU"
             amb.avisos.append(
-                Aviso("aviso", f"{eid}: o pino {conector} não chega a nenhum GPIO do MCU; o {TIPOS.get(tipo, tipo).lower()} não vai mudar.", [conector.split(".")[0]], "config")
+                Aviso("aviso", f"{eid}: {porque}; o {TIPOS.get(tipo, tipo).lower()} não vai mudar.", [conector.split(".")[0]], "config")
             )
         gpio = g if gpio is None else gpio
         net = net or pnet
     gpio = int(gpio) if gpio is not None else -1
+    if e.get("gpio") is not None and amb.mcu is not None:
+        maximo = GPIO_MAX.get(amb.mcu.familia, GPIO_MAX["stm32"] if amb.mcu.familia.startswith("stm32") else None)
+        if maximo is not None and not 0 <= gpio <= maximo and gpio not in set(amb.mcu.gpio_por_pino.values()):
+            raise ErroPcbSim(f"{eid}: o GPIO{gpio} não existe no {amb.mcu.modelo or amb.mcu.familia} "
+                             f"(vai de 0 a {maximo}); tira o gpio para usar o do conector")
     if e.get("gpio") is not None and "." in conector:
         real, _ = gpio_do_pino(nl, amb.mcu, conector)
         if real != gpio:

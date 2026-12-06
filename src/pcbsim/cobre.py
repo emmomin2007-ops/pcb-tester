@@ -289,7 +289,7 @@ def _pad_shapes(p, ax, ay, prot) -> list:
 
 def read_copper(path: str | Path) -> tuple[list[Item], list[str]]:
     """Lê todo o cobre da placa. Devolve os itens e avisos sobre o ficheiro."""
-    root = sx.parse(Path(path).read_text(encoding="utf-8"))
+    root = sx.ler(path)
     order = _copper_order(root)
     cu = set(order)
     nets = {n[1]: n[2] for n in sx.children(root, "net") if len(n) > 2}

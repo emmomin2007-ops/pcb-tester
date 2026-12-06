@@ -491,6 +491,8 @@ def importar(origem: str | Path, *, footprint: str = "", mpn: str = "", ref: str
     off = _tripla(offset, [0.0, 0.0, 0.0], "offset_mm")
     rot = _tripla(rotacao, [0.0, 0.0, 0.0], "rotacao_graus")
     esc = _tripla(escala, [1.0, 1.0, 1.0], "escala", escalar=True)
+    if any(not x > 0 for x in esc):
+        raise ErroModelo(f"a escala tem de ser maior do que 0 (deu {escala}); 1 é o tamanho do ficheiro")
     dados, nome, fonte = _ler_modelo(origem)
     ext = formato(dados, nome)
     pasta = dir_projeto(pasta_projeto) if pasta_projeto is not None else dir_utilizador()

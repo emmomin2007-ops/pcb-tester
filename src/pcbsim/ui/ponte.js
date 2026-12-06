@@ -242,16 +242,25 @@ async function PcbsimAcao(botao, erroId, fn) {
   finally { if (b) { b.classList.add("ButtonStyleConfirm"); b.classList.remove("ButtonStyleDisabled"); } }
 }
 
-function PcbsimImportarKicad() {
+function PcbsimImportarKicad(duplicar) {
   PcbsimAcao("KOk", "KErro", async () => {
     document.getElementById("KOcupado").hidden = false;
+    let j;
     try {
-      await PcbsimPedir("/importar-kicad", {
+      j = await PcbsimPedir("/importar-kicad", {
         pasta: document.getElementById("KPasta").value,
         firmware: document.getElementById("KFirmware").value,
         nome: document.getElementById("KNome").value,
+        duplicar: duplicar === true,
       });
     } finally { document.getElementById("KOcupado").hidden = true; }
+    if (j && j.duplicado) {
+      // Esta pasta já está na lista: confirmar antes de criar outra cópia.
+      const nomes = j.duplicado.map((p) => `«${p.nome}»`).join(", ");
+      PcbsimAviso("Já importado", `Esta pasta do KiCad já está na lista como ${nomes}. Importar outra cópia?`,
+        () => PcbsimImportarKicad(true));
+      return;
+    }
     PcbsimFechar("DlgKicad");
     ["KPasta", "KFirmware", "KNome"].forEach((i) => (document.getElementById(i).value = ""));
     PcbsimMostrarLista();

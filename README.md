@@ -265,7 +265,7 @@ A IA pode gerá-lo e o pcbsim abre-o já pronto; o que se edita na janela (botã
 para simular sem a IA. Formato em [docs/formato-pcb_sim.md](docs/formato-pcb_sim.md).
 
 ```sh
-pcbsim criar examples/reles-4-canais        # escreve reles-4-canais.pcb_sim
+pcbsim criar examples/reles-4-canais        # escreve o .pcb_sim no espaço de trabalho (-o para outro sítio)
 pcbsim validar examples/reles-4-canais/reles-4-canais.pcb_sim
 pcbsim simular examples/reles-4-canais/reles-4-canais.pcb_sim
 ```

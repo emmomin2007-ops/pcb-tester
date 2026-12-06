@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from . import __version__, board, firmware, kicad, projeto_sim, qemu
+from .sexpr import SExprError
 
 
 def _print_ambiente(nl, amb, ver=None) -> None:
@@ -90,10 +91,32 @@ def _print_ambiente(nl, amb, ver=None) -> None:
         else:
             print(f"  Periférico: {p.ref} {p.tipo} no {ng(p.gpio)}{extra}, ativo a nível {p.ativo}{' · ' + num if num else ''} ({onde})")
     if getattr(amb, "energia", None) is not None and amb.energia.fontes and not amb.alimentacao:
-        for linha in amb.energia.resumo().splitlines():
+        resumo = amb.energia.resumo()
+        if amb.mcu is None and getattr(amb, "dc", None) is not None:
+            try:
+                base, maxi = _consumo_do_circuito(amb)
+                resumo = amb.energia.resumo(base, maxi, "com os botões e interruptores fechados")
+            except Exception:  # noqa: BLE001 — a estimativa é informativa
+                pass
+        for linha in resumo.splitlines():
             print(f"  Energia: {linha}")
     for a in amb.avisos:
         print(f"  [{a.gravidade}] {a.mensagem}")
+
+
+def _consumo_do_circuito(amb) -> tuple[dict[str, float], dict[str, float]]:
+    """Placa sem MCU: corrente de cada rail com tudo aberto e com os botões e interruptores
+    da placa fechados (sem firmware, as tabelas por GPIO da energia estão vazias)."""
+    placa = amb.dc
+    reles = dict(placa.reles)  # o resolver guarda o estado dos relés: não o deixar mudado
+    try:
+        base = placa.resolver({}, fechados={}).i_rails
+        refs = [p.ref for p in amb.perifericos if p.tipo in ("botao", "interruptor") and p.local == "placa"]
+        maxi = placa.resolver({}, fechados={r: True for r in refs}).i_rails
+    finally:
+        placa.reles.clear()
+        placa.reles.update(reles)
+    return base, maxi
 
 
 def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path | None]:
@@ -102,6 +125,10 @@ def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path |
     Sem `exigir_firmware`, uma placa sem firmware dá `None` (serve para verificar
     o cobre e o circuito; só o `simular` precisa do firmware).
     """
+    if not path.exists():
+        raise SystemExit(f"{path} não existe")
+    if not path.is_dir():
+        raise SystemExit(f"{path} não é uma pasta de projeto nem um .pcb_sim")
     sch = sorted(path.glob("*.kicad_sch"))
     if not sch:
         raise SystemExit(f"Não encontrei nenhum .kicad_sch em {path}")
@@ -222,6 +249,14 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
         amb.avisos.append(
             board.Aviso("info", f"Peças sem ficha na biblioteca (não entram na simulação elétrica): {lista}.", amb.nao_reconhecidas, "biblioteca")
         )
+    ilegiveis = [
+        c for c in usada.components.values()
+        if bib.tipo(c) == "resistencia" and not biblioteca.nao_montado(c) and biblioteca.valor_si(c.value) is None
+    ]
+    for c in sorted(ilegiveis, key=lambda c: biblioteca._natural(c.ref)):
+        amb.avisos.append(board.Aviso(
+            "erro", f"{c.ref}: não consigo ler o valor {c.value!r} como resistência (ex.: 330, 4k7, 10k); "
+            "na simulação fica como circuito aberto.", [c.ref], "biblioteca"))
     retirados = projeto_sim.aplicar(amb, usada, cfg)
     if retirados:
         amb.avisos.append(board.Aviso("info", f"Retirados da simulação no .pcb_sim: {', '.join(retirados)}.", [], "config"))
@@ -238,7 +273,10 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
 
     pasta = getattr(cfg, "pasta", None) if cfg is not None and getattr(cfg, "caminho", None) else None
     amb.bib, amb.pasta = bib, pasta or Path(sch).parent
-    amb.termica = termica.Termica.construir(usada, termica.catalogo(pasta or Path(sch).parent), pcb=pcb)
+    cat_termico = termica.catalogo(pasta or Path(sch).parent)
+    amb.termica = termica.Termica.construir(usada, cat_termico, pcb=pcb)
+    for e in cat_termico.erros:  # uma ficha própria com erros não entra: dizê-lo
+        amb.avisos.append(board.Aviso("aviso", f"Ficha térmica ignorada: {e}", [], "termica"))
     if not amb.alimentacao:
         try:
             res.avisos.extend(termica.avisos(_temperaturas_pior(amb), " (com todas as saídas ligadas)"))
@@ -434,6 +472,8 @@ def carregar_projeto(alvo: str | Path, so_esquema: bool = False):
         except projeto_sim.ErroPcbSim as e:
             raise SystemExit(f"Erro no {f.name}: {e}")
         sch = cfg.esquematico_path
+        if not cfg.esquematico:
+            raise SystemExit(f"{f.name}: falta o esquemático ([placa] esquematico = \"<ficheiro>.kicad_sch\")")
         if sch is None or not sch.exists():
             raise SystemExit(f"{f.name}: o esquemático {cfg.esquematico!r} não existe")
         pcb = cfg.pcb_path if cfg.pcb else None
@@ -467,12 +507,29 @@ def cmd_criar(args) -> int:
     if fw is None:
         print(f"Aviso: não encontrei o firmware (platformio.ini) em {pasta}; o .pcb_sim fica sem firmware.")
     pcb = find_pcb(sch)
-    if args.saida:
-        out = Path(args.saida).resolve().with_suffix(projeto_sim.EXTENSAO)
-        cfg = projeto_sim.novo(out.parent, sch, pcb, fw, args.nome or out.stem)
-        cfg.caminho = out
-    else:
-        cfg = projeto_sim.novo(pasta, sch, pcb, fw, args.nome)
+    out = Path(args.saida).resolve().with_suffix(projeto_sim.EXTENSAO) if args.saida else None
+    if out is None:
+        # Por omissão no espaço de trabalho (~/Documents/pcbsim-placas/<id>/), como no MCP e
+        # no Início: a pasta do KiCad e a do firmware só são lidas.
+        from . import espaco
+
+        esp = espaco.Espaco.carregar()
+        ja = [Path(pl["pcb_sim"]) for p in esp.importados_de(pasta) for pl in p["placas"] if Path(pl["pcb_sim"]).exists()]
+        if not ja:
+            try:
+                proj = esp.importar_kicad(pasta, nome=args.nome)
+            except espaco.ErroEspaco as e:
+                raise SystemExit(f"Erro: {e}")
+            esp.guardar()
+            f = Path(proj["placas"][0]["pcb_sim"])
+            n = len(projeto_sim.carregar(f).externos or [])
+            print(f"Criado {f} com {n} periférico(s) externo(s) (espaço de trabalho; aparece no Início).")
+            return 0
+        if not args.substituir:
+            raise SystemExit(f"Este projeto já está no espaço de trabalho: {ja[0]} (usa --substituir para o refazer, ou -o para outro sítio)")
+        out = ja[0]
+    cfg = projeto_sim.novo(out.parent, sch, pcb, fw, args.nome or out.stem)
+    cfg.caminho = out
     if cfg.caminho.exists() and not args.substituir:
         raise SystemExit(f"{cfg.caminho} já existe (usa --substituir para o reescrever)")
     nl = kicad.load(sch, use_kicad_cli=False if args.sem_kicad_cli else None)
@@ -517,6 +574,14 @@ def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[
     cfg, sch, pcb, _, usar_cobre = carregar_projeto(alvo)
     nl = kicad.load(sch, use_kicad_cli=False if sem_kicad_cli else None)
     amb, _, _, usada = _build(nl, sch, usar_cobre, cfg, pcb)
+    validos = set(amb.mcu.gpio_por_pino.values()) if amb.mcu else set()
+    for g in niveis or {}:
+        if g not in validos:
+            raise SystemExit(f"--gpio: o GPIO{g} não é um pino do MCU nesta placa"
+                             + (f" (GPIOs: {', '.join(map(str, sorted(validos)))})" if validos else " (a placa não tem MCU)"))
+    for ref in fechados or {}:
+        if ref not in usada.components:
+            raise SystemExit(f"--fechado: não há nenhum {ref} na placa")
     bib = biblioteca.Biblioteca.carregar(Path(sch).parent, extras=cfg.pecas if cfg else None)
     pasta = cfg.pasta if getattr(cfg, "caminho", None) else Path(sch).parent
     return netlist_spice.gerar(usada, bib, amb, amb.dc.rails if amb.dc else amb.rails, niveis, fechados,
@@ -528,7 +593,14 @@ def cmd_spice(args) -> int:
     niveis = {}
     for txt in args.gpio or []:
         g, _, n = txt.partition("=")
-        niveis[int(g.upper().removeprefix("GPIO"))] = n.strip().lower()
+        n = n.strip().lower()
+        try:
+            gpio = int(g.strip().upper().removeprefix("GPIO"))
+        except ValueError:
+            gpio = None
+        if gpio is None or n not in ("0", "1", "z"):
+            raise SystemExit(f"--gpio {txt!r}: usa G=0, G=1 ou G=z (ex.: --gpio 2=1)")
+        niveis[gpio] = n
     fechados = {ref: True for ref in args.fechado or []}
     ns = spice_do_projeto(args.projeto, niveis, fechados, args.sem_kicad_cli)
     if args.saida:
@@ -578,15 +650,19 @@ def passo_automatico_ms(amb) -> float:
     return 1.0 if any(p.tipo in rapidos for p in amb.perifericos) else 5.0
 
 
-def agendar_entradas(sim, entradas: list[str]) -> None:
+def agendar_entradas(sim, entradas: list[str], duracao: float | None = None) -> None:
     """--entrada SW2=1@3: aos 3 s, premir o SW2 (para testes sem janela)."""
     for txt in entradas or []:
         try:
             ref, resto = txt.split("=", 1)
             valor, quando = resto.rsplit("@", 1)
-            atraso = float(quando)
+            atraso = float(quando.replace(",", "."))
         except ValueError:
             raise SystemExit(f"--entrada {txt!r}: usa REF=0|1@segundos (ex.: SW2=1@3)")
+        if atraso < 0:
+            raise SystemExit(f"--entrada {txt!r}: o tempo (depois do @) não pode ser negativo")
+        if duracao is not None and atraso > duracao:
+            print(f"Aviso: --entrada {txt}: aos {quando} s, depois do fim da simulação (--duracao {duracao:g}); não vai acontecer.")
         m = next((m for m in sim.models if m.p.ref == ref and (hasattr(m, "nivel") or m.p.tipo in ("sensor", "bateria", "can", "pre_carga"))), None)
         if m is None:
             raise SystemExit(f"--entrada: {ref} não é uma entrada desta placa")
@@ -708,7 +784,7 @@ def _correr(sim, args, amb) -> int:
     signal.signal(signal.SIGTERM, _terminar)
     if args.acelerar_bateria and getattr(amb, "energia", None) is not None:
         amb.energia.acelerar = args.acelerar_bateria
-    agendar_entradas(sim, args.entrada)
+    agendar_entradas(sim, args.entrada, args.duracao)
     sim.start()
     avisos_do_arranque(sim, args.tempo_real)
     try:
@@ -726,7 +802,7 @@ def _correr(sim, args, amb) -> int:
     if not sim.runner.running() and sim.runner.proc and sim.runner.proc.returncode not in (0, -15, None):
         print("O QEMU terminou com erro:\n" + "\n".join(sim.runner.stderr_tail), file=sys.stderr)
     resumo = {m.p.ref: m.transicoes for m in sim.models if hasattr(m, "transicoes")}
-    print(f"Resumo: {resumo}")
+    print("Resumo (mudanças de estado): " + (", ".join(f"{ref} {n}" for ref, n in resumo.items()) or "nenhum periférico"))
     if sim.energia is not None:
         for ref, f in sim.energia.fontes.items():
             extra = f", carga {f['carga_pct']:.1f} %" if f.get("carga_pct") is not None else ""
@@ -927,6 +1003,8 @@ def cmd_projetos(args) -> int:
     esp = espaco.Espaco.carregar()
     try:
         if args.importar_kicad:
+            for ja in esp.importados_de(args.importar_kicad):
+                print(f"Aviso: esta pasta já estava importada como {ja['id']} ({ja['nome']}); fica outra cópia.")
             p = esp.importar_kicad(args.importar_kicad, args.firmware, args.nome)
             esp.guardar()
             print(f"Importado: {p['nome']} -> {p['placas'][0]['pcb_sim']}")
@@ -986,7 +1064,7 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("criar", help="escreve o ficheiro .pcb_sim de uma pasta de projeto")
     s.add_argument("projeto", help="pasta com o .kicad_sch e o firmware")
-    s.add_argument("-o", "--saida", help="caminho do .pcb_sim (por omissão, <pasta>/<nome da pasta>.pcb_sim)")
+    s.add_argument("-o", "--saida", help="caminho do .pcb_sim (por omissão, no espaço de trabalho: ~/Documents/pcbsim-placas/<id>/)")
     s.add_argument("--nome", help="nome do projeto de simulação")
     s.add_argument("--substituir", action="store_true", help="reescreve o ficheiro se já existir")
     s.add_argument("--sem-kicad-cli", action="store_true")
@@ -1001,7 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("projeto", help="ficheiro .pcb_sim ou pasta com o .kicad_sch e o firmware")
     s.add_argument("-e", "--env")
     s.add_argument("--flash", help="usa esta imagem de flash em vez de compilar")
-    s.add_argument("--duracao", type=float, help="segundos a simular (por omissão, até Ctrl+C)")
+    s.add_argument("--duracao", type=_positivo, help="segundos a simular (por omissão, até Ctrl+C)")
     s.add_argument("--sem-interface", action="store_true", help="não abre a janela (só terminal)")
     s.add_argument("--preparar", action="store_true", help="abre a janela no Preparar (sem compilar nem arrancar o QEMU)")
     s.add_argument("--serie", action="store_true", help="mostra a porta série no terminal")
@@ -1074,7 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         return args.fn(args)
-    except (kicad.KicadError, firmware.FirmwareError, qemu.QemuError, projeto_sim.ErroPcbSim) as e:
+    except (kicad.KicadError, firmware.FirmwareError, qemu.QemuError, projeto_sim.ErroPcbSim, SExprError) as e:
         print(f"Erro: {e}", file=sys.stderr)
         return 1
 

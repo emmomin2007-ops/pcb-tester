@@ -219,8 +219,15 @@ def avisos(temps: dict[str, dict], contexto: str = "") -> list[Aviso]:
     n = lambda x, c=0: f"{x:.{c}f}".replace(".", ",")
     for ref, d in sorted(temps.items(), key=lambda kv: -(kv[1].get("t_c") or 0)):
         if d["estado"] == "excesso":
-            extra = f" e dissipa {n(d['p_w'] * 1000)} mW (máx. {n(d['p_max_w'] * 1000)} mW)" if d.get("p_max_w") and d["p_w"] > d["p_max_w"] else ""
-            out.append(Aviso("erro", f"{ref}: chega a {n(d['t_c'])} °C, acima do máximo ({n(d['t_max_c'])} °C){extra}{contexto}.", [ref], "termica"))
+            potencia = bool(d.get("p_max_w")) and d["p_w"] > d["p_max_w"]
+            casas = 1 if potencia and round(d["p_w"] * 1000) == round(d["p_max_w"] * 1000) else 0  # 75,4 > 75,0
+            p_txt = f"dissipa {n(d['p_w'] * 1000, casas)} mW, acima do máximo ({n(d['p_max_w'] * 1000, casas)} mW)" if potencia else ""
+            if d["t_c"] > d["t_max_c"]:
+                extra = f" e {p_txt}" if potencia else ""
+                msg = f"{ref}: chega a {n(d['t_c'])} °C, acima do máximo ({n(d['t_max_c'])} °C){extra}{contexto}."
+            else:  # só a potência passa do máximo da ficha
+                msg = f"{ref}: {p_txt}; chega a {n(d['t_c'])} °C (máx. {n(d['t_max_c'])} °C){contexto}."
+            out.append(Aviso("erro", msg, [ref], "termica"))
         elif d["estado"] == "quente":
             out.append(Aviso("aviso", f"{ref}: chega a {n(d['t_c'])} °C, perto do máximo ({n(d['t_max_c'])} °C){contexto}.", [ref], "termica"))
     sem = sorted(r for r, d in temps.items() if d["estado"] == "sem_ficha" and d["p_w"] >= 0.05)

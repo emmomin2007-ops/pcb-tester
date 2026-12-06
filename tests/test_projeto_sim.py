@@ -42,15 +42,29 @@ def test_toml_ida_e_volta():
     assert tomllib.loads(projeto_sim.dumps(doc)) == doc
 
 
+def _criado(pasta) -> Path:
+    """O .pcb_sim que o `criar` escreveu no espaço de trabalho para esta pasta do KiCad."""
+    from pcbsim import espaco
+
+    return Path(espaco.Espaco.carregar().importados_de(pasta)[0]["placas"][0]["pcb_sim"])
+
+
 def test_criar_e_validar(reles, capsys):
+    from pcbsim import espaco
+
+    antes = sorted(p.name for p in reles.iterdir())
     assert main(["criar", str(reles), "--sem-kicad-cli"]) == 0
-    f = reles / "reles.pcb_sim"
+    f = _criado(reles)
+    assert f.parent.parent == espaco.raiz() and sorted(p.name for p in reles.iterdir()) == antes  # nada na pasta do KiCad
     texto = f.read_text(encoding="utf-8")
-    assert 'esquematico = "reles-4-canais.kicad_sch"' in texto and 'ligacoes = "cobre"' in texto
+    assert 'reles-4-canais.kicad_sch"' in texto and 'ligacoes = "cobre"' in texto
     # O GPIO das cargas vem das pistas: não fica preso no ficheiro.
     assert "gpio =" not in texto
     with pytest.raises(SystemExit):
         main(["criar", str(reles), "--sem-kicad-cli"])
+    assert main(["criar", str(reles), "--sem-kicad-cli", "--substituir"]) == 0 and _criado(reles) == f
+    assert main(["criar", str(reles), "--sem-kicad-cli", "-o", str(reles.parent / "aqui.pcb_sim")]) == 0
+    assert 'esquematico = "reles/reles-4-canais.kicad_sch"' in (reles.parent / "aqui.pcb_sim").read_text(encoding="utf-8")
     assert main(["validar", str(f), "--sem-kicad-cli"]) == 0
     assert "Carga" not in capsys.readouterr().err
 
@@ -154,9 +168,9 @@ def test_entrada_na_simulacao(reles):
 def test_criar_sem_firmware(reles, capsys):
     shutil.rmtree(reles / "firmware")
     assert main(["criar", str(reles), "--sem-kicad-cli"]) == 0
-    texto = (reles / "reles.pcb_sim").read_text(encoding="utf-8")
+    texto = _criado(reles).read_text(encoding="utf-8")
     assert "não encontrei o firmware" in capsys.readouterr().out
-    assert 'esquematico = "reles-4-canais.kicad_sch"' in texto
+    assert 'reles-4-canais.kicad_sch"' in texto
 
 
 def test_criar_liga_so_a_fonte_principal():

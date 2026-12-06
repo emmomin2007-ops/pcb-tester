@@ -75,6 +75,21 @@ def parse(text: str) -> SExpr:
     return root
 
 
+def ler(path) -> SExpr:
+    """Lê e interpreta um ficheiro KiCad; um ficheiro estragado dá um SExprError com o nome."""
+    from pathlib import Path
+
+    path = Path(path)
+    try:
+        texto = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise SExprError(f"{path.name}: não é um ficheiro de texto do KiCad (está estragado?)") from None
+    try:
+        return parse(texto)
+    except SExprError as e:
+        raise SExprError(f"{path.name}: {e}; o ficheiro está cortado ou estragado (volta a guardá-lo no KiCad)") from None
+
+
 # ---- ajudas para navegar na árvore -------------------------------------
 
 

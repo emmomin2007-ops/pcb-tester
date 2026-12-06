@@ -167,7 +167,9 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(min(n, 2_000_000)) or b"{}")
+                body = json.loads(self.rfile.read(min(max(n, 0), 2_000_000)) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("o corpo tem de ser um objeto JSON")
             except (ValueError, json.JSONDecodeError):
                 self._json(400, {"erro": "pedido inválido"})
                 return
@@ -251,8 +253,12 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                 from .projeto_sim import ErroPcbSim
 
                 editor = ctx.editor
+                externos = body.get("externos") or []
+                if not isinstance(externos, list) or not all(isinstance(e, dict) for e in externos):
+                    self._json(400, {"erro": "externos tem de ser uma lista de periféricos"})
+                    return
                 try:
-                    amb = editor.aplicar(body.get("externos") or [], body.get("caminho") or None, bool(body.get("guardar", True)))
+                    amb = editor.aplicar(externos, body.get("caminho") or None, bool(body.get("guardar", True)))
                 except ErroPcbSim as e:
                     self._json(400, {"erro": str(e)})
                     return

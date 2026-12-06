@@ -81,7 +81,10 @@ def massa(placa: PlacaDC) -> str:
 
 
 def _num(x: float, casas: int) -> str:
-    return f"{x:.{casas}f}".replace(".", ",")
+    s = f"{x:.{casas}f}"
+    if s.startswith("-") and float(s) == 0:  # -0,0 µA: um resto numérico, não um sinal
+        s = s[1:]
+    return s.replace(".", ",")
 
 
 def formatar(valor: float | None, unidade: str) -> str:

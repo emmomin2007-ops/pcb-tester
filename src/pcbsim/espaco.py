@@ -77,9 +77,11 @@ class Espaco:
         f = _indice()
         try:
             doc = json.loads(f.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError("não é um objeto JSON")
         except FileNotFoundError:
             doc = {}
-        except (OSError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:  # ValueError inclui o JSONDecodeError
             # Nunca perder o índice em silêncio: guarda-se uma cópia e começa-se de novo.
             copia = f.with_name(f"espaco-estragado-{int(time.time())}.json")
             try:
@@ -227,6 +229,18 @@ class Espaco:
             componentes.registar_seguro(nl, sch, amb.pecas)  # índice de componentes e datasheets
         origem = {"tipo": "kicad", "pasta": str(pasta_kicad), "firmware": str(fw) if fw else ""}
         return self._novo(nome, f, resumo, pid=pid, origem=origem)
+
+    def importados_de(self, pasta: str | Path) -> list[dict]:
+        """Os projetos já importados desta pasta do KiCad (ou do .kicad_pro / .kicad_sch) cujo
+        .pcb_sim ainda existe: para avisar antes de criar outro igual."""
+        alvo = Path(pasta).expanduser().resolve()
+        if alvo.is_file():
+            alvo = alvo.parent
+        return [
+            p for p in self.projetos
+            if (p.get("origem") or {}).get("tipo") == "kicad" and Path((p.get("origem") or {}).get("pasta") or "/nada").resolve() == alvo
+            and any(Path(pl["pcb_sim"]).exists() for pl in p["placas"])
+        ]
 
     def marcar_aberto(self, ficheiro: str | Path, resumo: dict | None = None) -> dict:
         """Regista a abertura de um .pcb_sim (acrescenta-o à lista se ainda lá não está).
