@@ -243,3 +243,21 @@ def test_circuito_so_se_resolve_quando_os_rails_mudam():
     sim._ciclo()
     assert sim.perfil["passos"] == 2000
     assert 1 <= len(chamadas) <= 2  # o arranque (e a primeira energia), não um por cada 0,25 s
+
+
+def test_solucao_dc_repetida_vem_da_cache():
+    """Um GPIO a alternar entre dois níveis dá só duas soluções DC diferentes: a terceira
+    vez que um estado aparece, a solução vem da cache e é a mesma."""
+    from test_entradas import EX, _amb_pot
+
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    placa = amb.dc
+    g = next(iter(placa.gpio_net))
+    chamadas = []
+    original = placa._resolver
+    placa._resolver = lambda *a, **k: (chamadas.append(1), original(*a, **k))[1]
+    sols = [placa.resolver({g: str(k % 2)}) for k in range(6)]
+    assert len(chamadas) == 2
+    assert sols[0] is sols[2] is sols[4] and sols[1] is sols[3]
+    net = placa.gpio_net[g]
+    assert sols[0].nets[net] != sols[1].nets[net]  # níveis diferentes, soluções diferentes

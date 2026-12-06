@@ -44,6 +44,7 @@ from .netlist import Netlist
 
 _TERMINAIS = ("a", "b", "k", "c", "e", "d", "g", "s")
 R_CONTACTO = 0.05  # Ω: botão, interruptor ou contacto de relé fechado
+CACHE_MAX = 256  # soluções guardadas por estado das entradas (PlacaDC.resolver)
 MAX_ITER_RELES = 6  # um relé que fecha pode mudar a bobina de outro (cadeias de relés)
 
 
@@ -118,6 +119,10 @@ class _Ilha:
     gpios: list[int] = field(default_factory=list)  # GPIOs cuja net está nesta ilha
 
 
+def _congelar(d: dict) -> tuple:
+    return tuple(sorted(d.items(), key=lambda kv: str(kv[0])))
+
+
 @dataclass
 class PlacaDC:
     """O circuito da placa inteira, montado uma vez e resolvido a cada pedido."""
@@ -136,11 +141,16 @@ class PlacaDC:
     contactos: dict[str, dict] = field(default_factory=dict)  # relé -> {"com", "no", "nc", "operar_v", "libertar_v"}
     reles: dict[str, bool] = field(default_factory=dict)  # estado atual de cada relé (fechado = COM–NO)
     _palpite: dict[str, float] = field(default_factory=dict)
+    # Soluções já calculadas, pelas entradas do resolver e o estado dos relés: um firmware que
+    # mexe muito num GPIO alterna entre poucos estados, e a mesma entrada dá a mesma solução.
+    _cache: dict = field(default_factory=dict, repr=False)
+    _cache_energia: object = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)  # o ciclo e a janela resolvem ao mesmo tempo
 
     def __getstate__(self) -> dict:  # a janela copia o ambiente (deepcopy): o lock não se copia
         d = dict(self.__dict__)
         d.pop("_lock", None)
+        d["_cache"], d["_cache_energia"] = {}, None
         return d
 
     def __setstate__(self, d: dict) -> None:
@@ -260,12 +270,26 @@ class PlacaDC:
         Os relés guardam o estado entre chamadas (histerese); quando um muda, a placa
         volta a resolver-se com os contactos novos."""
         with self._lock:
+            if energia is not self._cache_energia:  # outro estado da energia: as correntes mudam
+                self._cache.clear()
+                self._cache_energia = energia
+            chave = (_congelar({g: str(v) for g, v in (niveis or {}).items()}), _congelar(tensoes or {}),
+                     _congelar(fechados or {}), _congelar(externas or {}), _congelar(self.reles),
+                     # As peças só mudam no `construir`; tirar uma à mão (testes) muda a contagem.
+                     len(self.elementos), len(self.contactos), len(self.interruptores), len(self.gpio_net))
+            sol = self._cache.get(chave)
+            if sol is not None:
+                self.reles = dict(sol.reles)
+                return sol
             sol = self._resolver(niveis, tensoes, energia, fechados or {}, externas or {})
             for _ in range(MAX_ITER_RELES):
                 if not self._bobinas(sol.componentes):
                     break
                 sol = self._resolver(niveis, tensoes, energia, fechados or {}, externas or {})
             sol.reles = dict(self.reles)
+            if len(self._cache) >= CACHE_MAX:
+                self._cache.clear()
+            self._cache[chave] = sol
             return sol
 
     def _resolver(self, niveis, tensoes, energia, fechados: dict[str, bool], externas: dict) -> Solucao:
