@@ -10,6 +10,10 @@ body { flex-direction: column; }
 #EspacoTrabalho .TituloLado { font-weight: 700; color: var(--fg-color-text); margin-bottom: 4px; }
 #EspacoTrabalho .Caminho { font: 11px/15px ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg-color-label); word-break: break-all; user-select: text; -webkit-user-select: text; }
 #EspacoTrabalho .Nota { color: var(--fg-color-disabled); margin-top: 8px; }
+#ClaudeDesktop { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-color); }
+#ClaudeDesktop .Nota { margin-top: 2px; margin-bottom: 8px; }
+#ClaudeDesktop .Nota.Problema { color: var(--warn-color); }
+#ClaudeLigar { display: inline-block; }
 #EspacoTrabalho .Versao { color: var(--fg-color-disabled); margin-top: 10px; }
 
 #RightBoard { min-width: 0; }

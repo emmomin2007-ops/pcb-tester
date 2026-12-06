@@ -96,6 +96,20 @@ Aplicações (ver "Assinatura" abaixo). Depois de um `git pull` que mude o patch
 QEMU, recompila-o (`pcbsim instalar-qemu --compilar`) e repete a construção e a
 instalação.
 
+### Ligar a app ao Claude Desktop (MCP)
+
+A app traz o servidor MCP (`pcbsim mcp`) dentro, mas não mexe sozinha no Claude
+Desktop. No Início, em **IA (Claude Desktop)**, o botão **Ligar ao Claude Desktop**
+escreve a entrada `pcbsim` em
+`~/Library/Application Support/Claude/claude_desktop_config.json` com o Python da
+app (`…/PCBSim.app/Contents/Resources/python/bin/python3 -m pcbsim mcp`). O resto da
+configuração fica igual, e antes de escrever guarda uma cópia ao lado
+(`….antes-do-pcbsim` da primeira vez e `….<data-hora>` de cada vez). Depois, fecha
+o Claude Desktop (⌘Q) e volta a abri-lo. O Início mostra se o Claude Desktop já usa
+esta app, outro pcbsim (por exemplo o do venv) ou um Python que já não existe. Se a
+app estiver a correr numa cópia temporária do macOS (App Translocation, quando é aberta
+fora de Aplicações com quarentena), o botão recusa: move-a para Aplicações primeiro.
+
 ## O que vai dentro e o que fica fora
 
 | Dentro do .app | Fora (descarregado na primeira vez, partilhado com o pcbsim da linha de comandos) |

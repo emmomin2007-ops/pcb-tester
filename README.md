@@ -361,6 +361,9 @@ antes de escrever e devolve os erros para a IA corrigir; com erros não grava, a
 ser com `forcar = true`). Nenhuma ferramenta escreve dentro da pasta do KiCad nem na
 do firmware: o `.pcb_sim` e a biblioteca do projeto ficam no espaço de trabalho.
 
+Na app do Mac, o botão **Ligar ao Claude Desktop** do Início faz o mesmo com o Python
+da app (ver `docs/app-mac.md`). No terminal:
+
 ```sh
 pcbsim mcp --instalar        # acrescenta-o ao Claude Desktop (guarda uma cópia da configuração)
 claude mcp add pcbsim -- "$(which python)" -m pcbsim mcp   # no Claude Code

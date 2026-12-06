@@ -185,6 +185,8 @@ def test_instalar_duas_vezes_guarda_a_configuracao_original(tmp_path):
     servidor_mcp.instalar(cfg)
     servidor_mcp.instalar(cfg)
     assert (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").read_text() == original
+    # E uma cópia datada de cada vez (a de antes de cada mudança).
+    assert len(list(tmp_path.glob("claude_desktop_config.json.2*"))) >= 1
 
 
 def test_instalar_com_configuracao_estragada(tmp_path):
