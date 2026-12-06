@@ -32,6 +32,8 @@ def _print_ambiente(nl, amb, ver=None) -> None:
     if ver is not None:
         erros = sum(1 for e in ver.erros if e.gravidade == "erro")
         print(f"  Cobre da PCB: {ver.ilhas} ilhas de cobre, {erros} erro(s) de ligação; a simulação usa as ligações do cobre")
+    else:
+        print("  Ligações: as do esquemático; o cobre da PCB não é verificado")
     if amb.alimentacao:
         print(f"  SEM ALIMENTAÇÃO: {amb.alimentacao}")
     if amb.mcu:
@@ -199,6 +201,7 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
 
         amb, ver = cobre.environment(nl, pcb, bib)
         usada = ver.netlist
+    amb.avisos[:0] = _avisos_cobre(cfg, sch, pcb, usar_cobre)
     amb.pecas, amb.nao_reconhecidas = bib.relatorio(usada)
     from . import precarga
 
@@ -247,6 +250,32 @@ def _build(nl, sch: Path, usar_cobre: bool = True, cfg=None, pcb: Path | None = 
     if amb.alimentacao and not any(a.mensagem == amb.alimentacao for a in amb.avisos):
         amb.avisos.insert(0, board.Aviso("erro", amb.alimentacao, [amb.mcu.ref] if amb.mcu else [], "alimentacao"))
     return amb, ver, pcb, usada
+
+
+def _avisos_cobre(cfg, sch: Path, pcb: Path | None, usar_cobre: bool) -> list:
+    """Avisos sobre de onde vêm as ligações: a simulação tem de usar o cobre da PCB.
+
+    Com `ligacoes = "cobre"` e sem PCB, as ligações vêm do esquemático e uma pista em
+    falta passava sem erro: é um erro. Com a PCB encontrada ao lado do esquemático porque
+    o .pcb_sim não a indica, um aviso para a escrever no ficheiro.
+    """
+    ficheiro = cfg is not None and getattr(cfg, "caminho", None) is not None  # um .pcb_sim (no disco ou a escrever)
+    if usar_cobre and pcb is None:
+        onde = f"no {Path(cfg.caminho).name} nem ao lado de {Path(sch).name}" if ficheiro else f"ao lado de {Path(sch).name}"
+        return [board.Aviso(
+            "erro",
+            f"Não encontrei a PCB (.kicad_pcb) {onde}: a simulação usa as ligações do esquemático e não verifica o cobre "
+            "(uma pista em falta passa sem erro). Indica-a em [placa] com pcb = \"<placa>.kicad_pcb\", ou escreve "
+            "ligacoes = \"esquema\" para simular só o esquemático de propósito.",
+            [], "cobre")]
+    if ficheiro and pcb is not None and not cfg.pcb:
+        rel = projeto_sim._rel(pcb.resolve(), Path(cfg.caminho).resolve().parent)
+        return [board.Aviso(
+            "aviso",
+            f"O {Path(cfg.caminho).name} não indica a PCB; usei {pcb.name}, que está ao lado do esquemático. "
+            f"Acrescenta pcb = \"{rel}\" em [placa] para não depender disto.",
+            [], "cobre")]
+    return []
 
 
 class Editor:
@@ -399,12 +428,23 @@ def carregar_projeto(alvo: str | Path, so_esquema: bool = False):
         pcb = cfg.pcb_path if cfg.pcb else None
         if pcb is not None and not pcb.exists():
             raise SystemExit(f"{f.name}: a PCB {cfg.pcb!r} não existe")
+        pcb = pcb_do_ficheiro(cfg, sch, pcb)
         fw = cfg.firmware_path
-        return cfg, sch, pcb, fw, cfg.ligacoes == "cobre" and pcb is not None and not so_esquema
+        return cfg, sch, pcb, fw, cfg.ligacoes == "cobre" and not so_esquema
     sch, fw = find_project(alvo, exigir_firmware=False)
     pcb = find_pcb(sch)
     cfg = projeto_sim.novo(alvo, sch, pcb, fw)
     return cfg, sch, pcb, fw, pcb is not None and not so_esquema
+
+
+def pcb_do_ficheiro(cfg, sch: Path, pcb: Path | None) -> Path | None:
+    """A PCB de um .pcb_sim: a de `pcb =` ou, sem ela e com `ligacoes = "cobre"`, a que está
+    ao lado do esquemático (como o `criar` e o `importar`). O `_build` avisa que o ficheiro
+    não a indica, ou dá erro se não houver nenhuma: a simulação nunca troca o cobre pelo
+    esquemático sem o dizer."""
+    if pcb is None and cfg.ligacoes == "cobre":
+        return find_pcb(sch)
+    return pcb
 
 
 def cmd_criar(args) -> int:
@@ -451,7 +491,11 @@ def cmd_validar(args) -> int:
     if cfg.pecas:
         print(f"  Fichas de peças no ficheiro: {', '.join(p['id'] for p in cfg.pecas)}")
     _print_ambiente(nl, amb, ver)
-    return 1 if amb.mcu is None and not so_circuito(amb) else 0
+    erros = sum(a.gravidade == "erro" for a in amb.avisos)
+    print(f"Resultado: {f'{erros} erro(s)' if erros else 'sem erros'}")
+    # A verificação falha com erros na placa (cobre, sobretensões, correntes...) e sem MCU
+    # numa placa que não se simula só pelo circuito.
+    return 1 if erros or (amb.mcu is None and not so_circuito(amb)) else 0
 
 
 def spice_do_projeto(alvo, niveis: dict[int, str] | None = None, fechados: dict[str, bool] | None = None,

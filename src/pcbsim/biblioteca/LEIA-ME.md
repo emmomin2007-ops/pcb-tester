@@ -14,6 +14,31 @@ Cada ficheiro `.toml` tem uma ou mais `[[peca]]`. Uma peça diz:
 - `datasheet` (opcional): o endereço da datasheet de onde vêm os valores. Num
   comentário ao lado de cada valor, a página ou a tabela (ex.: `# p. 5, tabela 7.5`).
 
+### Máximos absolutos (sobretensões)
+
+Com estes campos no `eletrico`, uma tensão acima do máximo é um **erro** ("Sobretensão:
+... na placa real fica destruído"), verificado com as tensões dos rails sem carga
+(`eletrico.sobretensoes`). Sem o campo, a peça não é verificada: o valor vem da
+tabela "Absolute Maximum Ratings" da datasheet, nunca de um palpite.
+
+| Tipo | Campo | O que se compara |
+|---|---|---|
+| `mcu` | `v_max_alim_v` | a net do pino `alimentacao` |
+| `mcu` | `v_max_pino_v` | cada GPIO ligado diretamente a um rail |
+| `regulador` | `v_max_entrada_v` | a net do pino `entrada` |
+| `rele` | `v_max_bobina` (fração de `v_bobina_v`, ex.: 1.3) | a bobina, com o lado que não está num rail à massa |
+
+Quando a ficha junta peças de fabricantes diferentes, o máximo pode ir por peça, numa
+tabela {expressão regular do valor/MPN = número}; a peça sem número na tabela não é
+verificada:
+
+```toml
+eletrico = { vout_v = 3.3, v_max_entrada_v = { "AMS1117" = 15.0, "LM1117" = 20.0 } }
+```
+
+Uma fonte externa com tensão negativa numa net que não é negativa pelo nome (`-12V`,
+`VEE`, `NEG`) também é um erro: polaridade invertida.
+
 Os valores vêm da datasheet, não de memória. A IA lê-a com as ferramentas MCP
 `procurar_componente` e `ler_datasheet` (índice local em `~/.pcbsim/componentes`,
 ver `src/pcbsim/componentes.py`).

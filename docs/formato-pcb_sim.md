@@ -261,4 +261,12 @@ placa com CAN ou ADC isolado, campos e parâmetros que o pcbsim não conhece).
   pasta, são recalculados.
 * A simulação usa sempre as ligações do cobre (`ligacoes = "cobre"`): o ficheiro diz
   o que está fora da placa, nunca muda as pistas.
+* Sem `pcb =` (e com `ligacoes = "cobre"`, que é o valor por omissão), o pcbsim usa a
+  `.kicad_pcb` que está ao lado do esquemático e dá um aviso para a escrever no ficheiro.
+  Se não houver nenhuma, é um **erro**: as ligações viriam do esquemático e uma pista em
+  falta passava. Para simular só o esquemático de propósito, escreve `ligacoes = "esquema"`
+  (a saída diz "Ligações: as do esquemático").
+* `pcbsim validar` sai com o código 1 quando a placa tem erros (cobre em falta,
+  sobretensões, correntes acima do máximo, ...) e escreve `Resultado: N erro(s)`, como
+  as ferramentas MCP.
 * Campos desconhecidos são ignorados, para versões futuras poderem acrescentar coisas.
