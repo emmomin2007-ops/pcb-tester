@@ -119,3 +119,44 @@ def test_instalar_no_claude_desktop(tmp_path):
     assert doc["tema"] == "escuro" and "outro" in doc["mcpServers"]
     assert doc["mcpServers"]["pcbsim"]["args"] == ["-m", "pcbsim", "mcp"]
     assert (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").exists()
+
+
+def test_pedidos_estranhos_nao_derrubam_o_servidor():
+    """Um JSON válido que não é um pedido (número, lista, null, params em lista) responde com
+    erro e o servidor continua a responder a seguir."""
+    import io
+
+    linhas = ["42", '"x"', "null", "[1, 2]",
+              '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[1]}',
+              '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspecionar_placa","arguments":[1]}}',
+              '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"inspecionar_placa","arguments":{"caminho":"x"}}}',
+              '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"netlist_spice","arguments":{}}}',
+              '{"jsonrpc":"2.0","id":99,"method":"ping"}']
+    saida = io.StringIO()
+    assert servidor_mcp.servir(io.StringIO("\n".join(linhas) + "\n"), saida) == 0
+    resp = [json.loads(x) for x in saida.getvalue().splitlines()]
+    assert resp[-1] == {"jsonrpc": "2.0", "id": 99, "result": {}}
+    por_id = {r["id"]: r for r in resp if isinstance(r, dict) and r.get("id") is not None}
+    assert por_id[1]["error"]["code"] == -32602
+    textos = {i: por_id[i]["result"]["content"][0]["text"] for i in (2, 3, 4)}
+    assert "objeto JSON" in textos[2]
+    assert "argumento desconhecido: caminho" in textos[3] and "projeto" in textos[3]
+    assert textos[4] == "Erro: falta o argumento projeto"
+    assert all(por_id[i]["result"]["isError"] for i in (2, 3, 4))
+
+
+def test_instalar_duas_vezes_guarda_a_configuracao_original(tmp_path):
+    cfg = tmp_path / "claude_desktop_config.json"
+    original = json.dumps({"mcpServers": {"outro": {"command": "x"}}})
+    cfg.write_text(original)
+    servidor_mcp.instalar(cfg)
+    servidor_mcp.instalar(cfg)
+    assert (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").read_text() == original
+
+
+def test_instalar_com_configuracao_estragada(tmp_path):
+    cfg = tmp_path / "claude_desktop_config.json"
+    cfg.write_text('{"mcpServers": {')
+    with pytest.raises(servidor_mcp.ErroFerramenta, match="não é JSON válido"):
+        servidor_mcp.instalar(cfg)
+    assert cfg.read_text() == '{"mcpServers": {' and not (tmp_path / "claude_desktop_config.json.antes-do-pcbsim").exists()

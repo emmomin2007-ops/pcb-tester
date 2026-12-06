@@ -792,14 +792,37 @@ def _lista() -> list[dict]:
     return out
 
 
-def tratar(msg: dict) -> dict | None:
+def _erro(mid, codigo: int, mensagem: str) -> dict:
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": codigo, "message": mensagem}}
+
+
+def _argumentos(nome: str, args) -> dict:
+    """Confere os argumentos com o esquema da ferramenta (o cliente pode não o fazer)."""
+    if not isinstance(args, dict):
+        raise ErroFerramenta("os argumentos têm de ser um objeto JSON")
+    _, _, props, req = FERRAMENTAS[nome]
+    desconhecidos = [k for k in args if k not in props]
+    if desconhecidos:
+        raise ErroFerramenta(f"argumento desconhecido: {', '.join(desconhecidos)} ({nome} aceita: {', '.join(props) or 'nenhum'})")
+    faltam = [k for k in req if args.get(k) is None]
+    if faltam:
+        raise ErroFerramenta(f"falta o argumento {', '.join(faltam)}")
+    return args
+
+
+def tratar(msg) -> dict | None:
     """Uma mensagem JSON-RPC -> resposta (None para notificações)."""
+    if not isinstance(msg, dict):
+        return _erro(None, -32600, "pedido inválido: tem de ser um objeto JSON")
     metodo, mid = msg.get("method"), msg.get("id")
     if mid is None:
         return None
     ok = lambda r: {"jsonrpc": "2.0", "id": mid, "result": r}  # noqa: E731
+    params = msg.get("params")
+    if params is not None and not isinstance(params, dict):
+        return _erro(mid, -32602, "params tem de ser um objeto JSON")
     if metodo == "initialize":
-        pedida = (msg.get("params") or {}).get("protocolVersion")
+        pedida = (params or {}).get("protocolVersion")
         return ok({
             "protocolVersion": pedida if pedida in VERSOES else VERSOES[1],
             "capabilities": {"tools": {"listChanged": False}},
@@ -811,13 +834,16 @@ def tratar(msg: dict) -> dict | None:
     if metodo == "tools/list":
         return ok({"tools": _lista()})
     if metodo == "tools/call":
-        p = msg.get("params") or {}
-        f = FERRAMENTAS.get(p.get("name"))
+        p = params or {}
+        nome = p.get("name")
+        f = FERRAMENTAS.get(nome) if isinstance(nome, str) else None
         if f is None:
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"ferramenta desconhecida: {p.get('name')}"}}
+            return _erro(mid, -32602, f"ferramenta desconhecida: {nome}")
+        from .spice import ErroSpice
+
         try:
-            texto, erro = f[0](p.get("arguments") or {}), False
-        except (ErroFerramenta, projeto_sim.ErroPcbSim, kicad.KicadError) as e:
+            texto, erro = f[0](_argumentos(nome, p.get("arguments") or {})), False
+        except (ErroFerramenta, projeto_sim.ErroPcbSim, kicad.KicadError, ErroSpice) as e:
             texto, erro = f"Erro: {e}", True
         except Exception:  # a IA tem de ver o que falhou para o poder contornar
             texto, erro = "Erro inesperado no pcbsim:\n" + traceback.format_exc(limit=6), True
@@ -842,10 +868,14 @@ def servir(entrada=None, saida=None) -> int:
         except json.JSONDecodeError:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON inválido"}}
         else:
-            if isinstance(msg, list):  # lotes (versões antigas do protocolo)
-                resp = [r for r in (tratar(m) for m in msg) if r is not None] or None
-            else:
-                resp = tratar(msg)
+            try:
+                if isinstance(msg, list):  # lotes (versões antigas do protocolo)
+                    resp = [r for r in (tratar(m) for m in msg) if r is not None] or None
+                else:
+                    resp = tratar(msg)
+            except Exception as e:  # noqa: BLE001 — um pedido estranho nunca derruba o servidor
+                mid = msg.get("id") if isinstance(msg, dict) else None
+                resp = _erro(mid, -32603, f"erro interno do pcbsim: {type(e).__name__}: {e}")
         if resp is not None:
             saida.write(json.dumps(resp, ensure_ascii=False) + "\n")
             saida.flush()
@@ -870,8 +900,15 @@ def instalar(caminho: Path | None = None) -> Path:
     doc = {}
     if caminho.exists():
         texto = caminho.read_text(encoding="utf-8")
-        doc = json.loads(texto) if texto.strip() else {}
-        caminho.with_name(caminho.name + ".antes-do-pcbsim").write_text(texto, encoding="utf-8")
+        try:
+            doc = json.loads(texto) if texto.strip() else {}
+        except json.JSONDecodeError as e:
+            raise ErroFerramenta(f"{caminho} não é JSON válido ({e}); corrige-o à mão antes de instalar") from e
+        if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
+            raise ErroFerramenta(f"{caminho} não tem o formato esperado (um objeto com mcpServers)")
+        copia = caminho.with_name(caminho.name + ".antes-do-pcbsim")
+        if not copia.exists():  # só da primeira vez: a cópia é a configuração antes do pcbsim
+            copia.write_text(texto, encoding="utf-8")
     doc.setdefault("mcpServers", {})["pcbsim"] = {"command": sys.executable, "args": ["-m", "pcbsim", "mcp"]}
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

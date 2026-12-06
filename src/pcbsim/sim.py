@@ -519,6 +519,8 @@ class Simulacao:
     ritmo_real: bool = False  # por passos: não andar mais depressa do que o relógio do Mac
 
     def __post_init__(self):
+        if self.passo_s is not None and not self.passo_s > 0:  # um passo ≤ 0 nunca faz andar o tempo
+            raise ValueError(f"o passo do relógio tem de ser positivo (deu {self.passo_s * 1000:g} ms)")
         self.models = [make_model(p) for p in self.ambiente.perifericos]
         if self.ambiente.alimentacao:  # placa sem energia: nada na placa acende
             for m in self.models:

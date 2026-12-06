@@ -120,6 +120,17 @@ def find_project(path: Path, exigir_firmware: bool = True) -> tuple[Path, Path |
     return sch[0], fw
 
 
+def _positivo(texto: str) -> float:
+    """Tipo do argparse: um número > 0 (aceita vírgula decimal)."""
+    try:
+        v = float(texto.replace(",", "."))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{texto}' não é um número") from None
+    if not v > 0:
+        raise argparse.ArgumentTypeError(f"tem de ser maior do que 0 (deu {texto})")
+    return v
+
+
 def cmd_verificar(args) -> int:
     ok = True
     cli = kicad.find_kicad_cli()
@@ -549,7 +560,11 @@ def cmd_mcp(args) -> int:
     from . import servidor_mcp
 
     if args.instalar:
-        f = servidor_mcp.instalar()
+        try:
+            f = servidor_mcp.instalar()
+        except servidor_mcp.ErroFerramenta as e:
+            print(f"Erro: {e}", file=sys.stderr)
+            return 1
         print(f"pcbsim acrescentado a {f}. Fecha e volta a abrir o Claude Desktop para ver as ferramentas.")
         print(f"No Claude Code: claude mcp add pcbsim -- {sys.executable} -m pcbsim mcp")
         return 0
@@ -995,9 +1010,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--so-esquema", action="store_true", help="ignora o cobre da PCB (ligações só do esquemático)")
     s.add_argument("--esperar-transicoes", type=int, help="falha (código 2) se algum periférico mudar menos vezes")
     s.add_argument("--falhar-com-brownout", action="store_true", help="sai com o código 3 se o MCU ficar sem tensão")
-    s.add_argument("--acelerar-bateria", type=float, metavar="N", help="as baterias descarregam N vezes mais depressa")
+    s.add_argument("--acelerar-bateria", type=_positivo, metavar="N", help="as baterias descarregam N vezes mais depressa")
     s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%, BAT1=20@5 %% de carga); pode repetir-se")
-    s.add_argument("--passo-ms", type=float, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
+    s.add_argument("--passo-ms", type=_positivo, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
     s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
     s.set_defaults(fn=cmd_simular)

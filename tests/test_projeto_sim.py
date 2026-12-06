@@ -169,3 +169,44 @@ def test_criar_liga_so_a_fonte_principal():
     amb = Ambiente(None, [fonte("J4", 3.3), fonte("J1", 12.0), fonte("J3", 5.0)], [])
     ligado = {e["id"]: e["ligado"] for e in projeto_sim.externos_para_criar(amb)}
     assert ligado == {"J4": False, "J1": True, "J3": False}
+
+
+def test_guardar_mantem_comentarios_e_hexadecimal(tmp_path):
+    """Guardar na janela reescreve o ficheiro: os comentários e o 0x3C não se podem perder."""
+    d = tmp_path / "estacao"
+    shutil.copytree(EX / "estacao", d, ignore=shutil.ignore_patterns(".pcbsim"))
+    f = d / "estacao.pcb_sim"
+    texto = f.read_text(encoding="utf-8").replace("tensao_v = 3.3\n", "tensao_v = 3.3  # fonte do laboratório\n", 1)
+    texto = texto.replace('id = "J3.1"', '# potenciómetro do painel\nid = "J3.1"', 1)
+    texto += (
+        "\n# peça do Rafael: não apagar\n[[peca]]\nid = \"MEU-LED\"\ntipo = \"led\"\n"
+        "reconhecer.valor = [\"LEDXYZ\"]\npinos = { anodo = [\"A\", \"2\"], catodo = [\"K\", \"1\"] }\n"
+        "\n# nota no fim do ficheiro\n"
+    )
+    f.write_text(texto, encoding="utf-8")
+    cfg = projeto_sim.carregar(f)
+    j3 = next(e for e in cfg.externos if e["id"] == "J3.1")
+    j3["parametros"]["tensao_v"] = 2.0
+    projeto_sim.guardar(cfg)
+    novo = f.read_text(encoding="utf-8")
+    assert "tensao_v = 3.3  # fonte do laboratório" in novo
+    assert "# potenciómetro do painel\nid = \"J3.1\"" in novo
+    assert "# peça do Rafael: não apagar\n[[peca]]" in novo
+    assert novo.rstrip().endswith("# nota no fim do ficheiro")
+    assert "endereco = 0x3C" in novo and "endereco = 0x44" in novo
+    assert 'pinos = { anodo = ["A", "2"], catodo = ["K", "1"] }' in novo and "[peca.pinos]" not in novo
+    assert projeto_sim.carregar(f).externos == cfg.externos  # o conteúdo é o mesmo
+
+
+def test_guardar_mantem_o_cabecalho_do_ficheiro(tmp_path):
+    f = tmp_path / "x.pcb_sim"
+    f.write_text("# A minha placa\n# segunda linha\n\nformato = \"pcb_sim\"\nversao = 1\n[placa]\nesquematico = \"x.kicad_sch\"\n", encoding="utf-8")
+    projeto_sim.guardar(projeto_sim.carregar(f))
+    novo = f.read_text(encoding="utf-8")
+    assert novo.startswith("# A minha placa\n# segunda linha\n\nformato") and "Projeto de simulação do pcbsim" not in novo
+
+
+def test_comentario_de_externo_retirado_nao_se_perde():
+    antigo = 'formato = "pcb_sim"\n\n# o J9 é provisório\n[[externo]]\nid = "J9"\ntipo = "led"\n'
+    novo = 'formato = "pcb_sim"\n'
+    assert projeto_sim.com_comentarios(novo, antigo).rstrip().endswith("# o J9 é provisório")
