@@ -907,22 +907,78 @@ def config_claude_desktop() -> Path:
     return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
-def instalar(caminho: Path | None = None) -> Path:
-    """Acrescenta (ou atualiza) o pcbsim em mcpServers, sem mexer no resto."""
+def comando() -> dict:
+    """A entrada de mcpServers que arranca este pcbsim (o Python que está a correr: o do venv ou o da app)."""
+    return {"command": sys.executable, "args": ["-m", "pcbsim", "mcp"]}
+
+
+def _translocada() -> bool:
+    """A app aberta numa cópia temporária do macOS (App Translocation): o caminho desaparece."""
+    return "/AppTranslocation/" in sys.executable
+
+
+def _ler_config(caminho: Path) -> tuple[dict, str | None]:
+    if not caminho.exists():
+        return {}, None
+    texto = caminho.read_text(encoding="utf-8")
+    try:
+        doc = json.loads(texto) if texto.strip() else {}
+    except json.JSONDecodeError as e:
+        raise ErroFerramenta(f"{caminho} não é JSON válido ({e}); corrige-o à mão antes de instalar") from e
+    if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
+        raise ErroFerramenta(f"{caminho} não tem o formato esperado (um objeto com mcpServers)")
+    return doc, texto
+
+
+def estado_claude_desktop(caminho: Path | None = None) -> dict:
+    """Se o Claude Desktop já arranca o pcbsim, e se é este (só lê a configuração)."""
     caminho = caminho or config_claude_desktop()
-    doc = {}
-    if caminho.exists():
-        texto = caminho.read_text(encoding="utf-8")
-        try:
-            doc = json.loads(texto) if texto.strip() else {}
-        except json.JSONDecodeError as e:
-            raise ErroFerramenta(f"{caminho} não é JSON válido ({e}); corrige-o à mão antes de instalar") from e
-        if not isinstance(doc, dict) or not isinstance(doc.get("mcpServers", {}), dict):
-            raise ErroFerramenta(f"{caminho} não tem o formato esperado (um objeto com mcpServers)")
-        copia = caminho.with_name(caminho.name + ".antes-do-pcbsim")
-        if not copia.exists():  # só da primeira vez: a cópia é a configuração antes do pcbsim
-            copia.write_text(texto, encoding="utf-8")
-    doc.setdefault("mcpServers", {})["pcbsim"] = {"command": sys.executable, "args": ["-m", "pcbsim", "mcp"]}
+    este = comando()
+    out = {"config": str(caminho), "existe": caminho.exists(), "ligado": False, "igual": False, "atual": None,
+           "este": este, "problema": None}
+    try:
+        doc, _ = _ler_config(caminho)
+    except ErroFerramenta as e:
+        out["problema"] = str(e)
+        return out
+    atual = doc.get("mcpServers", {}).get("pcbsim")
+    out.update(ligado=atual is not None, atual=atual, igual=atual == este)
+    if _translocada():
+        out["problema"] = ("A app está a correr numa cópia temporária do macOS (App Translocation). Move o PCBSim.app "
+                           "para a pasta Aplicações e abre-o de lá antes de o ligar ao Claude Desktop.")
+    elif isinstance(atual, dict) and atual.get("command") and not Path(str(atual["command"])).exists():
+        out["problema"] = f"O Claude Desktop arranca o pcbsim com {atual['command']}, que já não existe."
+    return out
+
+
+def instalar_com_copia(caminho: Path | None = None) -> tuple[Path, Path | None]:
+    """Acrescenta (ou atualiza) o pcbsim em mcpServers, sem mexer no resto.
+
+    Antes de escrever, guarda a configuração que lá estava: `<nome>.antes-do-pcbsim` só da
+    primeira vez (a de antes do pcbsim) e `<nome>.<data-hora>` de cada vez. Devolve
+    (configuração, cópia datada ou None se não havia configuração)."""
+    from datetime import datetime
+
+    if _translocada():
+        raise ErroFerramenta("a app está a correr numa cópia temporária do macOS (App Translocation): move o PCBSim.app "
+                             "para Aplicações e abre-o de lá; senão o Claude Desktop fica a apontar para um caminho que desaparece")
+    caminho = caminho or config_claude_desktop()
+    doc, texto = _ler_config(caminho)
+    copia = None
+    if texto is not None:
+        primeira = caminho.with_name(caminho.name + ".antes-do-pcbsim")
+        if not primeira.exists():  # só da primeira vez: a cópia é a configuração antes do pcbsim
+            primeira.write_text(texto, encoding="utf-8")
+        copia = caminho.with_name(f"{caminho.name}.{datetime.now():%Y%m%d-%H%M%S}")
+        copia.write_text(texto, encoding="utf-8")
+    doc.setdefault("mcpServers", {})["pcbsim"] = comando()
     caminho.parent.mkdir(parents=True, exist_ok=True)
-    caminho.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return caminho
+    tmp = caminho.with_name(caminho.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, caminho)
+    return caminho, copia
+
+
+def instalar(caminho: Path | None = None) -> Path:
+    """Acrescenta (ou atualiza) o pcbsim em mcpServers, sem mexer no resto (com cópias)."""
+    return instalar_com_copia(caminho)[0]

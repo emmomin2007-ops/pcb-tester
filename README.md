@@ -357,6 +357,9 @@ descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
 `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
 antes de escrever e devolve os erros para a IA corrigir).
 
+Na app do Mac, o botão **Ligar ao Claude Desktop** do Início faz o mesmo com o Python
+da app (ver `docs/app-mac.md`). No terminal:
+
 ```sh
 pcbsim mcp --instalar        # acrescenta-o ao Claude Desktop (guarda uma cópia da configuração)
 claude mcp add pcbsim -- "$(which python)" -m pcbsim mcp   # no Claude Code

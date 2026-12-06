@@ -40,6 +40,7 @@ class Estado:
         self.ao_abrir = None  # chamado depois de responder ao /abrir
         self.carregar = None  # (ficheiro) -> endereço da página do projeto; levanta erro se não abrir
         self.aberto = None  # () -> {"nome", "ir", "fase"} do projeto aberto, ou None
+        self.config_claude: Path | None = None  # outra configuração do Claude Desktop (testes); None = a do sistema
 
 
 def _publico(esp: espaco.Espaco, estado: Estado | None = None) -> dict:
@@ -83,6 +84,10 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                     self._json(200, _publico(espaco.Espaco.carregar(), estado))
                 except espaco.ErroEspaco as e:
                     self._json(500, {"erro": str(e)})
+            elif path == "/claude-desktop":
+                from . import servidor_mcp
+
+                self._json(200, servidor_mcp.estado_claude_desktop(estado.config_claude))
             elif path.startswith("/miniatura/"):
                 pid = path.rsplit("/", 1)[1]
                 try:
@@ -111,6 +116,9 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             except (ValueError, json.JSONDecodeError):
                 self._json(400, {"erro": "pedido inválido"})
                 return
+            if path == "/claude-desktop":
+                self._ligar_claude()
+                return
             try:
                 with estado.lock:
                     esp = espaco.Espaco.carregar()
@@ -136,6 +144,19 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
             self._json(200, {"ok": True, **resposta, **_publico(esp, estado)})
             if path == "/abrir" and estado.ao_abrir is not None:
                 estado.ao_abrir()
+
+        def _ligar_claude(self) -> None:
+            """Só aqui (o utilizador carregou no botão e confirmou) se muda a configuração do Claude Desktop."""
+            from . import servidor_mcp
+
+            try:
+                with estado.lock:
+                    f, copia = servidor_mcp.instalar_com_copia(estado.config_claude)
+            except (servidor_mcp.ErroFerramenta, OSError) as e:
+                self._json(400, {"erro": str(e), "estado": servidor_mcp.estado_claude_desktop(estado.config_claude)})
+                return
+            self._json(200, {"ok": True, "config": str(f), "copia": str(copia) if copia else None,
+                             "estado": servidor_mcp.estado_claude_desktop(estado.config_claude)})
 
         def _acao(self, path: str, body: dict, esp: espaco.Espaco) -> dict | None:
             texto = lambda k: str(body.get(k) or "").strip()  # noqa: E731

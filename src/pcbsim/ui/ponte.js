@@ -47,6 +47,8 @@ window.ORCA_UI_STRINGS = {
   theme_light: "Tema claro",
   theme_dark: "Tema escuro",
   failed: "Não foi possível",
+  ai_title: "IA (Claude Desktop)",
+  ai_connect: "Ligar ao Claude Desktop",
 };
 
 const Pcbsim = { dados: { projetos: [], preferencias: {} }, porCaminho: new Map(), nomeAtual: null };
@@ -132,6 +134,47 @@ async function PcbsimAtualizar() {
     PcbsimAviso(T("failed", "Failed"), e.message);
   }
   PcbsimMostrarLista();
+  PcbsimClaudeEstado();
+}
+
+// --- Claude Desktop (servidor MCP) ------------------------------------------------------------
+// Só lê a configuração; muda-a apenas quando se carrega no botão e se confirma (POST /claude-desktop).
+function PcbsimClaudeMostrar(e) {
+  Pcbsim.claude = e;
+  const t = document.getElementById("ClaudeEstado"), b = document.getElementById("ClaudeLigar");
+  let texto;
+  if (!e.ligado) texto = "As ferramentas do pcbsim ainda não estão no Claude Desktop.";
+  else if (e.igual) texto = "Ligado a esta versão do pcbsim.";
+  else texto = `Ligado a outro pcbsim (${(e.atual && e.atual.command) || "?"}).`;
+  if (e.problema) texto += " " + e.problema;
+  t.textContent = texto;
+  t.classList.toggle("Problema", !!e.problema);
+  b.textContent = !e.ligado ? T("ai_connect", "Connect to Claude Desktop") : e.igual ? "Ligar outra vez" : "Passar a esta versão";
+}
+
+async function PcbsimClaudeEstado() {
+  try { PcbsimClaudeMostrar(await PcbsimPedir("/claude-desktop")); }
+  catch (_) { document.getElementById("ClaudeEstado").textContent = "Não consegui ler a configuração do Claude Desktop."; }
+}
+
+function PcbsimClaudeLigar() {
+  const e = Pcbsim.claude || {};
+  const cmd = e.este ? `${e.este.command} ${e.este.args.join(" ")}` : "";
+  PcbsimAviso("Ligar ao Claude Desktop",
+    `Vou escrever a entrada "pcbsim" em ${e.config || "claude_desktop_config.json"} (${cmd}). O resto da configuração fica ` +
+    "igual e guardo antes uma cópia do ficheiro ao lado dele. Depois fecha o Claude Desktop (⌘Q) e volta a abri-lo.",
+    async () => {
+      try {
+        const j = await PcbsimPedir("/claude-desktop", {});
+        PcbsimClaudeMostrar(j.estado);
+        PcbsimAviso("Ligado ao Claude Desktop",
+          `Fecha o Claude Desktop (⌘Q) e volta a abri-lo para ver as ferramentas do pcbsim.` +
+          (j.copia ? ` A configuração anterior ficou em ${j.copia}.` : ""));
+      } catch (err) {
+        PcbsimAviso(T("failed", "Failed"), err.message);
+        PcbsimClaudeEstado();
+      }
+    });
 }
 
 function PcbsimFiltrar() { PcbsimMostrarLista(); }

@@ -240,3 +240,44 @@ def test_janela_da_simulacao_com_o_estilo_do_orca(ambiente):
         assert st == 400
     finally:
         httpd.shutdown()
+
+
+def test_botao_claude_desktop(tmp_path, monkeypatch):
+    """O Início só lê a configuração do Claude Desktop; muda-a com o POST do botão, com cópia."""
+    import sys
+
+    cfg = tmp_path / "Claude" / "claude_desktop_config.json"
+    estado = inicio.Estado()
+    estado.config_claude = cfg
+    httpd = inicio.servir(estado)
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def ler():
+        st, corpo = _pedido(url, "/claude-desktop")
+        return st, json.loads(corpo)
+
+    try:
+        st, j = ler()
+        assert st == 200 and not j["existe"] and not j["ligado"] and j["este"]["command"] == sys.executable
+        assert not cfg.exists()  # ler não cria nada
+        cfg.parent.mkdir()
+        cfg.write_text(json.dumps({"mcpServers": {"pcbsim": {"command": "/nao/existe/python", "args": []}, "outro": {"command": "x"}}}))
+        st, j = ler()
+        assert j["ligado"] and not j["igual"] and "já não existe" in j["problema"]
+        st, j = _pedido(url, "/claude-desktop", {})
+        assert st == 200 and j["estado"]["igual"] and j["copia"]
+        doc = json.loads(cfg.read_text())
+        assert doc["mcpServers"]["outro"] == {"command": "x"} and doc["mcpServers"]["pcbsim"]["command"] == sys.executable
+        assert "/nao/existe/python" in (tmp_path / "Claude" / j["copia"].rsplit("/", 1)[1]).read_text()
+        # Uma configuração estragada não se muda: o erro vai para a janela.
+        cfg.write_text("{")
+        st, j = _pedido(url, "/claude-desktop", {})
+        assert st == 400 and "não é JSON válido" in j["erro"] and cfg.read_text() == "{"
+        # A app aberta numa cópia temporária do macOS não se liga (o caminho desaparece).
+        cfg.write_text("{}")
+        monkeypatch.setattr(sys, "executable", "/private/var/folders/x/AppTranslocation/ABC/d/PCBSim.app/Contents/Resources/python/bin/python3")
+        st, j = _pedido(url, "/claude-desktop", {})
+        assert st == 400 and "Aplicações" in j["erro"] and cfg.read_text() == "{}"
+        assert "App Translocation" in ler()[1]["problema"]
+    finally:
+        httpd.shutdown()
