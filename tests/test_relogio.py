@@ -198,3 +198,17 @@ def test_simulacao_por_passos_com_o_qemu(tmp_path):
     assert any(round(t, 3) == 0.011 and r == "SW2" and x.startswith("premido") for t, r, x in eventos if r)
     assert any(round(t, 3) == 0.02 and r == "SW1" for t, r, _ in eventos)
     assert sim._t_extra == pytest.approx(0.005, abs=0.0015) and not sim.erro
+
+
+def test_perfil_do_passo(capsys):
+    """`pcbsim simular --perfil` mostra o tempo de cada parte do passo, em µs por passo."""
+    from types import SimpleNamespace
+
+    from pcbsim import cli
+
+    runner = SimpleNamespace(passo_s=0.001, perfil={"cont": 0.01, "ate_stop": 1.05, "rasto": 0.02, "passos": 1000})
+    sim = SimpleNamespace(runner=runner, perfil={"qemu": 1.08, "modelos": 0.1, "cosim": 0.05, "passos": 1000})
+    cli.mostrar_perfil(sim, 1.25)
+    out = capsys.readouterr().out
+    assert "1000 passos de 1 ms; 1250 µs reais por passo" in out
+    assert "1050 µs" in out and "100 µs" in out and "50 µs" in out and "20 µs" in out

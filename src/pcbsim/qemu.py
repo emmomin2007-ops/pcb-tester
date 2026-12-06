@@ -523,6 +523,7 @@ class QemuRunner:
         self.passos = False  # ficou ativo (o QEMU tem o relógio do pcbsim)
         self.t_virtual = 0.0  # tempo virtual da última paragem (s)
         self.paragens = 0  # paragens já vistas no registo do QEMU
+        self.perfil = {"cont": 0.0, "ate_stop": 0.0, "rasto": 0.0, "passos": 0}  # s acumulados por parte do passo
         self._cond_passo = threading.Condition()
         self.em_reset = False  # EN a 0 ou brownout: o chip está parado
         self.escritas_mmio = 0  # escritas do firmware em registos (todas), vistas no rasto
@@ -777,13 +778,23 @@ class QemuRunner:
         if not self.passos or self._qmp is None or not self.running():
             return False
         alvo = self.paragens + 1
+        pf, t0 = self.perfil, time.perf_counter()
         self._qmp.esquecer_evento("STOP")
         self._qmp.cmd("cont")
+        t1 = time.perf_counter()
         if not self._qmp.esperar_evento("STOP", timeout):
             return False
+        t2 = time.perf_counter()
         with self._cond_passo:
             self._cond_passo.wait_for(lambda: self.paragens >= alvo or not self.running(), timeout)
-            return self.paragens >= alvo
+            ok = self.paragens >= alvo
+        t3 = time.perf_counter()
+        # Onde vai o tempo de cada passo (`pcbsim simular --perfil`).
+        pf["cont"] += t1 - t0
+        pf["ate_stop"] += t2 - t1
+        pf["rasto"] += t3 - t2
+        pf["passos"] += 1
+        return ok
 
     def _connect_serial(self, timeout: float = 10.0, caminho: str | None = None) -> socket.socket:
         caminho = caminho or self.serial_socket
