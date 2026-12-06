@@ -69,3 +69,12 @@ Sem `[peca.spice]`, o pcbsim usa os campos `Sim.*` do esquemático do KiCad (se 
 houver) ou um modelo feito com os números do `eletrico` (Vf, hFE, Vgs(th), Rds(on),
 CTR, bobina e contactos do relé). Os ficheiros dos fabricantes guardam-se com as
 fichas do projeto ou do utilizador; confirma a licença antes de os pôr no pcbsim.
+
+Peças sem modelo nenhum (tipos `ci`, `protecao`, `cristal`, `jumper`...) ficam fora do
+ngspice, e as nets que só ligam a elas ficam sem sinal no osciloscópio analógico. O MCP
+`modelos_spice_em_falta` lista-as; a IA lê a datasheet e escreve uma ficha só para essa
+peça (id próprio, `reconhecer` pelo MPN, prioridade maior que a da ficha do pcbsim) com
+`[peca.spice]` e `ficheiro = "modelos/<id>.lib"`, e passa o texto do modelo (do
+fabricante ou comportamental, com a página de cada valor) em `guardar_ficha` com
+`modelo_spice`. O pcbsim confere o `.subckt`/`.model`, as portas contra os `pinos` e
+corre-o no ngspice (`netlist_spice.validar_modelo`) antes de o guardar ao lado da ficha.
