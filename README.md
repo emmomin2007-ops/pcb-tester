@@ -355,7 +355,9 @@ descrever), `formato`, `listar_perifericos` (o catálogo de periféricos),
 `procurar_componente` e `ler_datasheet` (índice local de componentes e datasheets),
 `modelos3d_em_falta` e `associar_modelo3d` (peças sem modelo 3D e importar um STEP),
 `criar_pcb_sim`, `ler_pcb_sim`, `validar_pcb_sim` e `escrever_pcb_sim` (valida
-antes de escrever e devolve os erros para a IA corrigir).
+antes de escrever e devolve os erros para a IA corrigir; com erros não grava, a não
+ser com `forcar = true`). Nenhuma ferramenta escreve dentro da pasta do KiCad nem na
+do firmware: o `.pcb_sim` e a biblioteca do projeto ficam no espaço de trabalho.
 
 Na app do Mac, o botão **Ligar ao Claude Desktop** do Início faz o mesmo com o Python
 da app (ver `docs/app-mac.md`). No terminal:
