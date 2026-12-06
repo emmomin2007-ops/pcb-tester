@@ -34,6 +34,7 @@ VT = 0.025852
 R_CONTACTO = 0.05
 R_ABERTO = 1e9
 RSHUNT = 1e12
+R_BASE_OPTO = 1e8  # base do fototransístor ao emissor: às escuras fica desligado (fuga ~0)
 
 
 @dataclass
@@ -270,12 +271,15 @@ class _Gerador:
             beta, ctr = 300.0, e.get("ctr", 1.0)
             self.modelos.append(f".model D_{ref} D(IS={_num(i_s)} N={_num(n)})")
             self.modelos.append(f".model Q_{ref} NPN(BF={_num(beta)} IS=1e-14)")
-            # LED -> sensor de corrente -> a luz põe CTR/β·If na base do fototransístor.
+            # LED -> sensor de corrente -> a luz põe CTR/β·If na base do fototransístor. A base
+            # só tem a luz: sem R_BASE_OPTO para o emissor, às escuras ficava solta e a corrente
+            # de fuga era a que o gmin/rshunt de cada versão do ngspice lhe desse.
             self.linhas += [
                 f"D{ref}_led {self.no(a.net)} {ref}_k D_{ref}",
                 f"V{ref}_sns {ref}_k {self.no(k.net)} DC 0",
                 f"Q{ref} {self.no(c.net)} {ref}_b {self.no(em.net)} Q_{ref}",
                 f"F{ref} {self.no(em.net)} {ref}_b V{ref}_sns {_num(ctr / beta)}",
+                f"R{ref}_be {ref}_b {self.no(em.net)} {_num(R_BASE_OPTO)}",
             ]
         elif t == "rele":
             a, b = r.pino("bobina_a"), r.pino("bobina_b")
