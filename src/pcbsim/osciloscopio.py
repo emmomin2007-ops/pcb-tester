@@ -363,8 +363,9 @@ def pedido(sim, body: dict) -> dict:
     osc: Registo = sim.osc
     agora = sim.tempo()
     janela = _num(body.get("janela_s"), 0.01, 1e-6, 60.0)
-    canais = [str(c) for c in (body.get("canais") or [])][:8]
-    trig = body.get("trigger") or {}
+    canais = body.get("canais") or []
+    canais = [c for c in canais if isinstance(c, str)][:8] if isinstance(canais, list) else []
+    trig = body.get("trigger") if isinstance(body.get("trigger"), dict) else {}
     analogicos = [c for c in canais + [str(trig.get("canal") or "")] if e_analogico(c)]
     estado_analogico = None
     if analogicos and hasattr(sim, "pedir_analogico"):
@@ -398,7 +399,9 @@ def pedido(sim, body: dict) -> dict:
         out["canais"][c] = f
     placa = getattr(sim.ambiente, "dc", None)
     gpios = sorted(placa.gpio_net.items()) if placa is not None else []
-    out["disponiveis"] = [{"id": gpio(g), "net": net.lstrip("/")} for g, net in gpios] + [{"id": UART, "net": f"UART0 TX ({osc.baud} baud)"}]
+    out["disponiveis"] = [{"id": gpio(g), "net": net.lstrip("/")} for g, net in gpios]
+    if getattr(sim.ambiente, "mcu", None) is not None:  # sem MCU não há porta série
+        out["disponiveis"].append({"id": UART, "net": f"UART0 TX ({osc.baud} baud)"})
     spice_nets = sim.nets_analogicas() if hasattr(sim, "nets_analogicas") else []
     out["disponiveis"] += [{"id": canal_v(n), "net": n.lstrip("/"), "analogico": True} for n in spice_nets]
     out["analogico"] = estado_analogico or (sim.estado_analogico() if hasattr(sim, "estado_analogico") else None)

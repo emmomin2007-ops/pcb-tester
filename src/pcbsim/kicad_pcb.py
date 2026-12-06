@@ -185,7 +185,7 @@ def classify(lib: str, ref: str) -> tuple[float, str]:
 
 
 def parse_pcb(path: str | Path) -> dict:
-    root = sx.parse(Path(path).read_text(encoding="utf-8"))
+    root = sx.ler(path)
     if sx.head(root) != "kicad_pcb":
         raise PcbError("não parece uma placa KiCad (falta '(kicad_pcb')")
     general = sx.child(root, "general")

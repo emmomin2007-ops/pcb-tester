@@ -50,7 +50,7 @@ def load(path: str | os.PathLike, use_kicad_cli: bool | None = None) -> Netlist:
     if p.suffix == ".net":
         return parse_netlist_file(p)
     if p.suffix != ".kicad_sch":
-        raise KicadError(f"formato não suportado: {p.suffix} (esperado .kicad_sch, .kicad_pro ou .net)")
+        raise KicadError(f"formato não suportado: {p.name} (esperado .kicad_sch, .kicad_pro ou .net)")
 
     cli = find_kicad_cli() if use_kicad_cli is not False else None
     if use_kicad_cli and not cli:
@@ -90,7 +90,7 @@ def export_with_kicad_cli(sch: Path, cli: str) -> Netlist:
 
 
 def parse_netlist_file(path: Path) -> Netlist:
-    root = sx.parse(Path(path).read_text(encoding="utf-8"))
+    root = sx.ler(path)
     if sx.head(root) != "export":
         raise KicadError("não parece uma netlist KiCad (falta '(export')")
     nl = Netlist(source=str(path))
@@ -249,7 +249,7 @@ def _on_segment(p, a, b) -> bool:
 
 
 def parse_schematic_file(path: Path) -> Netlist:
-    root = sx.parse(Path(path).read_text(encoding="utf-8"))
+    root = sx.ler(path)
     if sx.head(root) != "kicad_sch":
         raise KicadError("não parece um esquemático KiCad 6+ (falta '(kicad_sch')")
     if sx.children(root, "sheet"):

@@ -123,7 +123,7 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
                 self._json(400, {"erro": str(e)})
                 return
             except Exception as e:  # noqa: BLE001 — mostrar na janela em vez de falhar calado
-                self._json(500, {"erro": f"{type(e).__name__}: {e}"})
+                self._json(500, {"erro": _mensagem(e)})
                 return
             if path == "/abrir" and estado.carregar is not None:
                 # Lê o projeto (KiCad, cobre, placa 3D) e passa-o ao Preparar. Fora do
@@ -140,6 +140,9 @@ def servir(estado: Estado, host: str = "127.0.0.1", port: int = 0) -> ThreadingH
         def _acao(self, path: str, body: dict, esp: espaco.Espaco) -> dict | None:
             texto = lambda k: str(body.get(k) or "").strip()  # noqa: E731
             if path == "/importar-kicad":
+                ja = esp.importados_de(texto("pasta")) if texto("pasta") and not body.get("duplicar") else []
+                if ja:  # a janela pergunta antes de criar uma cópia
+                    return {"duplicado": [{"id": p["id"], "nome": p["nome"]} for p in ja]}
                 p = esp.importar_kicad(texto("pasta"), texto("firmware") or None, texto("nome") or None)
                 return {"projeto": p["id"]}
             if path == "/importar-pcb_sim":
@@ -178,8 +181,9 @@ def _mensagem(e: BaseException) -> str:
     if isinstance(e, SystemExit):
         return str(e.code)
     from . import firmware, janela, kicad, projeto_sim, qemu
+    from .sexpr import SExprError
 
-    if isinstance(e, (espaco.ErroEspaco, janela.ErroJanela, kicad.KicadError, firmware.FirmwareError, qemu.QemuError, projeto_sim.ErroPcbSim)):
+    if isinstance(e, (espaco.ErroEspaco, janela.ErroJanela, kicad.KicadError, firmware.FirmwareError, qemu.QemuError, projeto_sim.ErroPcbSim, SExprError)):
         return str(e)
     return f"{type(e).__name__}: {e}"
 

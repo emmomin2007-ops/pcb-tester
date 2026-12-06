@@ -249,21 +249,23 @@ class Energia:
             avisos.append(f"{self.mcu_ref or 'MCU'} com {n(mcu_v)} V, abaixo do mínimo ({n(self.mcu_v_min)} V): o chip reinicia (brownout).")
         return Estado(cargas, tensoes, fontes, reguladores, mcu_v, brown, avisos, total)
 
-    def resumo(self) -> str:
-        """Consumo típico e máximo, para o `pcbsim validar`."""
+    def resumo(self, extra_base: dict[str, float] | None = None, extra_max: dict[str, float] | None = None,
+               maximo: str = "com as saídas ligadas") -> str:
+        """Consumo típico e máximo, para o `pcbsim validar`. `extra_base`/`extra_max`: corrente
+        por rail que vem do circuito (placa sem MCU: a solução DC em repouso e no pior caso)."""
         gpios = list(self.consumo_gpio)
-        base = self.passo({g: "z" for g in gpios})
+        base = self.passo({g: "z" for g in gpios}, extra=extra_base)
         # Máximo: cada GPIO no nível que mais consome.
         pior = {}
         for g in gpios:
             def soma(n, g=g):
                 return sum(max(v, 0) for k, v in self.consumo_gpio[g].get(n, {}).items())
             pior[g] = max(("0", "1", "z"), key=soma)
-        maxi = self.passo(pior)
+        maxi = self.passo(pior, extra=extra_max)
         linhas = []
         for ref, f in base.fontes.items():
             fm = maxi.fontes.get(ref, f)
-            linhas.append(f"{ref}: {f['corrente_ma']:.0f} mA em repouso, até {fm['corrente_ma']:.0f} mA com as saídas ligadas"
+            linhas.append(f"{ref}: {f['corrente_ma']:.0f} mA em repouso, até {fm['corrente_ma']:.0f} mA {maximo}"
                           + (f" (autonomia {fm['autonomia_h']:.1f} h no pior caso)" if fm.get("autonomia_h") else ""))
         for ref, r in maxi.reguladores.items():
             linhas.append(f"{ref}: {r['vin']:.2f} V → {r['vout']:.2f} V, até {r['corrente_ma']:.0f} mA, {r['potencia_w']:.2f} W")

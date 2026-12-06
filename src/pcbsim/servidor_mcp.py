@@ -555,8 +555,10 @@ def t_temperaturas(a: dict) -> str:
     """Câmara térmica: temperatura de cada peça em regime permanente."""
     from . import termica
 
-    amb, _, niveis, sol = _solucao(a)
     ta = a.get("ambiente_c")
+    if ta is not None and (isinstance(ta, bool) or not isinstance(ta, (int, float)) or not -60 <= ta <= 200):
+        raise ErroFerramenta(f"ambiente_c tem de ser um número entre -60 e 200 °C (deu {ta!r})")
+    amb, _, niveis, sol = _solucao(a)
     temps = amb.termica.calcular(sol, float(ta) if isinstance(ta, (int, float)) else None)
     n = lambda x, c=1: f"{x:.{c}f}".replace(".", ",")  # noqa: E731
     linhas = [f"Ambiente {n(float(ta) if isinstance(ta, (int, float)) else amb.termica.t_ambiente)} °C · "
@@ -576,6 +578,9 @@ def t_temperaturas(a: dict) -> str:
         linhas.append(f"Sem grelha térmica ({amb.termica._sem_grelha}): cada peça como se estivesse sozinha.")
     for av in termica.avisos(temps):
         linhas.append(f"[{av.gravidade}] {av.mensagem}")
+    for av in amb.avisos:
+        if av.mensagem.startswith("Ficha térmica ignorada"):
+            linhas.append(f"[{av.gravidade}] {av.mensagem}")
     return "\n".join(linhas)
 
 
@@ -583,7 +588,12 @@ def t_netlist_spice(a: dict) -> str:
     """Netlist SPICE da placa pelo cobre; com `analise`, o resultado do ngspice."""
     from .cli import spice_do_projeto
 
-    niveis = {int(g): str(v) for g, v in (a.get("gpios") or {}).items()}
+    try:
+        niveis = {int(str(g).upper().removeprefix("GPIO")): str(v).lower() for g, v in (a.get("gpios") or {}).items()}
+    except (ValueError, AttributeError):
+        raise ErroFerramenta('gpios é um objeto {"2": "1", "4": "0", "5": "z"}') from None
+    if any(v not in ("0", "1", "z") for v in niveis.values()):
+        raise ErroFerramenta('o nível de cada GPIO é "0", "1" ou "z"')
     fechados = {ref: True for ref in a.get("fechados") or []}
     ns = spice_do_projeto(a["projeto"], niveis, fechados)
     partes = [ns.texto]
@@ -839,12 +849,15 @@ def tratar(msg) -> dict | None:
         f = FERRAMENTAS.get(nome) if isinstance(nome, str) else None
         if f is None:
             return _erro(mid, -32602, f"ferramenta desconhecida: {nome}")
+        from .sexpr import SExprError
         from .spice import ErroSpice
 
         try:
             texto, erro = f[0](_argumentos(nome, p.get("arguments") or {})), False
-        except (ErroFerramenta, projeto_sim.ErroPcbSim, kicad.KicadError, ErroSpice) as e:
+        except (ErroFerramenta, projeto_sim.ErroPcbSim, kicad.KicadError, ErroSpice, SExprError) as e:
             texto, erro = f"Erro: {e}", True
+        except SystemExit as e:  # as funções do cli param com SystemExit("mensagem"): nunca sair do servidor
+            texto, erro = f"Erro: {e.code}", True
         except Exception:  # a IA tem de ver o que falhou para o poder contornar
             texto, erro = "Erro inesperado no pcbsim:\n" + traceback.format_exc(limit=6), True
         return ok({"content": [{"type": "text", "text": texto}], "isError": erro})
