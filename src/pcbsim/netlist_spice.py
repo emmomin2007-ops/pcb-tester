@@ -86,6 +86,16 @@ def _no(net: str) -> str:
     return n if n[0].isalpha() else "n" + n
 
 
+DESLIGADO_V = -1e4  # valor de uma fonte external de GPIO/conector desligada (pino em entrada)
+# Na netlist ficam `DC 0 EXTERNAL`: a libngspice soma o valor da netlist ao que a função devolve.
+
+
+def _puxar(nome: str, no: str, ctl: str, r_ohm: float) -> str:
+    """Fonte de corrente que puxa `no` para V(`ctl`) por `r_ohm`; com `ctl` desligado fica só uma
+    fuga de R_ABERTO à massa (como o interruptor aberto de antes: a net nunca fica sem caminho DC)."""
+    return f"{nome} {no} 0 I=(V({ctl}) > {DESLIGADO_V / 2:g}) ? (V({no})-V({ctl}))/{_num(r_ohm)} : V({no})/{R_ABERTO:g}"
+
+
 def _num(x: float) -> str:
     return f"{x:.6g}"
 
@@ -362,11 +372,13 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
 
     Com `externo` (co-simulação, `cosim.py`) tudo o que muda durante a simulação é uma
     fonte `external`, a que a libngspice pede o valor a cada passo:
-    - cada GPIO é a fonte `VGPIO<n>` (tensão) ligada à net por um interruptor com a
-      resistência do pino, comandado por `VGPIO<n>_EN` (1 = saída, 0 = entrada, solto);
+    - cada GPIO é a fonte `VGPIO<n>` e uma fonte de corrente `BGPIO<n>` que puxa a net
+      para essa tensão pela resistência do pino; `VGPIO<n>` abaixo de `DESLIGADO_V`/2
+      (`cosim.DESLIGADO`) é o pino em entrada, solto (uma só fonte por pino: a libngspice
+      chama o Python por cada fonte em cada iteração, e isso era o grosso do tempo);
     - cada botão/interruptor é comandado por `VCTL_<ref>` (1 = fechado);
     - `externas` (net -> resistência da fonte, Ω): o que se liga nos conectores (fonte,
-      botão externo) é a fonte `VEXT_<nó>` com o interruptor `VEXT_<nó>_EN`."""
+      botão externo) é a fonte `VEXT_<nó>`, da mesma forma (desligada = `DESLIGADO_V`)."""
     g = _Gerador(nl, bib, pasta)
     g.externo = externo
     mcu_ref = amb.mcu.ref if getattr(amb, "mcu", None) else ""
@@ -412,16 +424,26 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
 
         drive = _gpio_drive(nl, bib, mcu_ref)
         mcu = nl.components[mcu_ref]
+        usados: set[str] = set()
+        if externo:
+            # Um GPIO cuja net não chega a nenhuma peça (nem a um conector nem a outro GPIO)
+            # não muda nada no circuito: sem as fontes dele, o ngspice chama menos o Python.
+            usados = _nos_usados("\n".join(g.linhas)) | {g.no(n).lower() for n in externas or {}}
+            por_net: dict[str, int] = {}
+            for num in amb.mcu.gpio_por_pino:
+                if (q := mcu.pins.get(num)) is not None and q.net:
+                    por_net[q.net] = por_net.get(q.net, 0) + 1
+            usados |= {g.no(n).lower() for n, k in por_net.items() if k > 1}
         for num, gp in sorted(amb.mcu.gpio_por_pino.items(), key=lambda x: x[1]):
             p = mcu.pins.get(num)
             if p is None or not p.net:
                 continue
+            if externo and g.no(p.net).lower() not in usados:
+                continue
             nivel = (niveis or {}).get(gp, "z")
             fonte = f"VGPIO{gp}"
             if externo:
-                g.linhas += [f"{fonte} gpio{gp} 0 DC 0 EXTERNAL", f"{fonte}_EN gpio{gp}_en 0 DC 0 EXTERNAL",
-                             f"SGPIO{gp} gpio{gp} {g.no(p.net)} gpio{gp}_en 0 SW_PINO"]
-                g.modelos.append(f".model SW_PINO SW(VT=0.5 VH=0.1 RON={_num(drive['r'])} ROFF={R_ABERTO:g})")
+                g.linhas += [f"{fonte} gpio{gp} 0 DC 0 EXTERNAL", _puxar(f"BGPIO{gp}", g.no(p.net), f"gpio{gp}", drive["r"])]
                 g.r.gpios[gp] = fonte
                 continue
             if nivel not in ("0", "1"):
@@ -435,9 +457,7 @@ def gerar(nl: Netlist, bib: Biblioteca, amb, rails: dict[str, float] | None = No
             if no == "0":
                 continue
             fonte = f"VEXT_{no}"
-            g.linhas += [f"{fonte} ext_{no} 0 DC 0 EXTERNAL", f"{fonte}_EN ext_{no}_en 0 DC 0 EXTERNAL",
-                         f"SEXT_{no} ext_{no} {no} ext_{no}_en 0 SW_EXT_{no}"]
-            g.modelos.append(f".model SW_EXT_{no} SW(VT=0.5 VH=0.1 RON={_num(max(r_ohm, 1e-3))} ROFF={R_ABERTO:g})")
+            g.linhas += [f"{fonte} ext_{no} 0 DC 0 EXTERNAL", _puxar(f"BEXT_{no}", no, f"ext_{no}", max(r_ohm, 1e-3))]
             g.r.externas[net] = fonte
     params = [] if externo else [f".param fechado_{ref}={1 if (fechados or {}).get(ref) else 0}" for ref in g.r.controlos]
     corpo = [f"* {titulo} — netlist gerada pelo pcbsim a partir das ligações da simulação (cobre)",
