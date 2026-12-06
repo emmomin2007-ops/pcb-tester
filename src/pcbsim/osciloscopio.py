@@ -393,6 +393,9 @@ def pedido(sim, body: dict) -> dict:
     for c in canais:
         if e_analogico(c):
             out["canais"][c] = osc.forma_analogica(c, t0, t1)
+            fora = sim.analogico_fora(c[len(PREFIXO_V):]) if hasattr(sim, "analogico_fora") else None
+            if fora:
+                out["canais"][c]["fora"] = fora
             continue
         f = osc.forma(c, t0, t1)
         f["medidas"] = osc.medir(c, t0, t1)

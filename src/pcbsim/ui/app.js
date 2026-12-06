@@ -2106,6 +2106,7 @@ async function oscLer() {
     if (osc.single) { osc.run = false; osc.single = false; oscEstado(); }
     const notas = [d.passo_s ? `Lógicos: resolução do passo do relógio (${oscTempo(d.passo_s)}).` : "Tempo real (sem relógio por passos)."];
     const an = d.analogico;
+    for (const [net, porque] of Object.entries((an && an.fora) || {})) notas.push(`Sem sinal em ${net}: ${porque}.`);
     if (an && an.erro) notas.push(`Analógicos: ${an.erro}`);
     else if (an && an.motivo) notas.push(`Analógicos: ${an.motivo}.`);
     else if (an && an.ativo) {
@@ -2159,6 +2160,8 @@ function oscDesenhar() {
       g.stroke();
       g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
       g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}  ${oscVolt(lo)} … ${oscVolt(hi)}`, 4, faixa * i + 12);
+      // A net não existe para o ngspice (só liga a peças sem modelo): dizê-lo em vez de um canal vazio.
+      if (c.fora && !c.pontos.length) g.fillText(`sem sinal: ${c.fora}`, 4, yZ + 4);
       return;
     }
     const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
