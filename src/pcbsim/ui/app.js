@@ -2110,7 +2110,7 @@ async function oscLer() {
     if (an && an.erro) notas.push(`Analógicos: ${an.erro}`);
     else if (an && an.motivo) notas.push(`Analógicos: ${an.motivo}.`);
     else if (an && an.ativo) {
-      notas.push(`Analógicos: ngspice com passo máximo de ${oscTempo(an.passo_max_s)}; os GPIO mudam no fim de cada passo do relógio.`);
+      notas.push(`Analógicos: ngspice com passo de ${oscTempo(an.passo_max_s)} logo depois de cada mudança e maior com a placa parada; os GPIO mudam no fim de cada passo do relógio.`);
       const om = Object.keys(an.omitidos || {});
       if (om.length) notas.push(`Sem modelo SPICE (fora do circuito): ${om.slice(0, 8).join(", ")}${om.length > 8 ? "…" : ""}.`);
     } else if (an) notas.push("Analógicos: a arrancar o ngspice…");

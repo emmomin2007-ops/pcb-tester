@@ -67,7 +67,9 @@ class _VecValuesAll(ctypes.Structure):
 _SendData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(_VecValuesAll), ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
 _SendInitData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
 # Co-simulação (ngSpice_Init_Sync): tensão das fontes `external` e sincronização do passo.
-_GetVSRCData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p)
+# O nome da fonte vem como endereço (c_void_p): é chamada em cada iteração de cada ponto,
+# e converter o texto de cada vez custava mais do que o resto da chamada.
+_GetVSRCData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
 _GetSyncData = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.c_double,
                                 ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
 
@@ -217,7 +219,13 @@ class Ngspice:
 
     def _fonte(self, tensao, t, nome, _id, _user) -> int:
         cs = self.cosim
-        tensao[0] = cs._fonte((nome or b"").decode().lower(), t) if cs is not None else 0.0
+        if cs is None:
+            tensao[0] = 0.0
+            return 0
+        n = cs._nome_fonte.get(nome)
+        if n is None:
+            n = cs._nome_fonte[nome] = ctypes.string_at(nome).decode().lower() if nome else ""
+        tensao[0] = cs._fonte(n, t)
         return 0
 
     def _sinc(self, t, dt, _dt_antes, _refazer, _id, _onde, _user) -> int:

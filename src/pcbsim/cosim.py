@@ -9,10 +9,14 @@ vetores pedidos, com `save none`).
 Tudo o que muda durante a simulação entra por fontes `external` da netlist
 (`netlist_spice.gerar(..., externo=True)`), a que a libngspice pede o valor em cada
 ponto (`GetVSRCData`):
-- os GPIO: tensão do nível de saída e um interruptor com a resistência do pino (aberto
+- os GPIO: tensão do nível de saída, puxada pela resistência do pino (`DESLIGADO_V`
   quando o pino é entrada);
 - os botões e interruptores da placa;
 - o que se liga nos conectores (fontes, botões externos).
+
+O passo do ngspice é fino (`passo_max_s`) só durante `JANELA_FINA_S` depois de uma
+fonte mudar; com tudo parado, o ngspice escolhe o passo pelo erro até `PASSO_GROSSO_S`
+(a placa inteira a 10 µs fixos custava ~30 ms de cálculo por ms simulado).
 
 Os níveis dos GPIO só se sabem no fim de cada passo do QEMU (o rasto não traz o tempo
 de cada escrita): mudam no ngspice no início do passo seguinte. A resolução do tempo no
@@ -35,10 +39,12 @@ from __future__ import annotations
 import threading
 from collections import deque
 
-from .netlist_spice import NetlistSpice
+from .netlist_spice import DESLIGADO_V, NetlistSpice
 from .spice import ErroSpice, Ngspice
 
-PASSO_MAX_S = 10e-6  # passo máximo do transitório: 10 µs (100 pontos por ms)
+PASSO_MAX_S = 10e-6  # passo máximo do transitório perto de uma mudança: 10 µs (100 pontos por ms)
+PASSO_GROSSO_S = 1e-3  # passo máximo quando nada mudou há JANELA_FINA_S (o ngspice escolhe, pelo erro)
+JANELA_FINA_S = 1e-4  # depois de uma fonte mudar, o passo fica <= PASSO_MAX_S durante este tempo (10 pontos)
 MAX_AMOSTRAS = 400_000  # por sonda, até se lerem
 
 
@@ -52,6 +58,7 @@ class CoSim:
         for net in sondas:
             self.sondar(net)
         self.valores: dict[str, float] = {}  # fonte external (minúsculas) -> valor
+        self._nome_fonte: dict[int, str] = {}  # endereço do nome no ngspice -> nome (spice.Ngspice._fonte)
         self.ultimo: dict[str, float] = {}  # net -> última tensão
         self.t = 0.0  # tempo do último ponto calculado (s)
         self.erro: str | None = None
@@ -59,6 +66,7 @@ class CoSim:
         self._indices: dict[int, str] | None = None  # posição no vetor do ngspice -> net
         self._i_tempo = -1
         self._limite = 0.0
+        self._fino_ate = JANELA_FINA_S  # até quando o passo fica fino (s); começa fino
         self._cond = threading.Condition()
         self._chegou = threading.Event()
         self._parar = False
@@ -75,7 +83,10 @@ class CoSim:
         self._indices = None  # refazer o mapa na próxima chamada
 
     def fonte(self, nome: str, valor: float) -> None:
-        self.valores[nome.lower()] = float(valor)
+        nome, valor = nome.lower(), float(valor)
+        if self.valores.get(nome) != valor:
+            self._fino_ate = max(self._fino_ate, self._limite + JANELA_FINA_S)
+        self.valores[nome] = valor
 
     def pino(self, gpio: int, nivel: str | int | None, v_io: float = 3.3) -> None:
         """Nível de um GPIO: "0"/"1" (saída) ou "z"/None (entrada: o pino solta-se)."""
@@ -83,8 +94,7 @@ class CoSim:
         if fonte is None:
             return
         n = str(nivel)
-        self.fonte(fonte, v_io if n == "1" else 0.0)
-        self.fonte(fonte + "_en", 1.0 if n in ("0", "1") else 0.0)
+        self.fonte(fonte, v_io if n == "1" else 0.0 if n == "0" else DESLIGADO_V)
 
     def interruptor(self, ref: str, fechado: bool) -> None:
         fonte = self.ns.controlos.get(ref)
@@ -95,8 +105,7 @@ class CoSim:
         """Fonte de um conector nesta net (None = desligada)."""
         fonte = self.ns.externas.get(net)
         if fonte is not None:
-            self.fonte(fonte, v or 0.0)
-            self.fonte(fonte + "_en", 0.0 if v is None else 1.0)
+            self.fonte(fonte, DESLIGADO_V if v is None else v)
 
     # --- correr -----------------------------------------------------------------------
     def iniciar(self, timeout: float = 30.0) -> None:
@@ -113,7 +122,7 @@ class CoSim:
                 linhas.pop()
             linhas = [x for x in linhas if (x.split() or [""])[0].lower() not in (".tran", ".op", ".dc", ".ac")]
             p = f"{self.passo_max_s:g}"
-            linhas += [f".tran {p} 1e6 0 {p}", ".end"]
+            linhas += [f".tran {p} 1e6 0 {max(PASSO_GROSSO_S, self.passo_max_s):g}", ".end"]
             sp._cmd("destroy all")
             sp._cmd("remcirc")
             sp._saida.clear()
@@ -139,12 +148,24 @@ class CoSim:
 
     def avancar(self, t1: float, timeout: float = 30.0) -> bool:
         """Deixa o circuito andar até `t1` (s desde o início). False se o ngspice parou."""
+        return self.lancar(t1) and self.esperar(timeout)
+
+    def lancar(self, t1: float) -> bool:
+        """Deixa o circuito andar até `t1` sem esperar (o ngspice calcula no fio dele).
+
+        Até `esperar()` voltar não se mexe nas fontes nem nas sondas."""
         if not self._a_correr:
             return False
         self._chegou.clear()
         with self._cond:
             self._limite = max(t1, self._limite)
             self._cond.notify_all()
+        return True
+
+    def esperar(self, timeout: float = 30.0) -> bool:
+        """Espera que o ngspice chegue ao fim do passo lançado. False se parou."""
+        if not self._a_correr:
+            return False
         if not self._chegou.wait(timeout):
             self.erro = "o ngspice não chegou ao fim do passo a tempo"
             return False
@@ -181,13 +202,19 @@ class CoSim:
 
     # --- chamadas da libngspice (no fio de fundo dela) -----------------------------------
     def _fonte(self, nome: str, _t: float) -> float:
-        return self.valores.get(nome, 0.0)
+        return self.valores.get(nome, DESLIGADO_V)
 
     def _sinc(self, t: float, dt) -> None:
         with self._cond:
+            if t >= self._limite - 1e-12 and self.t < t - 1e-15 and not self._parar:
+                # O ngspice chama isto duas vezes por ponto, e o ponto de `t` só chega (SendData)
+                # entre as duas: parar na segunda, para o último ponto do passo já cá estar.
+                return
             while t >= self._limite - 1e-12 and not self._parar:
                 self._chegou.set()
                 self._cond.wait()
+            if t < self._fino_ate and dt[0] > self.passo_max_s:  # perto de uma mudança: passo fino
+                dt[0] = self.passo_max_s
             if t + dt[0] > self._limite:  # o último ponto do passo cai no fim dele
                 dt[0] = max(self._limite - t, 1e-15)
 

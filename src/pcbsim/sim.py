@@ -557,6 +557,11 @@ class Simulacao:
         self._cosim_quer: set[str] = set()  # nets pedidas
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
         self._cosim_erro = ""
+        # Com True, o ngspice calcula o passo k no fio dele enquanto o QEMU corre o passo k+1
+        # (dois núcleos): mais rápido, mas as tensões do circuito chegam ao firmware um passo
+        # do relógio mais tarde. Desligado por omissão para não perder precisão (`--spice-paralelo`).
+        self.cosim_paralelo = False
+        self._cosim_lancado = False
         self._ultima_sol = None  # última dc.Solucao (a resistência de Thévenin de cada entrada)
 
     def _criar_runner(self, familia: str):
@@ -1088,6 +1093,8 @@ class Simulacao:
             self._parar_cosim()
             self._cosim_quer = set()
             return
+        if self.cosim is not None and self.cosim.ns.recorte is not None and not self._cosim_quer <= self.cosim.ns.recorte:
+            self._parar_cosim()  # uma ponta nova fora do pedaço que se está a simular: recortar outra vez
         if self.cosim is None:
             if not self._cosim_quer or self._cosim_erro or self.estado_analogico()["motivo"]:
                 return
@@ -1097,6 +1104,12 @@ class Simulacao:
             try:
                 ns = netlist_spice.gerar(placa.nl, amb.bib, amb, placa.rails, externo=True,
                                          pasta=getattr(amb, "pasta", None), externas=self._externas_possiveis())
+                # Só o pedaço da placa ligado às pontas, com os rails como fontes ideais ao valor
+                # da solução DC: menos nós e menos fontes, muito mais depressa.
+                sol = self._ultima_sol or self.solucao_dc()
+                fixas = {n: (sol.nets.get(n) if sol is not None and sol.nets.get(n) is not None else placa.rails.get(n, 0.0))
+                         for n in ns.rigidas}
+                ns = netlist_spice.recortar(ns, self._cosim_quer, fixas) or ns
                 cs = cosim.CoSim(ns)
                 for net in set(placa.gpio_net.values()) | self._cosim_quer:
                     cs.sondar(net)
@@ -1108,22 +1121,42 @@ class Simulacao:
                 return
             self.cosim, self._cosim_t0 = cs, agora
         cs = self.cosim
+        if not self._cosim_recolher():
+            return
         for net in self._cosim_quer:
             cs.sondar(net)
         self._cosim_entradas(cs)
-        if not cs.avancar(agora - self._cosim_t0):
-            self._cosim_erro = cs.erro or "o ngspice parou"
-            self._parar_cosim()
-            self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
+        if not cs.lancar(agora - self._cosim_t0):
+            self._cosim_falhou(cs)
             return
+        self._cosim_lancado = True
+        if not self.cosim_paralelo:
+            self._cosim_recolher()
+
+    def _cosim_recolher(self) -> bool:
+        """Espera pelo passo do ngspice lançado e passa as amostras e as tensões dos pinos."""
+        cs = self.cosim
+        if cs is None or not self._cosim_lancado:
+            return cs is not None
+        self._cosim_lancado = False
+        if not cs.esperar():
+            self._cosim_falhou(cs)
+            return False
         t0 = self._cosim_t0
         for net, pts in cs.ler_amostras().items():
             self.osc.amostras(osciloscopio.canal_v(net), [(t0 + t, v) for t, v in pts])
         if self._ultima_sol is not None and self.ambiente.mcu is not None and not self.ambiente.alimentacao:
             self._aplicar_entradas(self._ultima_sol, cs.ultimo)
+        return True
+
+    def _cosim_falhou(self, cs) -> None:
+        self._cosim_erro = cs.erro or "o ngspice parou"
+        self._parar_cosim()
+        self._emit("sistema", {"estado": "osciloscópio analógico", "motivo": self._cosim_erro})
 
     def _parar_cosim(self) -> None:
         cs, self.cosim = self.cosim, None
+        self._cosim_lancado = False
         if cs is not None:
             try:
                 cs.parar()

@@ -14,11 +14,9 @@ sem_ngspice = pytest.mark.skipif(not spice.disponivel(), reason="sem a libngspic
 
 RC = """* RC comandado por um GPIO (como a netlist_spice com externo=True)
 VGPIO2 gpio2 0 DC 0 EXTERNAL
-VGPIO2_EN gpio2_en 0 DC 0 EXTERNAL
-SGPIO2 gpio2 a gpio2_en 0 SW_PINO
+BGPIO2 a 0 I=(V(gpio2) > -5000) ? (V(a)-V(gpio2))/25 : V(a)/1e+09
 R1 a c 975
 C1 c 0 1u
-.model SW_PINO SW(VT=0.5 VH=0.1 RON=25 ROFF=1e9)
 """
 
 
@@ -30,10 +28,10 @@ def test_netlist_externa_dos_gpio_e_botoes():
     _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
     ns = netlist_spice.gerar(amb.dc.nl, amb.bib, amb, amb.dc.rails, externo=True, externas={"/LED_EXT": 100.0})
     linhas = ns.texto.splitlines()
-    assert "VGPIO2 gpio2 0 DC 0 EXTERNAL" in linhas and "VGPIO2_EN gpio2_en 0 DC 0 EXTERNAL" in linhas
-    assert any(x.startswith("SGPIO2 gpio2 ") and x.endswith(" gpio2_en 0 SW_PINO") for x in linhas)
-    assert not any(x.startswith("RGPIO") for x in linhas)  # a resistência do pino é o RON do interruptor
-    assert any(x.startswith(".model SW_PINO SW(") and "RON=25" in x for x in linhas)
+    assert "VGPIO2 gpio2 0 DC 0 EXTERNAL" in linhas and not any("_EN " in x for x in linhas)
+    # uma só fonte por pino: a resistência do pino está na fonte B que puxa a net
+    assert any(x.startswith("BGPIO2 ") and "(V(gpio2) > -5000)" in x and "/25 : V(" in x for x in linhas)
+    assert not any(x.startswith("RGPIO") for x in linhas)
     assert not any(x.startswith(".param fechado_") for x in linhas)
     if "/LED_EXT" in ns.nos:
         assert ns.externas["/LED_EXT"] == "VEXT_LED_EXT"
@@ -159,3 +157,129 @@ def test_net_fora_do_circuito_spice():
     sim.cosim = _CoSimFalsa(_rc())
     assert sim.analogico_fora("/A") is None
     sim.cosim = None
+
+
+@sem_ngspice
+def test_passo_fino_so_depois_de_uma_mudanca():
+    """Com a placa parada o ngspice anda com passos grandes; depois de um GPIO mudar, o passo
+    fica em PASSO_MAX_S durante JANELA_FINA_S. O último ponto de cada passo chega antes de
+    avancar() voltar."""
+    from pcbsim import cosim
+
+    cs = cosim.CoSim(_rc(), ["/C"])
+    try:
+        cs.pino(2, "0")
+        cs.iniciar()
+        for k in range(1, 21):
+            assert cs.avancar(k * 1e-3)
+            assert cs.t == pytest.approx(k * 1e-3, abs=1e-12)
+        parado = [t for t, _ in cs.ler_amostras()["/C"] if t > 0.005]
+        assert len(parado) <= 20  # ~1 ponto por ms (eram 100 com o passo fixo de 10 µs)
+        cs.pino(2, "1", 3.3)
+        assert cs.avancar(0.021)
+        pts = [t for t, _ in cs.ler_amostras()["/C"]]
+        perto = [t for t in pts if 0.020 < t <= 0.020 + cosim.JANELA_FINA_S + 1e-9]
+        assert len(perto) >= round(cosim.JANELA_FINA_S / cosim.PASSO_MAX_S) - 1
+        assert max(b - a for a, b in zip(perto, perto[1:])) <= cosim.PASSO_MAX_S * 1.0001
+    finally:
+        cs.parar()
+
+
+def test_recortar_so_o_pedaco_das_pontas():
+    """Só os elementos ligados às nets pedidas, com os rails como fontes fixas ao valor dado."""
+    texto = """* duas partes ligadas só pelo rail
+V_n3V3 n3V3 0 DC 3.3
+VGPIO2 gpio2 0 DC 0 EXTERNAL
+BGPIO2 a 0 I=(V(gpio2) > -5000) ? (V(a)-V(gpio2))/25 : V(a)/1e+09
+R1 a n3V3 10k
+C1 a 0 1n
+VGPIO4 gpio4 0 DC 0 EXTERNAL
+BGPIO4 b 0 I=(V(gpio4) > -5000) ? (V(b)-V(gpio4))/25 : V(b)/1e+09
+R2 b n3V3 10k
+XU1 b c n3V3 0 MODELO
+R3 c 0 1k
+.option rshunt=1e+12
+"""
+    ns = NetlistSpice(texto=texto, nos={"/A": "a", "/B": "b", "/C": "c", "/+3V3": "n3V3"}, gpios={2: "VGPIO2", 4: "VGPIO4"},
+                      rigidas={"/+3V3"})
+    r = netlist_spice.recortar(ns, {"/A"}, {"/+3V3": 3.25})
+    linhas = r.texto.splitlines()
+    nomes = {x.split()[0] for x in linhas if x and x[0] not in "*."}
+    assert nomes == {"VGPIO2", "BGPIO2", "R1", "C1", "VFIXA_n3v3"}, nomes
+    assert "VFIXA_n3v3 n3v3 0 DC 3.25" in linhas and linhas[-1] == ".option rshunt=1e+12"
+    assert r.gpios == {2: "VGPIO2"} and r.recorte == {"/A"} and r.tem("/A") and not r.tem("/C")
+    # A net de um subcircuito puxa o resto do lado dela (pelas portas), mas não atravessa o rail.
+    r = netlist_spice.recortar(ns, {"/C"}, {"/+3V3": 3.3})
+    nomes = {x.split()[0] for x in r.texto.splitlines() if x and x[0] not in "*."}
+    assert nomes == {"VGPIO4", "BGPIO4", "R2", "XU1", "R3", "VFIXA_n3v3"}, nomes
+    assert netlist_spice.recortar(ns, {"/A", "/C"} | {"/B"}, {}) is not None
+    # Uma letra que não sei ler: sem recorte (a placa inteira, como antes).
+    assert netlist_spice.recortar(NetlistSpice(texto=texto + "Z1 a b xyz\n", nos={}, rigidas={"/+3V3"}), {"/A"}, {}) is None
+
+
+@sem_ngspice
+def test_ponta_nova_fora_do_recorte_volta_a_recortar():
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    sim.runner = _RunnerFalso()
+    sim.runner.passos = True
+    agora = [0.0]
+    sim.tempo = lambda: agora[0]
+    try:
+        nets = sim.nets_analogicas()
+        osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})
+        agora[0] = 1e-3
+        sim._passo_cosim(agora[0])
+        assert sim.cosim is not None and not sim._cosim_erro
+        rec = sim.cosim.ns.recorte
+        if rec is None:
+            pytest.skip("a placa do blink não tem nada a cortar")
+        fora = next((n for n in nets if sim.cosim.ns.no(n).lower() not in sim.cosim.ns.texto.lower()
+                     and n.lstrip("/") != "LED_STATUS"), None)
+        if fora is None:
+            pytest.skip("todas as nets ficam no recorte")
+        antes = sim.cosim
+        osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS", osciloscopio.canal_v(fora)], "janela_s": 0.01})
+        agora[0] = 2e-3
+        sim._passo_cosim(agora[0])
+        assert sim.cosim is not antes and fora in sim.cosim.ns.recorte
+    finally:
+        sim._parar_cosim()
+
+
+@sem_ngspice
+def test_ngspice_em_paralelo_da_o_mesmo():
+    """Com o ngspice a calcular no fio dele enquanto o QEMU anda, as amostras são as mesmas
+    (só chegam um passo mais tarde)."""
+    resultados = []
+    for paralelo in (False, True):
+        _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+        sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+        sim.cosim_paralelo = paralelo
+        sim.runner = _RunnerFalso()
+        sim.runner.passos = True
+        agora = [0.0]
+        sim.tempo = lambda: agora[0]
+        st = sim.runner.tracker.state
+        st.enable |= 1 << 2
+        try:
+            osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})
+            for k in range(1, 11):
+                if k % 2 == 0:
+                    st.out ^= 1 << 2
+                agora[0] = k * 1e-3
+                sim._passo_cosim(agora[0])
+                assert sim._cosim_lancado == paralelo
+            assert sim._cosim_recolher() and not sim._cosim_lancado
+            resultados.append(osciloscopio.pedido(sim, {"canais": ["V:LED_STATUS"], "janela_s": 0.01})["canais"]["V:LED_STATUS"])
+        finally:
+            sim._parar_cosim()
+    assert resultados[0]["pontos"] == resultados[1]["pontos"] and resultados[0]["medidas"]["v_max"] > 3.0
+
+
+def test_paralelo_desligado_por_omissao():
+    """Por omissão o ngspice não corre em paralelo: as tensões do circuito chegam ao firmware
+    no mesmo passo (sem perder precisão)."""
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    assert sim.cosim_paralelo is False

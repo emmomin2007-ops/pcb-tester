@@ -51,6 +51,7 @@ class Opcoes:
     passo_ms: float | None = None
     tempo_real: bool = False
     deterministico: bool = False
+    spice_paralelo: bool = False
     acelerar_bateria: float | None = None
     sem_kicad_cli: bool = False
     serie: bool = False
@@ -59,6 +60,7 @@ class Opcoes:
     @classmethod
     def de_args(cls, args) -> Opcoes:
         return cls(passo_ms=args.passo_ms, tempo_real=args.tempo_real, deterministico=args.deterministico,
+                   spice_paralelo=getattr(args, "spice_paralelo", False),
                    acelerar_bateria=args.acelerar_bateria, sem_kicad_cli=args.sem_kicad_cli, serie=args.serie, porta=args.porta)
 
 
@@ -369,6 +371,7 @@ class Aplicacao:
             amb.energia.acelerar = o.acelerar_bateria
         sim = Simulacao(amb, flash, qemu=exe, placa=p.placa, nome=p.nome, passo_s=passo_s,
                         icount=bool(o.deterministico and passo_s), ritmo_real=True)
+        sim.cosim_paralelo = o.spice_paralelo
         sim.listeners.append(cli.mostrar_eventos(o.serie))
         for ref, valor in iniciais:  # antes do start: o firmware arranca já com estes níveis
             sim.entrada(ref, valor)
