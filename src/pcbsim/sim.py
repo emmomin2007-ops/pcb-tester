@@ -557,9 +557,10 @@ class Simulacao:
         self._cosim_quer: set[str] = set()  # nets pedidas
         self._cosim_pedido = 0.0  # quando foi o último pedido (relógio do Mac)
         self._cosim_erro = ""
-        # O ngspice calcula o passo k no fio dele enquanto o QEMU corre o passo k+1 (dois
-        # núcleos): as tensões do circuito chegam ao firmware um passo do relógio mais tarde.
-        self.cosim_paralelo = True
+        # Com True, o ngspice calcula o passo k no fio dele enquanto o QEMU corre o passo k+1
+        # (dois núcleos): mais rápido, mas as tensões do circuito chegam ao firmware um passo
+        # do relógio mais tarde. Desligado por omissão para não perder precisão (`--spice-paralelo`).
+        self.cosim_paralelo = False
         self._cosim_lancado = False
         self._ultima_sol = None  # última dc.Solucao (a resistência de Thévenin de cada entrada)
 

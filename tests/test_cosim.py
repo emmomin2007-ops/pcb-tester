@@ -275,3 +275,11 @@ def test_ngspice_em_paralelo_da_o_mesmo():
         finally:
             sim._parar_cosim()
     assert resultados[0]["pontos"] == resultados[1]["pontos"] and resultados[0]["medidas"]["v_max"] > 3.0
+
+
+def test_paralelo_desligado_por_omissao():
+    """Por omissão o ngspice não corre em paralelo: as tensões do circuito chegam ao firmware
+    no mesmo passo (sem perder precisão)."""
+    _, amb = _amb_pot(EX / "blink" / "blink.pcb_sim")
+    sim = Simulacao(amb, Path("/nao/existe.bin"), qemu="/bin/true")
+    assert sim.cosim_paralelo is False

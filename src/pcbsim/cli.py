@@ -783,6 +783,7 @@ def cmd_simular(args) -> int:
         print("Aviso: --deterministico precisa do relógio do pcbsim no QEMU; a simulação corre em tempo real.")
     sim = Simulacao(amb, flash, placa=placa, nome=cfg.nome or proj.name, passo_s=passo_s,
                     icount=bool(args.deterministico and passo_s), ritmo_real=False)
+    sim.cosim_paralelo = getattr(args, "spice_paralelo", False)
     return _correr(sim, args, amb)
 
 
@@ -1106,6 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--passo-ms", type=_positivo, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
     s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
+    s.add_argument("--spice-paralelo", action="store_true", help="o ngspice do osciloscópio calcula enquanto o QEMU corre (mais rápido; as tensões do circuito chegam ao firmware um passo mais tarde)")
     s.set_defaults(fn=cmd_simular)
 
     s = sub.add_parser("spice", help="netlist SPICE da placa (ligações do cobre) e, com --correr, o ngspice")
