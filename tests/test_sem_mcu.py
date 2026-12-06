@@ -165,3 +165,19 @@ def test_janela_simula_sem_compilar(tmp_path, monkeypatch):
         assert c["K1"]["aceso"] and c["D2"]["aceso"] and c["SW2"]["firmware"]
     finally:
         app.fechar()
+
+
+@pytest.mark.parametrize("passo", [0.0, -0.001])
+def test_passo_que_nao_anda_e_recusado(tmp_path, passo):
+    """Um passo ≤ 0 nunca fazia andar o tempo: a simulação ficava presa para sempre."""
+    with pytest.raises(ValueError, match="positivo"):
+        Simulacao(_amb(tmp_path), None, passo_s=passo)
+
+
+@pytest.mark.parametrize("valor", ["-1", "0", "abc"])
+def test_passo_ms_do_terminal_tem_de_ser_positivo(valor, capsys):
+    from pcbsim.cli import main
+
+    with pytest.raises(SystemExit) as e:
+        main(["simular", "x.pcb_sim", "--sem-interface", "--passo-ms", valor])
+    assert e.value.code == 2 and "--passo-ms" in capsys.readouterr().err

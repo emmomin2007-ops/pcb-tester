@@ -270,3 +270,9 @@ placa com CAN ou ADC isolado, campos e parâmetros que o pcbsim não conhece).
   sobretensões, correntes acima do máximo, ...) e escreve `Resultado: N erro(s)`, como
   as ferramentas MCP.
 * Campos desconhecidos são ignorados, para versões futuras poderem acrescentar coisas.
+* Guardar na janela reescreve o ficheiro a partir dos dados, mas os comentários (`# ...`)
+  voltam ao pé da linha ou da tabela que comentavam; o cabeçalho de comentários do
+  ficheiro fica no lugar do padrão. Um comentário de algo que deixou de existir (um
+  `[[externo]]` apagado) passa para o fim. Os endereços I2C escrevem-se em hexadecimal
+  (`endereco = 0x3C`) e as fichas `[[peca]]` com as sub-tabelas na mesma linha
+  (`pinos = { ... }`), como na biblioteca.

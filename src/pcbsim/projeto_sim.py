@@ -208,6 +208,15 @@ def guardar(cfg: ConfigSim, caminho: str | Path | None = None) -> Path:
     caminho = Path(caminho or cfg.caminho).resolve()
     if caminho.suffix != EXTENSAO:
         caminho = caminho.with_suffix(EXTENSAO)
+    # Os comentários de quem escreveu o ficheiro (à mão ou pela IA) passam para o novo.
+    antigo = ""
+    for origem in (cfg.caminho, caminho):
+        if origem and Path(origem).is_file():
+            try:
+                antigo = Path(origem).read_text(encoding="utf-8")
+                break
+            except (OSError, UnicodeDecodeError):
+                pass
     if cfg.caminho and cfg.caminho.parent != caminho.parent:
         # Os caminhos são relativos ao ficheiro: recalcula-os para a nova pasta.
         for attr in ("esquematico", "pcb", "firmware", "flash"):
@@ -220,7 +229,7 @@ def guardar(cfg: ConfigSim, caminho: str | Path | None = None) -> Path:
     doc = para_dict(cfg)
     if doc.get("externo"):
         doc["externo"] = perifericos.reduzir(doc["externo"], perifericos.catalogo(caminho.parent))
-    texto = CABECALHO + "\n" + dumps(doc)
+    texto = com_comentarios(CABECALHO + "\n" + dumps(doc), antigo)
     tomllib.loads(texto)  # nunca escrever um ficheiro que depois não se consegue abrir
     caminho.parent.mkdir(parents=True, exist_ok=True)
     tmp = caminho.with_name(caminho.name + ".tmp")
@@ -271,18 +280,34 @@ def _valor(v) -> str:
     raise TypeError(f"valor não suportado em TOML: {type(v).__name__}")
 
 
+# Chaves escritas em hexadecimal (os endereços I2C leem-se assim nas datasheets).
+CHAVES_HEX = {"endereco"}
+
+
+def _valor_de(k: str, v) -> str:
+    if k in CHAVES_HEX and isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+        return f"0x{v:02X}"
+    return _valor(v)
+
+
 def _e_tabelas(v) -> bool:
     return isinstance(v, list) and bool(v) and all(isinstance(x, dict) for x in v)
 
 
+# Tabelas cujas sub-tabelas se escrevem na mesma linha (`pinos = { ... }`), como nas
+# fichas da biblioteca: uma [[peca]] lê-se melhor assim do que com [peca.pinos] à parte.
+INLINE = {"peca"}
+
+
 def _tabela(nome: str, d: dict, linhas: list[str], cabecalho: str | None) -> None:
-    simples = {k: v for k, v in d.items() if v is not None and not isinstance(v, dict) and not _e_tabelas(v)}
-    subs = {k: v for k, v in d.items() if isinstance(v, dict)}
+    inline = nome in INLINE
+    simples = {k: v for k, v in d.items() if v is not None and (inline or not isinstance(v, dict)) and not _e_tabelas(v)}
+    subs = {k: v for k, v in d.items() if isinstance(v, dict) and not inline}
     listas = {k: v for k, v in d.items() if _e_tabelas(v)}
     if cabecalho:
         linhas.append(cabecalho)
     for k, v in simples.items():
-        linhas.append(f"{_chave(k)} = {_valor(v)}")
+        linhas.append(f"{_chave(k)} = {_valor_de(k, v)}")
     for k, v in subs.items():
         linhas.append("")
         _tabela(f"{nome}.{_chave(k)}" if nome else _chave(k), v, linhas, f"[{nome + '.' if nome else ''}{_chave(k)}]")
@@ -297,6 +322,159 @@ def dumps(doc: dict) -> str:
     linhas: list[str] = []
     _tabela("", doc, linhas, None)
     return "\n".join(linhas).strip() + "\n"
+
+
+# --- comentários ----------------------------------------------------------------------
+# O ficheiro é reescrito inteiro a partir dos dados; os comentários do antigo voltam a
+# entrar ao pé do que comentavam. Cada linha é situada pelo bloco onde está (o cabeçalho
+# da tabela e, nas listas como [[externo]], o id do item) e pela chave da linha seguinte.
+
+_CABECALHO_RE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
+_CHAVE_RE = re.compile(r"^\s*(\"[^\"]*\"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.[^=]*)?=")
+_ID_RE = re.compile(r"^\s*id\s*=\s*(\"[^\"]*\"|'[^']*')")
+
+
+def _sem_aspas(s: str) -> str:
+    s = s.strip()
+    return s[1:-1] if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'" else s
+
+
+def _comentario_em_linha(linha: str) -> str:
+    """O `# ...` no fim de uma linha de valor (fora de strings), ou ''."""
+    aspas = None
+    i = 0
+    while i < len(linha):
+        c = linha[i]
+        if aspas:
+            if c == "\\" and aspas == '"':
+                i += 2
+                continue
+            if c == aspas:
+                aspas = None
+        elif c in "\"'":
+            aspas = c
+        elif c == "#":
+            return linha[i:].rstrip()
+        i += 1
+    return ""
+
+
+def _blocos(texto: str) -> list[dict]:
+    """Divide o TOML em blocos (um por cabeçalho) com a chave que os identifica."""
+    blocos = [{"cab": "", "linhas": []}]
+    for linha in texto.splitlines():
+        m = _CABECALHO_RE.match(linha)
+        if m and not linha.lstrip().startswith("#"):
+            blocos.append({"cab": m.group(1).replace(" ", ""), "lista": linha.lstrip().startswith("[["), "linhas": [linha]})
+        else:
+            blocos[-1]["linhas"].append(linha)
+    pai: dict[str, str] = {}  # raiz de uma lista -> id do item atual
+    for b in blocos:
+        ident = ""
+        for linha in b["linhas"]:
+            m = _ID_RE.match(linha)
+            if m:
+                ident = _sem_aspas(m.group(1))
+                break
+        raiz = b["cab"].split(".")[0]
+        if b.get("lista"):
+            pai[b["cab"]] = ident
+            b["chave"] = (b["cab"], ident)
+        else:
+            b["chave"] = (b["cab"], pai.get(raiz, "") if "." in b["cab"] else "")
+    return blocos
+
+
+def _chave_da_linha(linha: str) -> str | None:
+    if linha.lstrip().startswith("#"):
+        return None
+    m = _CHAVE_RE.match(linha)
+    return _sem_aspas(m.group(1)) if m else None
+
+
+def com_comentarios(novo: str, antigo: str) -> str:
+    """O texto `novo` com os comentários de `antigo` no sítio do que comentavam."""
+    if "#" not in antigo:
+        return novo
+    blocos_a = _blocos(antigo)
+    # O cabeçalho do ficheiro (comentários antes da primeira chave) substitui o padrão.
+    topo: list[str] = []
+    for linha in blocos_a[0]["linhas"]:
+        if linha.strip() and not linha.lstrip().startswith("#"):
+            break
+        topo.append(linha)
+    if any(linha.lstrip().startswith("#") for linha in topo):
+        blocos_a[0]["linhas"] = blocos_a[0]["linhas"][len(topo):]
+        while topo and not topo[-1].strip():
+            topo.pop()
+    else:
+        topo = []
+    antes: dict[tuple, list[str]] = {}  # (bloco, chave ou None = antes do cabeçalho) -> linhas
+    em_linha: dict[tuple, str] = {}
+    pendentes: list[str] = []
+    orfaos: list[str] = []
+
+    def guardar_pendentes(destino: tuple) -> None:
+        if any(x.lstrip().startswith("#") for x in pendentes):
+            antes.setdefault(destino, []).extend(x for x in pendentes if x.lstrip().startswith("#"))
+        pendentes.clear()
+
+    for b in blocos_a:
+        for i, linha in enumerate(b["linhas"]):
+            if i == 0 and b["cab"]:
+                guardar_pendentes((b["chave"], None))
+                c = _comentario_em_linha(linha)
+                if c:
+                    em_linha[(b["chave"], None)] = c
+                continue
+            if linha.lstrip().startswith("#"):
+                pendentes.append(linha.strip())
+                continue
+            k = _chave_da_linha(linha)
+            if k is None:
+                continue
+            guardar_pendentes((b["chave"], k))
+            c = _comentario_em_linha(linha)
+            if c:
+                em_linha[(b["chave"], k)] = c
+    fim = [x for x in pendentes if x.lstrip().startswith("#")]
+
+    blocos_n = _blocos(novo)
+    if topo:  # troca o cabeçalho padrão pelo do ficheiro
+        n0 = blocos_n[0]["linhas"]
+        j = 0
+        while j < len(n0) and (not n0[j].strip() or n0[j].lstrip().startswith("#")):
+            j += 1
+        blocos_n[0]["linhas"] = topo + [""] + n0[j:]
+    usados: set[tuple] = set()
+    saida: list[str] = []
+    for b in blocos_n:
+        for i, linha in enumerate(b["linhas"]):
+            if i == 0 and b["cab"]:
+                alvo = (b["chave"], None)
+            else:
+                k = _chave_da_linha(linha)
+                alvo = (b["chave"], k) if k is not None else None
+            if alvo is not None:
+                if alvo in antes:
+                    saida.extend(antes[alvo])
+                    usados.add(alvo)
+                if alvo in em_linha and not _comentario_em_linha(linha):
+                    linha = f"{linha}  {em_linha[alvo]}"
+                    usados.add(alvo)
+            saida.append(linha)
+    for alvo, linhas in antes.items():
+        if alvo not in usados:
+            orfaos.extend(linhas)
+    for alvo, c in em_linha.items():
+        if alvo not in usados and alvo not in antes:
+            orfaos.append(c)
+    resto = orfaos + fim
+    if resto:
+        while saida and not saida[-1].strip():
+            saida.pop()
+        saida += [""] + resto
+    return "\n".join(saida).rstrip() + "\n"
 
 
 # --- criar a partir de uma pasta de projeto -----------------------------------------
