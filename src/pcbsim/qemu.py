@@ -58,6 +58,17 @@ GPIO_ENABLE1, GPIO_ENABLE1_W1TS, GPIO_ENABLE1_W1TC = 0x2C, 0x30, 0x34
 
 OUT1_MASK = 0x3FFFFF  # GPIO32-53: o ESP32 usa 8 bits, o ESP32-S3 até ao GPIO48
 
+# Matriz de GPIO: GPIO_FUNCn_OUT_SEL_CFG_REG (base, número de GPIOs). Um pino ligado a um
+# periférico (OUT_SEL != 256) não segue o GPIO_OUT: o nível é o do periférico.
+FUNC_OUT_SEL = {"esp32": (0x530, 40), "esp32s3": (0x554, 49)}
+SINAL_GPIO = 256  # SIG_GPIO_OUT_IDX: o pino segue o GPIO_OUT
+# Sinais de saída em repouso a 1 (gpio_sig_map.h do ESP-IDF): TX das UART e do TWAI. O QEMU
+# passa as tramas/bytes inteiros, por isso o pino fica no nível de repouso.
+SINAIS_REPOUSO_1 = {"esp32": {14: "U0TXD", 17: "U1TXD", 198: "U2TXD", 123: "TWAI_TX"},
+                    "esp32s3": {12: "U0TXD", 15: "U1TXD", 18: "U2TXD", 116: "TWAI_TX"}}
+TWAI_TX = "TWAI_TX"
+APB_HZ = 80e6
+
 # Máquina do QEMU e tipo do bloco GPIO para cada família
 MAQUINAS = {"esp32": ("esp32", "esp32.gpio", "timer.esp32.timg"), "esp32s3": ("esp32s3", "esp32s3.gpio", "timer.esp.timg")}
 
@@ -301,8 +312,17 @@ class GpioState:
     out1: int = 0  # GPIO 32-39 no ESP32 (bits 0-7), 32-48 no ESP32-S3 (bits 0-16)
     enable: int = 0
     enable1: int = 0
+    familia: str = "esp32"
+    sinal: dict = field(default_factory=dict)  # GPIO -> sinal do periférico na matriz (sem os de GPIO simples)
+
+    def periferico(self, gpio: int) -> str | None:
+        """Nome do sinal de periférico no pino (ex.: "TWAI_TX"), se é um dos conhecidos."""
+        s = self.sinal.get(gpio)
+        return SINAIS_REPOUSO_1.get(self.familia, {}).get(s) if s is not None else None
 
     def level(self, gpio: int) -> int:
+        if self.periferico(gpio):
+            return 1  # TX da UART/TWAI em repouso (os bits não estão no rasto)
         return ((self.out >> gpio) & 1) if gpio < 32 else ((self.out1 >> (gpio - 32)) & 1)
 
     def is_output(self, gpio: int) -> bool:
@@ -315,6 +335,27 @@ class GpioTracker:
 
     state: GpioState = field(default_factory=GpioState)
     on_change: Callable[[GpioState, int, int], None] | None = None  # (estado, gpio, nível)
+    btr: list = field(default_factory=lambda: [None, None])  # BUS_TIMING_0/1 do TWAI
+
+    def feed_twai(self, line: str) -> bool:
+        """Escritas nos registos do TWAI: só interessam os do bitrate."""
+        m = _TRACE_RE.search(line)
+        if not m:
+            return False
+        off = int(m.group(1), 16) & 0xFF
+        if off in (0x18, 0x1C):
+            self.btr[(off - 0x18) // 4] = int(m.group(2), 16)
+            return True
+        return False
+
+    def bitrate_can(self) -> float | None:
+        """bit/s pelos registos do TWAI (modo SJA1000): tq = 2·(BRP+1)/APB, bit = (3 + TSEG1 + TSEG2)·tq."""
+        b0, b1 = self.btr
+        if b0 is None or b1 is None:
+            return None
+        brp = b0 & (0x3FFF if self.state.familia == "esp32s3" else 0x3F)
+        tseg1, tseg2 = b1 & 0xF, (b1 >> 4) & 0x7
+        return APB_HZ / (2 * (brp + 1) * (3 + tseg1 + tseg2))
 
     def feed_line(self, line: str) -> bool:
         m = _TRACE_RE.search(line)
@@ -325,6 +366,18 @@ class GpioTracker:
 
     def write(self, offset: int, value: int) -> None:
         s = self.state
+        base, n = FUNC_OUT_SEL.get(s.familia, FUNC_OUT_SEL["esp32"])
+        if base <= offset < base + 4 * n and offset % 4 == 0:
+            g = (offset - base) // 4
+            antes = s.level(g)
+            sel = value & 0x1FF
+            if sel == SINAL_GPIO:
+                s.sinal.pop(g, None)
+            else:
+                s.sinal[g] = sel
+            if s.level(g) != antes and self.on_change and s.is_output(g):
+                self.on_change(s, g, s.level(g))
+            return
         before = (s.out, s.out1, s.enable, s.enable1)
         if offset == GPIO_OUT:
             s.out = value
@@ -490,7 +543,7 @@ class QemuRunner:
         if not self.qemu:
             raise QemuError("QEMU da Espressif não encontrado. Corre `pcbsim instalar-qemu`.")
         self.on_serial = on_serial or (lambda line: None)
-        self.tracker = GpioTracker(on_change=on_gpio)
+        self.tracker = GpioTracker(state=GpioState(familia=familia), on_change=on_gpio)
         self.proc: subprocess.Popen | None = None
         self.started_at = 0.0
         self._threads: list[threading.Thread] = []
@@ -843,6 +896,8 @@ class QemuRunner:
                 self.escritas_mmio += 1
                 if line.endswith("'esp32.gpio'\n"):  # filtro rápido antes da regex
                     self.tracker.feed_line(line)
+                elif line.endswith("twai'\n"):
+                    self.tracker.feed_twai(line)
             elif line.startswith("pcbsim-passo "):
                 # Paragem do relógio: tudo o que o firmware escreveu antes já passou por aqui.
                 try:

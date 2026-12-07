@@ -365,6 +365,32 @@ class CanModel:
     firmware: bool = False
     ultimas: dict = field(default_factory=dict)  # id -> (t_ms, dados em hex, quantas)
     transicoes: int = 0
+    # Quando o nó do QEMU (pcbsim_can.c) envia cada periódica, para o osciloscópio: a mesma
+    # regra do patch (uma nova começa já; a que mantém ID e período mantém a fase).
+    agenda: dict = field(default_factory=dict)  # (id, período ms) -> [próximo t (s, tempo do QEMU), id, dados]
+
+    def programar(self, t: float) -> None:
+        nova = {}
+        for v in self.periodicos:
+            ident, _, resto = v.partition("#")
+            dados, _, per = resto.partition("@")
+            try:
+                chave = (ident.lower(), int(per or 100))
+            except ValueError:
+                continue
+            antes = self.agenda.get(chave)
+            nova[chave] = [antes[0] if antes else t, ident, dados]
+        self.agenda = nova
+
+    def enviadas_ate(self, t: float) -> list[tuple[float, str, str]]:
+        """As mensagens periódicas que o nó enviou até t (com o fio cortado não envia)."""
+        out = []
+        for (_, per), item in self.agenda.items():
+            while item[0] <= t:
+                if not self.p.detalhes.get("desligado"):
+                    out.append((item[0], item[1], item[2]))
+                item[0] += per / 1000
+        return sorted(out)
 
     def update(self, gpio: GpioState) -> bool:
         return False
@@ -626,6 +652,9 @@ class Simulacao:
         self._passo_tracao(0.0, aplicar=False)
         self.runner.amc_inicial = self._amc()
         self.runner.can_inicial = self._can()
+        for m in self.models:
+            if isinstance(m, CanModel):
+                m.programar(0.0)
         self.runner.start()
         self._iniciada = True
         self._marcar_entradas()
@@ -895,6 +924,36 @@ class Simulacao:
             frames = []
         if m is not None and frames and m.recebidas(frames):
             self._emit("periferico", m.card())
+        self._can_no_osciloscopio(m, frames)
+
+    def _t_qemu(self) -> float:
+        return self.tempo() - self._t_extra if getattr(self.runner, "passos", False) else self.tempo()
+
+    def bitrate_can(self) -> float:
+        tr = getattr(self.runner, "tracker", None)
+        return (tr.bitrate_can() if tr is not None and hasattr(tr, "bitrate_can") else None) or osciloscopio.BITRATE_CAN
+
+    def _can_no_osciloscopio(self, m, frames) -> None:
+        """Tramas do firmware (pino TX e barramento) e do nó do pcbsim (barramento) em bits."""
+        extra = self.tempo() - self._t_qemu()
+        fw = []
+        for t_ms, ident, dados in frames:
+            try:
+                fw.append((t_ms / 1000 + extra, *osciloscopio.trama_de_texto(ident, dados)))
+            except ValueError:
+                continue
+        no = []
+        if m is not None:
+            for t, ident, dados in m.enviadas_ate(self._t_qemu()):
+                try:
+                    no.append((t + extra, *osciloscopio.trama_de_texto(ident, dados)))
+                except ValueError:
+                    continue
+        bitrate = self.bitrate_can()
+        if fw:
+            self.osc.can(fw, bitrate, osciloscopio.CAN_TX)
+        if fw or no:
+            self.osc.can(sorted(fw + no, key=lambda x: x[0]), bitrate, osciloscopio.CAN)
 
     def _i2c(self) -> dict[str, dict]:
         """O QEMU tem um ecrã e um sensor no I2C0: ativa os que a placa tem."""
@@ -1403,6 +1462,7 @@ class Simulacao:
                 if m.set(valor):
                     if self.runner.running():
                         self.runner.set_can(periodicos=m.periodicos)
+                        m.programar(self._t_qemu())
                     self._emit("periferico", m.card())
                 return True
             if isinstance(m, TracaoModel) and m.p.ref == ref:
