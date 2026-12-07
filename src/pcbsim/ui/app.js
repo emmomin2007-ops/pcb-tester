@@ -2009,7 +2009,7 @@ const OSC_BASES = [1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2
 // pontas[i]: { pad, ponta: "REF.pino", net, canais: {logico, uart, analogico}, modo } (POST /osciloscopio/ponta)
 const osc = { aberto: false, run: true, single: false, t: null, dados: null, cursores: false, x1: 0.3, x2: 0.7, arrastar: null,
   pontas: [null, null, null, null], marcas: [null, null, null, null], alvo: 0, erro: "" };
-const OSC_MODOS = { logico: "L", analogico: "A", uart: "U" };
+const OSC_MODOS = { logico: "L", analogico: "A", uart: "U", can: "C", relogio: "R" };
 
 function oscTempo(s) {
   const a = Math.abs(s);
@@ -2034,7 +2034,11 @@ function oscVolt(v) {
   if (a < 1 && a > 0) return `${(v * 1000).toFixed(a < 0.01 ? 2 : 1).replace(".", ",")} mV`;
   return `${v.toFixed(3).replace(".", ",")} V`;
 }
-function oscNome(id) { return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
+function oscNome(id) {
+  if (id === "can") return "CAN";
+  if (id === "can_tx") return "CAN TX";
+  if (id.startsWith("clk:")) return "relógio " + id.slice(4);
+  return id === "uart" ? "UART" : id.startsWith("V:") ? "V " + id.slice(2) : /^GPIO\d+$/.test(id) ? nomeGpio(+id.slice(4)) : id; }
 
 function oscCanal(i) { const p = osc.pontas[i]; return p ? p.canais[p.modo] || "" : ""; }
 function oscCanalTrigger() { const v = $("osc-trig").value; return v === "" ? "" : oscCanal(+v); }
@@ -2165,6 +2169,11 @@ function oscDesenhar() {
       return;
     }
     const Y = (v) => (v === 1 ? yA : v === 0 ? yB : yZ);
+    if (c.denso) { // relógio rápido demais para esta base de tempo: uma faixa, como num osciloscópio real
+      g.fillStyle = cor; g.globalAlpha = 0.35; g.fillRect(0, yA, W, yB - yA); g.globalAlpha = 1;
+      g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}  ${oscFreq(c.frequencia_hz)} (base de tempo larga: aproxima para ver os flancos)`, 4, faixa * i + 12);
+      return;
+    }
     g.strokeStyle = cor; g.lineWidth = 1.6; g.setLineDash([]);
     g.beginPath();
     let v = c.inicial, x = 0;
@@ -2178,7 +2187,16 @@ function oscDesenhar() {
     g.lineTo(W, Y(v));
     g.stroke();
     g.fillStyle = cor; g.font = "11px ui-monospace, Menlo, monospace";
-    g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}`, 4, faixa * i + 12);
+    const extra = c.relogio ? `  ${oscFreq(c.frequencia_hz)}${c.parado ? " · parado (sem VDD ou EN em baixo)" : ""}`
+      : c.bitrate ? `  ${(c.bitrate / 1000).toString().replace(".", ",")} kbit/s` : "";
+    g.fillText(`${i + 1} ${osc.pontas[i].ponta} · ${oscNome(nome)}${extra}`, 4, faixa * i + 12);
+    // tramas CAN por cima do traço
+    for (const [a, b, txt] of c.tramas || []) {
+      const xa = X(a), xb = X(b);
+      if (xb - xa < 3) continue;
+      g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(xa, yA - 2, xb - xa, yB - yA + 4);
+      if (xb - xa > 30) { g.fillStyle = cor; g.fillText(xb - xa > 7 * txt.length ? txt : txt.split("#")[0], xa + 2, yZ + 4); }
+    }
     // bytes da UART por cima do traço
     for (const [a, b, byte] of c.bytes || []) {
       const xa = X(a), xb = X(b);
