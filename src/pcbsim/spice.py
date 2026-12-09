@@ -271,6 +271,8 @@ class Ngspice:
             if cls._instancia is None:
                 c = Path(caminho) if caminho else encontrar()
                 if c is None:
+                    if sys.platform == "win32":
+                        raise ErroSpice("não encontrei a ngspice.dll (no Windows vem com o KiCad; ou PCBSIM_NGSPICE=<caminho da ngspice.dll>)")
                     raise ErroSpice("não encontrei a libngspice (no Mac: brew install libngspice; ou PCBSIM_NGSPICE=<caminho>)")
                 cls._instancia = cls(c)
             return cls._instancia

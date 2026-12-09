@@ -883,7 +883,7 @@ def mostrar_perfil(sim, t_real: float) -> None:
     if q and q.get("passos"):
         linhas += [
             f"  QEMU, pedido 'cont'        {us(q['cont'])}",
-            f"  QEMU, a correr até parar   {us(q['ate_stop'])}  (sem -icount o relógio virtual anda com o do Mac: ≥ o passo)",
+            f"  QEMU, a correr até parar   {us(q['ate_stop'])}  (sem -icount o relógio virtual anda com o do computador: ≥ o passo)",
             f"  QEMU, ler o rasto até lá   {us(q['rasto'])}",
         ]
     else:
@@ -1185,7 +1185,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--acelerar-bateria", type=_positivo, metavar="N", help="as baterias descarregam N vezes mais depressa")
     s.add_argument("--entrada", action="append", metavar="REF=valor@s", help="muda uma entrada a meio (SW2=1@3, J3.1=2.5@2 volts, SHT1=30/70@4 °C/%%, BAT1=20@5 %% de carga); pode repetir-se")
     s.add_argument("--passo-ms", type=_positivo, metavar="MS", help="passo do relógio do pcbsim (por omissão 1 ms com sistema de tração, ADC isolado ou CAN, senão 5 ms)")
-    s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do Mac")
+    s.add_argument("--tempo-real", action="store_true", help="sem o relógio do pcbsim: o QEMU corre sem parar e os modelos seguem o relógio do computador")
     s.add_argument("--deterministico", action="store_true", help="com -icount: o mesmo resultado em todas as corridas (mais lento)")
     s.add_argument("--ponta", action="append", metavar="NET", help="com --sem-interface: calcula esta net no ngspice durante a simulação, como uma ponta V: do osciloscópio (pode repetir-se); mostra o ritmo no fim")
     s.add_argument("--perfil", action="store_true", help="com --sem-interface: mostra no fim onde foi o tempo real de cada passo do relógio (QEMU, modelos, ngspice)")

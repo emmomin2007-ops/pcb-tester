@@ -5,6 +5,12 @@
 // que o orca/i18n.js usa) e os diálogos do pcbsim.
 "use strict";
 
+// No Windows o gestor de ficheiros é o Explorador, e o Claude Desktop fica junto ao relógio
+// quando se fecha a janela (não há ⌘Q).
+const PCBSIM_WINDOWS = /^Win/.test(navigator.platform || "") || /Windows/.test(navigator.userAgent || "");
+const PCBSIM_GESTOR = PCBSIM_WINDOWS ? "Mostrar no Explorador" : "Mostrar no Finder";
+const PCBSIM_SAIR_DO_CLAUDE = PCBSIM_WINDOWS ? "(Quit no ícone do Claude junto ao relógio; fechar a janela não chega)" : "(⌘Q)";
+
 window.ORCA_UI_STRINGS = {
   home: "Início",
   prepare: "Preparar",
@@ -25,8 +31,8 @@ window.ORCA_UI_STRINGS = {
   no_projects_hint: "Importa a pasta de um projeto KiCad, ou abre um .pcb_sim que já tenhas.",
   open: "Abrir",
   rename: "Mudar o nome…",
-  open_containing_folder: "Mostrar no Finder",
-  show_in_folder: "Mostrar no Finder",
+  open_containing_folder: PCBSIM_GESTOR,
+  show_in_folder: PCBSIM_GESTOR,
   remove: "Tirar da lista",
   import_kicad: "Importar projeto KiCad",
   import_kicad_desc: "O pcbsim lê o esquemático e o cobre da PCB e cria o projeto de simulação (.pcb_sim) no espaço de trabalho.",
@@ -162,13 +168,13 @@ function PcbsimClaudeLigar() {
   const cmd = e.este ? `${e.este.command} ${e.este.args.join(" ")}` : "";
   PcbsimAviso("Ligar ao Claude Desktop",
     `Vou escrever a entrada "pcbsim" em ${e.config || "claude_desktop_config.json"} (${cmd}). O resto da configuração fica ` +
-    "igual e guardo antes uma cópia do ficheiro ao lado dele. Depois fecha o Claude Desktop (⌘Q) e volta a abri-lo.",
+    `igual e guardo antes uma cópia do ficheiro ao lado dele. Depois fecha o Claude Desktop ${PCBSIM_SAIR_DO_CLAUDE} e volta a abri-lo.`,
     async () => {
       try {
         const j = await PcbsimPedir("/claude-desktop", {});
         PcbsimClaudeMostrar(j.estado);
         PcbsimAviso("Ligado ao Claude Desktop",
-          `Fecha o Claude Desktop (⌘Q) e volta a abri-lo para ver as ferramentas do pcbsim.` +
+          `Fecha o Claude Desktop ${PCBSIM_SAIR_DO_CLAUDE} e volta a abri-lo para ver as ferramentas do pcbsim.` +
           (j.copia ? ` A configuração anterior ficou em ${j.copia}.` : ""));
       } catch (err) {
         PcbsimAviso(T("failed", "Failed"), err.message);
