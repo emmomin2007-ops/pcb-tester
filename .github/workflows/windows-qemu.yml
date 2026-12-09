@@ -419,6 +419,11 @@ jobs:
           mkdir -p publish
           find artifacts -type f \( -name '*.json' -o -name '*.md' -o -name '*.txt' -o -name '*.zip' -o -name '*.bin' \) -exec cp -n {} publish/ \;
           echo "linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
+          if [ ! -f publish/pcbsim-qemu-windows-x86_64.zip ]; then
+            # This run built no Windows QEMU: keep the one of the last run that did.
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "pcbsim-qemu-windows-x86_64.zip" --dir publish || true
+            echo "the Windows QEMU in this release was not built by this run" >> publish/job-status.txt
+          fi
           ls -la publish
           {
             echo "Automated check of Espressif QEMU with the PCBSim patch on native Windows (x86_64), compared with a Linux reference."

@@ -222,8 +222,35 @@ def brief_state(state):
     for item in state.get("perifericos", [])[:8]:
         if isinstance(item, dict):
             peripherals.append({key: item[key] for key in ("ref", "tipo", "texto", "estado", "transicoes") if key in item})
+    numbers = {key: value for key, value in state.items() if isinstance(value, (int, float)) and not isinstance(value, bool)}
     return {"fase": state.get("fase"), "erro": state.get("erro"), "nome": state.get("nome"),
-            "ficheiro": state.get("ficheiro"), "tem_placa": state.get("tem_placa"), "perifericos": peripherals}
+            "ficheiro": state.get("ficheiro"), "tem_placa": state.get("tem_placa"), "perifericos": peripherals, "numbers": numbers}
+
+
+def cpu_seconds(pids):
+    """CPU time used so far by each program name among these processes."""
+    totals = {}
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    for pid, name in pids.items():
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            continue
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if kernel32.GetProcessTimes(wintypes.HANDLE(handle), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+            ticks = sum((part.dwHighDateTime << 32) | part.dwLowDateTime for part in (kernel, user))
+            totals[name.lower()] = totals.get(name.lower(), 0.0) + ticks / 1e7
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+    return totals
+
+
+def cpu_use(label, root_pid, seconds=5.0):
+    """Which programs under the window use the processors while it simulates (cores busy, per program)."""
+    before = cpu_seconds(descendants(root_pid))
+    time.sleep(seconds)
+    after = cpu_seconds(descendants(root_pid))
+    use = {name: round((after[name] - before.get(name, 0.0)) / seconds, 2) for name in after}
+    note(f"{label}: processor cores busy, per program", {name: value for name, value in sorted(use.items()) if value >= 0.01})
+    note(f"{label}: logical processors of this machine", os.cpu_count())
 
 
 def stop(process, label):
@@ -295,6 +322,8 @@ def scenario_a(flash):
                 problem(f"A: the screenshot looks blank ({colours} colours)")
             if state:
                 note("A: state", brief_state(get_json(base + "/estado")))
+                cpu_use("A", process.pid)
+                note("A: state 5 s later", brief_state(get_json(base + "/estado")))
             window = main_window(process.pid, wait=5)
             if window:
                 note("A: window title while simulating", window["title"])
@@ -359,9 +388,21 @@ def scenario_b(flash):
         if len(app_windows) != 1:
             problem(f"B: {len(app_windows)} application windows instead of 1")
         if shown:
+            # The page itself has to change, not only the program behind it: the page sets the window's title.
+            title = wait_for("B: the window shows the second project",
+                             lambda: "potenciometro" in ((main_window(first.pid, wait=2) or {}).get("title") or ""), 60, first, pause=2)
+            note("B: window title with the second file", (main_window(first.pid, wait=5) or {}).get("title"))
             time.sleep(8)
             screenshot("window-b-second-file.png")
-            note("B: window title with the second file", (main_window(first.pid, wait=5) or {}).get("title"))
+        # How long a hand-off takes, and where the time goes.
+        for label, code in (("starting pythonw alone", "pass"), ("importing pcbsim.app_win", "import pcbsim.app_win")):
+            started = time.time()
+            subprocess.run([str(pythonw), "-c", code], stdin=subprocess.DEVNULL, timeout=120)
+            note(f"B: seconds for {label}", round(time.time() - started, 2))
+        timing = subprocess.run(
+            [sys.executable, "-c", "import time; from pcbsim import app_win; t = time.time(); print(app_win.entregar(None), round(time.time() - t, 2))"],
+            capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        note("B: 'come to the front' hand-off, result and seconds", timing.stdout.strip() or timing.stderr.strip()[-300:])
 
         # Simulate from the window's own interface; QEMU must not bring a console window.
         answer = post_json(base + "/fase", {"fase": "simular"})
@@ -378,6 +419,8 @@ def scenario_b(flash):
             if not any(name.lower() == "qemu-system-xtensa.exe" for name in family.values()):
                 problem("B: QEMU is not running under the window")
             note("B: state while simulating", brief_state(get_json(base + "/estado")))
+            cpu_use("B", first.pid)
+            note("B: state 5 s later", brief_state(get_json(base + "/estado")))
             screenshot("window-b-simulating.png")
         else:
             note("B: state", brief_state(get_json(base + "/estado")))
@@ -405,12 +448,35 @@ def scenario_c():
             problem("C: a console window appeared although the fix was applied")
 
 
+# --- D. no window: is a PCBSim without a console as fast as one with a console? ---------------------
+
+
+def scenario_d(flash):
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    blink, _ = project_copy("blink", flash)
+    for label, program in (("with a console (python)", sys.executable), ("without a console (pythonw)", str(pythonw))):
+        out_path = OUT_DIR / f"window-d-{Path(program).stem}.txt"
+        with open(out_path, "wb") as out:
+            started = time.time()
+            completed = subprocess.run(
+                [program, "-m", "pcbsim", "simular", str(blink), "--sem-interface", "--flash", flash, "--duracao", "6", "--serie"],
+                stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300)
+        text = out_path.read_text(encoding="utf-8", errors="replace")
+        pace = next((line for line in text.splitlines() if line.startswith("Ritmo:")), "")
+        summary = next((line for line in text.splitlines() if line.startswith("Resumo")), "")
+        note(f"D: {label}", [completed.returncode, round(time.time() - started, 1), pace, summary])
+        if completed.returncode != 0 or "D1" not in summary:
+            problem(f"D: the simulation {label} did not finish well")
+        if "terminou com erro" in text:
+            problem(f"D: {label}: PCBSim said QEMU ended with an error after stopping it itself")
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     user32.SetProcessDPIAware()
     note("screen", [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)])
     flash = str(Path(ARGS.flash).resolve())
-    for scenario, arguments in ((scenario_a, (flash,)), (scenario_b, (flash,)), (scenario_c, ())):
+    for scenario, arguments in ((scenario_a, (flash,)), (scenario_b, (flash,)), (scenario_c, ()), (scenario_d, (flash,))):
         try:
             scenario(*arguments)
         except Exception as error:  # one scenario must not hide the others

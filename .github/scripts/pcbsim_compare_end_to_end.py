@@ -14,7 +14,8 @@ parser.add_argument("--out-dir", required=True)
 ARGS = parser.parse_args()
 
 LABELS = ("linux", "linux-tcp", "windows", "windows-kicad10")
-RUNS = ("deterministic", "deterministic-again", "deterministic-stderr-trace", "default", "default-stderr-trace", "real-time", "built-here")
+RUNS = ("deterministic", "deterministic-again", "deterministic-stderr-trace", "default", "default-stderr-trace", "real-time",
+        "path-with-accents", "path-with-greek", "built-here")
 
 
 def load(name):

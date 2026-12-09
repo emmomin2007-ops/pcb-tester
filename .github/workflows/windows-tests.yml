@@ -277,13 +277,20 @@ jobs:
         with:
           path: out/qemu
           key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+          # An earlier build of the same QEMU tag and the same patch is the same program.
+          restore-keys: |
+            pcbsim-qemu-win-1-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
-      - name: Get the Windows QEMU from the phase 1 release when it was not saved
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Get the Windows QEMU from the release when no build was saved
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if (Test-Path out\qemu\bin\qemu-system-xtensa.exe) {
+            "the patched QEMU came from the saved builds"
+            Get-Content out\qemu\share\pcbsim-patch.sha256
+            exit 0
+          }
           gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "pcbsim-qemu-windows-x86_64.zip" --dir .
           Expand-Archive -Path pcbsim-qemu-windows-x86_64.zip -DestinationPath out -Force
           Get-ChildItem out\qemu\bin
@@ -434,15 +441,23 @@ jobs:
         with:
           path: out/qemu
           key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+          # An earlier build of the same QEMU tag and the same patch is the same program.
+          restore-keys: |
+            pcbsim-qemu-win-1-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
-      - name: Get the Windows QEMU from the phase 1 release when it was not saved
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Get the Windows QEMU from the release when no build was saved
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if (Test-Path out\qemu\bin\qemu-system-xtensa.exe) {
+            "the patched QEMU came from the saved builds"
+            Get-Content out\qemu\share\pcbsim-patch.sha256
+            exit 0
+          }
           gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "pcbsim-qemu-windows-x86_64.zip" --dir .
           Expand-Archive -Path pcbsim-qemu-windows-x86_64.zip -DestinationPath out -Force
+          Get-ChildItem out\qemu\bin
 
       - name: Set up Python
         uses: actions/setup-python@v5
