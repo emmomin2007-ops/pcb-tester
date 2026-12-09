@@ -1,15 +1,13 @@
 """Interrupções de GPIO e ADC no QEMU com o patch do pcbsim (lido por qtest, sem firmware)."""
 
 import json
-import socket
 import subprocess
 import shutil
-import tempfile
-import time
 from pathlib import Path
 
 import pytest
 
+from pcbsim import plataforma
 from test_entradas import _qemu_com_entradas
 
 G, S = 0x3ff44000, 0x3ff48800  # GPIO e SENS (ADC)
@@ -23,27 +21,17 @@ class _Qtest:
         flash = pasta / "vazia.bin"
         flash.write_bytes(b"\xff" * (4 * 1024 * 1024))
         # No macOS o tmp_path do pytest é longo demais para um socket unix (104 bytes).
-        curta = Path(tempfile.mkdtemp(prefix="pcbqt", dir="/tmp"))
+        curta = Path(plataforma.pasta_curta("pcbqt"))
         self._curta = curta
-        qt_sock, qmp_sock = curta / "qt.sock", curta / "qmp.sock"
-        srv = socket.socket(socket.AF_UNIX)
-        srv.bind(str(qt_sock))
-        srv.listen(1)
-        srv.settimeout(20)
+        # No -qtest é o QEMU que se liga a nós; no -qmp é ao contrário (no Windows, por TCP, liga-se sempre ele).
+        qt, qmp = plataforma.Ponto(curta, "qt", escuta=True), plataforma.Ponto(curta, "qmp")
         self.proc = subprocess.Popen(
-            [exe, "-machine", "esp32", "-accel", "qtest", "-qtest", f"unix:{qt_sock}", "-display", "none", "-nic", "none",
-             "-drive", f"file={flash},if=mtd,format=raw", "-qmp", f"unix:{qmp_sock},server=on,wait=off"],
+            [exe, "-machine", "esp32", "-accel", "qtest", "-qtest", qt.serie(), "-display", "none", "-nic", "none",
+             "-drive", f"file={flash},if=mtd,format=raw", "-qmp", qmp.serie()],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        c, _ = srv.accept()
-        self._qt = c.makefile("rw")
-        for _ in range(100):
-            try:
-                q = socket.socket(socket.AF_UNIX)
-                q.connect(str(qmp_sock))
-                break
-            except OSError:
-                time.sleep(0.05)
-        self._qmp = q.makefile("rw")
+        # newline="\n": no Windows o modo de texto escrevia "\r\n", que o qtest não aceita.
+        self._qt = qt.ligar(20).makefile("rw", newline="\n")
+        self._qmp = qmp.ligar(5).makefile("rw", newline="\n")
         self._qmp.readline()
         self.qmp("qmp_capabilities")
 

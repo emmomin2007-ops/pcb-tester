@@ -6,15 +6,13 @@ do TWAI, a porta série do USB-Serial-JTAG e o ADC (bloco SENS).
 
 import json
 import shutil
-import socket
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
 import pytest
 
-from pcbsim import qemu
+from pcbsim import plataforma, qemu
 from test_entradas import _qemu_com_entradas
 
 _QEMU = _qemu_com_entradas()
@@ -31,39 +29,26 @@ class _QtestS3:
         flash = pasta / "vazia.bin"
         flash.write_bytes(b"\xff" * (8 * 1024 * 1024))
         # No macOS o tmp_path do pytest é longo demais para um socket unix (104 bytes).
-        self._curta = curta = Path(tempfile.mkdtemp(prefix="pcbs3", dir="/tmp"))
-        qt_sock, qmp_sock, usb_sock = curta / "qt.sock", curta / "qmp.sock", curta / "usb.sock"
+        self._curta = curta = Path(plataforma.pasta_curta("pcbs3"))
+        # No -qtest é o QEMU que se liga a nós; nos outros é ao contrário (no Windows, por TCP, liga-se sempre ele).
+        qt = plataforma.Ponto(curta, "qt", escuta=True)
+        qmp, usb = plataforma.Ponto(curta, "qmp"), plataforma.Ponto(curta, "usb")
         efuse = qemu.efuse_s3(str(curta / "efuse.bin"))
-        srv = socket.socket(socket.AF_UNIX)
-        srv.bind(str(qt_sock))
-        srv.listen(1)
-        srv.settimeout(20)
         self.proc = subprocess.Popen(
-            [exe, "-machine", "esp32s3", "-accel", "qtest", "-qtest", f"unix:{qt_sock}", "-display", "none",
+            [exe, "-machine", "esp32s3", "-accel", "qtest", "-qtest", qt.serie(), "-display", "none",
              "-nic", "none", "-drive", f"file={flash},if=mtd,format=raw",
              "-drive", f"file={efuse},if=none,format=raw,id=efuse",
              "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
-             "-chardev", f"socket,id=pcbsim-usb,path={usb_sock},server=on,wait=off",
-             "-qmp", f"unix:{qmp_sock},server=on,wait=off"],
+             "-chardev", usb.chardev("pcbsim-usb"),
+             "-qmp", qmp.serie()],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        c, _ = srv.accept()
-        self._qt = c.makefile("rw")
-        self._qmp = self._liga(qmp_sock).makefile("rw")
+        # newline="\n": no Windows o modo de texto escrevia "\r\n", que o qtest não aceita.
+        self._qt = qt.ligar(20).makefile("rw", newline="\n")
+        self._qmp = qmp.ligar(5).makefile("rw", newline="\n")
         self._qmp.readline()
         self.qmp("qmp_capabilities")
-        self.usb = self._liga(usb_sock)
+        self.usb = usb.ligar(5)
         self.usb.settimeout(5)
-
-    @staticmethod
-    def _liga(caminho):
-        for _ in range(100):
-            try:
-                s = socket.socket(socket.AF_UNIX)
-                s.connect(str(caminho))
-                return s
-            except OSError:
-                time.sleep(0.05)
-        raise AssertionError(f"não liguei a {caminho}")
 
     def _cmd(self, linha):
         self._qt.write(linha + "\n")

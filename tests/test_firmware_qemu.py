@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 import time
 
 import pytest
@@ -115,25 +117,28 @@ def test_sketch_do_arduino_e_placa_para_simular(tmp_path):
 
 # --- compilação fora da pasta do firmware (PlatformIO falso) ---------------------------
 
-PIO_FALSO = r"""#!/bin/sh
-# pio falso: compila para $PLATFORMIO_WORKSPACE_DIR (por omissão <projeto>/.pio, como o verdadeiro)
-proj=""; prev=""
-for a in "$@"; do [ "$prev" = "-d" ] && proj="$a"; prev="$a"; done
-b="${PLATFORMIO_WORKSPACE_DIR:-$proj/.pio}/build/esp32dev"
-case "$1" in
-  run)
-    echo "Processing esp32dev"
-    if [ -n "$PIO_FALHAR" ]; then echo "src/main.cpp:3: erro: falta um ;" >&2; exit 1; fi
-    mkdir -p "$b"
-    printf elf > "$b/firmware.elf"; printf app > "$b/firmware.bin"
-    printf boot > "$b/bootloader.bin"; printf part > "$b/partitions.bin"
-    echo "[SUCCESS]" >&2
-    ;;
-  project)
-    echo "aviso antes do JSON"
-    printf '{"esp32dev": {"prog_path": "%s/firmware.elf", "extra": {"flash_images": [{"offset": "0x1000", "path": "%s/bootloader.bin"}, {"offset": "0x8000", "path": "%s/partitions.bin"}], "application_offset": "0x10000"}}}\n' "$b" "$b" "$b"
-    ;;
-esac
+# Em Python, para correr também no Windows (onde um guião de sh não se executa).
+PIO_FALSO = r"""# pio falso: compila para $PLATFORMIO_WORKSPACE_DIR (por omissão <projeto>/.pio, como o verdadeiro)
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+proj = args[args.index("-d") + 1] if "-d" in args else ""
+b = os.path.join(os.environ.get("PLATFORMIO_WORKSPACE_DIR") or os.path.join(proj, ".pio"), "build", "esp32dev")
+if args[0] == "run":
+    print("Processing esp32dev", flush=True)
+    if os.environ.get("PIO_FALHAR"):
+        sys.exit("src/main.cpp:3: erro: falta um ;")
+    os.makedirs(b, exist_ok=True)
+    for nome, conteudo in (("firmware.elf", "elf"), ("firmware.bin", "app"), ("bootloader.bin", "boot"), ("partitions.bin", "part")):
+        with open(os.path.join(b, nome), "w") as f:
+            f.write(conteudo)
+    print("[SUCCESS]", file=sys.stderr)
+elif args[0] == "project":
+    print("aviso antes do JSON")
+    imagens = [{"offset": "0x1000", "path": os.path.join(b, "bootloader.bin")}, {"offset": "0x8000", "path": os.path.join(b, "partitions.bin")}]
+    print(json.dumps({"esp32dev": {"prog_path": os.path.join(b, "firmware.elf"), "extra": {"flash_images": imagens, "application_offset": "0x10000"}}}))
 """
 
 
@@ -142,10 +147,16 @@ def pio_falso(tmp_path, monkeypatch):
     fw = tmp_path / "firmware"
     fw.mkdir()
     (fw / "platformio.ini").write_text("[env:esp32dev]\nplatform = espressif32\nframework = arduino\n")
-    pio = tmp_path / "bin" / "pio"
-    pio.parent.mkdir()
-    pio.write_text(PIO_FALSO)
-    pio.chmod(0o755)
+    guiao = tmp_path / "bin" / "pio_falso.py"
+    guiao.parent.mkdir()
+    guiao.write_text(PIO_FALSO, encoding="utf-8")
+    if os.name == "nt":  # um .cmd que chama o Python com o guião
+        pio = guiao.with_name("pio.cmd")
+        pio.write_text(f'@"{sys.executable}" "{guiao}" %*\n')
+    else:
+        pio = guiao.with_name("pio")
+        pio.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{guiao}" "$@"\n')
+        pio.chmod(0o755)
     monkeypatch.setenv("PCBSIM_PIO", str(pio))
     return fw
 

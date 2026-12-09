@@ -6,9 +6,10 @@ chamadas ficam em C e o fio do ngspice nunca entra no Python; sem ela (sem compi
 o `cosim.py` faz o mesmo em Python, mais devagar. O resultado é o mesmo nos dois casos.
 
 Onde se procura a biblioteca, por ordem:
-- `_ponte_spice.so`/`.dylib` ao lado deste ficheiro (o `construir.sh` da app põe-na lá);
+- `_ponte_spice.so`/`.dylib`/`.dll` ao lado deste ficheiro (o `construir.sh` da app põe-na lá);
 - `<PCBSIM_CASA ou ~/.pcbsim>/ponte/ponte_spice-<sha>.<ext>`, compilada aqui com `cc`
   na primeira vez (o `<sha>` é do código C: uma mudança ao .c compila outra vez).
+  No Windows compila-se com o GCC do MinGW-w64 (o código usa pthreads).
 
 `PCBSIM_PONTE=0` desliga a ponte (testes e comparação). Não chama a IA.
 """
@@ -25,7 +26,7 @@ import tempfile
 from pathlib import Path
 
 FONTE_C = Path(__file__).with_name("ponte_spice.c")
-EXT = ".dylib" if sys.platform == "darwin" else ".so"
+EXT = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 
 _carregada: ctypes.CDLL | None = None
 _tentou = False
@@ -43,13 +44,21 @@ def caminho_compilada() -> Path:
 
 def compilar(destino: Path) -> Path:
     """Compila o `ponte_spice.c` para `destino`. RuntimeError se não houver compilador."""
-    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if sys.platform == "win32":
+        # Tem de ser um GCC (MinGW-w64): o MSVC e o clang do MSVC não têm pthreads.
+        cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("cc")
+    else:
+        cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
     if not cc:
-        raise RuntimeError("sem compilador de C (no Mac: xcode-select --install)")
+        raise RuntimeError("sem compilador de C (no Mac: xcode-select --install; no Windows: o GCC do MinGW-w64)")
     destino.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destino.parent) as tmp:
         saida = Path(tmp) / destino.name
         cmd = [cc, "-O2", "-shared", "-fPIC", "-pthread", str(FONTE_C), "-o", str(saida), "-lm"]
+        if sys.platform == "win32":
+            # -static: a libwinpthread e a libgcc vão dentro da DLL, que assim não depende de
+            # mais nenhuma (o Python só procura dependências ao lado da DLL e nas pastas do sistema).
+            cmd = [cc, "-O2", "-shared", "-static", "-pthread", str(FONTE_C), "-o", str(saida)]
         r = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if r.returncode != 0:
             raise RuntimeError("a ponte em C não compilou:\n" + (r.stderr or r.stdout)[-2000:])

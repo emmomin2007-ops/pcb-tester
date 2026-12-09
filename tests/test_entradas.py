@@ -15,7 +15,7 @@ RELES = EX / "reles-4-canais" / "reles-4-canais.kicad_sch"
 
 
 def _qemu_com_entradas() -> str | None:
-    for c in (os.environ.get("PCBSIM_QEMU_ENTRADAS"), str(qemu.QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa")):
+    for c in (os.environ.get("PCBSIM_QEMU_ENTRADAS"), str(qemu.QEMU_PCBSIM_HOME / "bin" / qemu.QEMU_EXE)):
         if c and Path(c).exists():
             return c
     return None

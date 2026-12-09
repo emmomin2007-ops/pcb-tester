@@ -262,7 +262,10 @@ def _rel(p: Path, base: Path) -> str:
     except ValueError:
         import os
 
-        return Path(os.path.relpath(p, base)).as_posix()
+        try:
+            return Path(os.path.relpath(p, base)).as_posix()
+        except ValueError:  # Windows: noutra unidade (D: e C:) não há caminho relativo
+            return p.as_posix()
 
 
 # --- TOML (escrita) ----------------------------------------------------------------

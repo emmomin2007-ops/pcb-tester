@@ -31,9 +31,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from . import plataforma
+
 QEMU_TAG = "esp-develop-9.2.2-20261109"
 QEMU_HOME = Path(os.environ.get("PCBSIM_HOME", Path.home() / ".pcbsim")) / "qemu"
 QEMU_PCBSIM_HOME = QEMU_HOME.parent / "qemu-pcbsim"  # QEMU com o patch das entradas
+QEMU_EXE = plataforma.exe("qemu-system-xtensa")  # com .exe no Windows
 
 # Pinos com ADC no ESP32 clássico (ADC1 e ADC2)
 ADC1_GPIO = (36, 37, 38, 39, 32, 33, 34, 35)
@@ -92,6 +95,8 @@ def _asset_name() -> str:
         triple = f"{arch}-apple-darwin"
     elif system == "Linux":
         triple = f"{arch}-linux-gnu"
+    elif system == "Windows":
+        triple = "x86_64-w64-mingw32"  # o único que a Espressif publica para o Windows
     else:
         raise QemuError(f"sistema não suportado: {system}")
     version = QEMU_TAG.removeprefix("esp-develop-").replace("-", "_")
@@ -106,10 +111,10 @@ def find_qemu() -> str | None:
     env = os.environ.get("PCBSIM_QEMU")
     if env and Path(env).exists():
         return env
-    patched = QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa"
+    patched = QEMU_PCBSIM_HOME / "bin" / QEMU_EXE
     if patched.exists():
         return str(patched)
-    local = QEMU_HOME / "qemu" / "bin" / "qemu-system-xtensa"
+    local = QEMU_HOME / "qemu" / "bin" / QEMU_EXE
     if local.exists():
         return str(local)
     found = shutil.which("qemu-system-xtensa")
@@ -129,7 +134,7 @@ def install_qemu(log=print) -> str:
                 tf.extractall(QEMU_HOME, filter="data")
             except TypeError:  # Python < 3.12
                 tf.extractall(QEMU_HOME)
-    exe = QEMU_HOME / "qemu" / "bin" / "qemu-system-xtensa"
+    exe = QEMU_HOME / "qemu" / "bin" / QEMU_EXE
     if not exe.exists():
         raise QemuError("o arquivo descarregado não tem qemu-system-xtensa")
     exe.chmod(0o755)
@@ -173,7 +178,7 @@ def aviso_patch(exe: str | None) -> str | None:
         gravado = None
     if gravado is None:
         try:
-            nosso = Path(exe).resolve() == (QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa").resolve()
+            nosso = Path(exe).resolve() == (QEMU_PCBSIM_HOME / "bin" / QEMU_EXE).resolve()
         except OSError:
             nosso = False
         if not nosso:
@@ -194,6 +199,12 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     """
     from importlib import resources
 
+    if os.name == "nt":
+        raise QemuError(
+            "no Windows o QEMU com o patch não se compila aqui (o `configure` do QEMU precisa do MSYS2): "
+            "compila-se no GitHub Actions (.github/workflows/windows-qemu.yml) e vem já compilado. "
+            f"Põe-no em {QEMU_PCBSIM_HOME} ou define PCBSIM_QEMU com o caminho do {QEMU_EXE}."
+        )
     for tool in ("git", "ninja", "pkg-config"):
         if not shutil.which(tool):
             dica = " (brew install ninja pkg-config glib pixman libgcrypt libslirp)" if platform.system() == "Darwin" else ""
@@ -221,7 +232,7 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     log("A compilar (uns minutos)...")
     subprocess.run(["ninja", f"-j{jobs or os.cpu_count() or 4}"], cwd=build, check=True)
     subprocess.run(["ninja", "install"], cwd=build, check=True)
-    exe = QEMU_PCBSIM_HOME / "bin" / "qemu-system-xtensa"
+    exe = QEMU_PCBSIM_HOME / "bin" / QEMU_EXE
     if not exe.exists():
         raise QemuError("a compilação terminou, mas não encontrei o qemu-system-xtensa")
     marca = marca_patch(exe)
@@ -422,28 +433,19 @@ class GpioTracker:
 
 
 class Qmp:
-    """Cliente mínimo do QMP (JSON por um socket unix).
+    """Cliente mínimo do QMP (JSON por um socket: unix, ou TCP no Windows).
 
     Os eventos que chegam pelo meio (STOP, RESUME, RESET...) ficam numa fila, para
     o modo por passos poder esperar pelo STOP de cada paragem do relógio.
     """
 
-    def __init__(self, path: str, timeout: float = 10.0):
+    def __init__(self, path: "str | plataforma.Ponto", timeout: float = 10.0):
         import json
 
         self._json = json
         self._timeout = timeout
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                self._s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                self._s.connect(path)
-                break
-            except OSError:
-                self._s.close()
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.02)
+        ponto = path if isinstance(path, plataforma.Ponto) else plataforma.Ponto.de_caminho(path)
+        self._s = ponto.ligar(timeout)
         self._buf = b""
         self._lock = threading.Lock()
         self.eventos: list[str] = []
@@ -548,14 +550,15 @@ class QemuRunner:
         self.started_at = 0.0
         self._threads: list[threading.Thread] = []
         self.stderr_tail: list[str] = []
-        self._tmp = tempfile.mkdtemp(prefix="pcbsim-", dir="/tmp" if os.path.isdir("/tmp") else None)
-        self.serial_socket = os.path.join(self._tmp, "uart0.sock")
+        self._tmp = plataforma.pasta_curta("pcbsim-")
+        # Pontos de ligação ao QEMU: sockets unix nesta pasta ou, no Windows, portas TCP locais.
+        self.serial_socket = plataforma.Ponto(self._tmp, "uart0")
         # ESP32-S3: o Serial com "USB CDC On Boot" sai pelo USB-Serial-JTAG (patch do pcbsim)
         self.usb = familia == "esp32s3" and tem_usbjtag(self.qemu)
-        self.usb_socket = os.path.join(self._tmp, "usb.sock")
+        self.usb_socket = plataforma.Ponto(self._tmp, "usb")
         self._usb_sock: socket.socket | None = None
         self._sock: socket.socket | None = None
-        self.qmp_socket = os.path.join(self._tmp, "qmp.sock")
+        self.qmp_socket = plataforma.Ponto(self._tmp, "qmp")
         self._qmp: Qmp | None = None
         self._gpio_path: str | None = None
         self.entradas = False  # True se este QEMU recebe entradas (patch do pcbsim)
@@ -589,8 +592,8 @@ class QemuRunner:
             "-monitor", "none",
             # A UART0 vai para um socket: o QEMU espera pela ligação antes de
             # arrancar, por isso não se perde nada da saída inicial.
-            "-serial", f"unix:{self.serial_socket},server=on,wait=on",
-            *(["-chardev", f"socket,id=pcbsim-usb,path={self.usb_socket},server=on,wait=off"] if self.usb else []),
+            "-serial", self.serial_socket.serie(esperar=True),
+            *(["-chardev", self.usb_socket.chardev("pcbsim-usb")] if self.usb else []),
             "-nic", "none",
             "-drive", f"file={self.flash_image},if=mtd,format=raw",
             *self._efuse_args(),
@@ -601,7 +604,7 @@ class QemuRunner:
             *(["-icount", "shift=2,sleep=off"] if self.icount and tem_relogio(self.qemu) else []),
             # Começa parado: liga-se o QMP, põem-se os níveis das entradas e só então arranca.
             "-S",
-            "-qmp", f"unix:{self.qmp_socket},server=on,wait=off",
+            "-qmp", self.qmp_socket.serie(),
         ]
 
     def _efuse_args(self) -> list[str]:
@@ -621,9 +624,13 @@ class QemuRunner:
             errors="replace",
         )
         self._vigia_proc = self._vigia(self.proc.pid)
-        self._sock = self._connect_serial()
-        if self.usb:
-            self._usb_sock = self._connect_serial(caminho=self.usb_socket)
+        try:
+            self._sock = self._connect_serial()
+            if self.usb:
+                self._usb_sock = self._connect_serial(ponto=self.usb_socket)
+        except BaseException:
+            self.stop()  # nunca deixar o QEMU a correr sozinho
+            raise
         try:
             self._qmp = Qmp(self.qmp_socket)
             self._gpio_path = self._qmp.find_type(MAQUINAS[self.familia][1])
@@ -690,6 +697,7 @@ class QemuRunner:
     def _vigia(pid: int) -> "subprocess.Popen | None":
         """Se o pcbsim morrer sem arrumar (kill, crash), o QEMU não fica órfão."""
         if os.name != "posix":
+            plataforma.vigiar(pid)  # Windows: um job object faz o mesmo
             return None
         script = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill {pid} 2>/dev/null; sleep 3; kill -9 {pid} 2>/dev/null"
         try:
@@ -849,21 +857,16 @@ class QemuRunner:
         pf["passos"] += 1
         return ok
 
-    def _connect_serial(self, timeout: float = 10.0, caminho: str | None = None) -> socket.socket:
-        caminho = caminho or self.serial_socket
+    def _connect_serial(self, timeout: float = 10.0, ponto: "plataforma.Ponto | None" = None) -> socket.socket:
+        ponto = ponto or self.serial_socket
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.proc and self.proc.poll() is not None:
                 err = self.proc.stderr.read() if self.proc.stderr else ""
                 raise QemuError(f"o QEMU terminou ao arrancar: {err.strip()[-2000:]}")
-            if os.path.exists(caminho):
-                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    s.connect(caminho)
-                    return s
-                except OSError:
-                    s.close()
-            time.sleep(0.02)
+            s = ponto.tentar()
+            if s is not None:
+                return s
         self.stop()
         raise QemuError("o QEMU não abriu a porta série a tempo")
 
@@ -939,6 +942,8 @@ class QemuRunner:
                 self._sock.close()
             except OSError:
                 pass
+        for ponto in (self.serial_socket, self.usb_socket, self.qmp_socket):
+            ponto.fechar()
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def elapsed(self) -> float:

@@ -6,7 +6,7 @@ from pcbsim import qemu
 
 
 def _qemu_falso(raiz: Path) -> Path:
-    exe = raiz / "bin" / "qemu-system-xtensa"
+    exe = raiz / "bin" / qemu.QEMU_EXE
     exe.parent.mkdir(parents=True)
     exe.write_text("")
     return exe

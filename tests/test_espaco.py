@@ -268,7 +268,7 @@ def test_botao_claude_desktop(tmp_path, monkeypatch):
         assert st == 200 and j["estado"]["igual"] and j["copia"]
         doc = json.loads(cfg.read_text())
         assert doc["mcpServers"]["outro"] == {"command": "x"} and doc["mcpServers"]["pcbsim"]["command"] == sys.executable
-        assert "/nao/existe/python" in (tmp_path / "Claude" / j["copia"].rsplit("/", 1)[1]).read_text()
+        assert "/nao/existe/python" in (tmp_path / "Claude" / Path(j["copia"]).name).read_text()
         # Uma configuração estragada não se muda: o erro vai para a janela.
         cfg.write_text("{")
         st, j = _pedido(url, "/claude-desktop", {})
