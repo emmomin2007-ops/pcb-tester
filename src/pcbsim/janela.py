@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
-from . import board, cli, espaco, estaticos, firmware, inicio, kicad, qemu, server
+from . import board, cli, espaco, estaticos, firmware, inicio, kicad, plataforma, qemu, server
 from .sim import Evento, Preparacao, Simulacao
 
 api_atual: Api | None = None  # a da janela aberta (o app_mac abre nela os ficheiros do Finder)
@@ -493,17 +493,23 @@ class Api(inicio.Api):
 
 
 def abrir_janela(url: str, api: Api, projeto: bool) -> bool:
-    """Abre a janela (pywebview) e espera que feche. False se o pywebview não está instalado."""
+    """Abre a janela (pywebview) e espera que feche. False se o pywebview não está instalado
+    (ou, no Windows, se falta o WebView2 com que ele mostra a janela)."""
     try:
         import webview  # pywebview
     except ImportError:
+        return False
+    if not plataforma.tem_webview2():
         return False
     claro = estaticos.tema() == "claro"
     if projeto:  # fundo da vista 3D do OrcaSlicer
         fundo = "#E7E7E7" if claro else "#54545A"
     else:  # --bg-color-sidebar do OrcaSlicer (página Início)
         fundo = "#FFFFFF" if claro else "#242428"
-    win = webview.create_window("pcbsim", url, width=1440, height=900, min_size=(960, 620), background_color=fundo, js_api=api)
+    opcoes = {}
+    if not plataforma.cabe_no_ecra(1440, 900):  # Windows, ecrã pequeno: maximizada em vez de sair do ecrã
+        opcoes["maximized"] = True
+    win = webview.create_window("pcbsim", url, width=1440, height=900, min_size=(960, 620), background_color=fundo, js_api=api, **opcoes)
     api._win = win
     webview.start()  # bloqueia até a janela fechar (no macOS tem de correr na thread principal)
     return True
@@ -547,7 +553,11 @@ def main(abrir=None, *, simular: bool = False, opcoes: Opcoes | None = None, fla
             url = app.url_inicio
         api_atual = Api(app, estado)
         if not abrir_janela(url, api_atual, projeto=abrir is not None):
-            print("A janela precisa do pywebview: pip install pywebview", file=sys.stderr)
+            if plataforma.tem_webview2():
+                print("A janela precisa do pywebview: pip install pywebview", file=sys.stderr)
+            else:
+                print("A janela precisa do WebView2 da Microsoft (vem com o Edge e com o Windows 11): "
+                      "https://go.microsoft.com/fwlink/p/?LinkId=2124703", file=sys.stderr)
             print(f"(Enquanto isso, a interface está em {url}; Ctrl+C para sair)")
             threading.Event().wait()
     except KeyboardInterrupt:
