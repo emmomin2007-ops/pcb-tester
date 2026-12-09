@@ -1,0 +1,430 @@
+"""PCBSim's real window on Windows: does it open, show the board and simulate?
+
+Scenarios, done the way a user does them:
+  A. "pcbsim simular <project> --flash <image>": the window opens on the project and the
+     simulation starts by itself.
+  B. The application launcher without a console ("pythonw -m pcbsim.app_win file.pcb_sim"):
+     the window opens in Prepare; a second launch with another file hands that file to the
+     first window and exits; the simulation is started through the window's own interface;
+     no console window appears for QEMU; closing the window stops everything.
+  C. Control for the console windows: what happens without and with PCBSim's fix.
+
+Screenshots and a JSON report are written to --out-dir. Windows only.
+"""
+import argparse
+import ctypes
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from ctypes import wintypes
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--out-dir", required=True)
+parser.add_argument("--flash", required=True, help="firmware image for the blink example")
+parser.add_argument("--examples", default="examples")
+ARGS = parser.parse_args()
+
+OUT_DIR = Path(ARGS.out_dir).resolve()
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+PROBLEMS = []
+FACTS = {}
+CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
+
+
+def note(key, value):
+    FACTS[key] = value
+    print(f"{key}: {value}", flush=True)
+
+
+def problem(text):
+    PROBLEMS.append(text)
+    print(f"PROBLEM: {text}", flush=True)
+
+
+# --- processes and windows (plain Win32 through ctypes) ----------------------------------------
+
+
+class ProcessEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def processes():
+    """Every process as (pid, parent pid, name)."""
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    entry = ProcessEntry()
+    entry.dwSize = ctypes.sizeof(ProcessEntry)
+    found = []
+    more = kernel32.Process32FirstW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+    while more:
+        found.append((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile))
+        more = kernel32.Process32NextW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+    kernel32.CloseHandle(wintypes.HANDLE(snapshot))
+    return found
+
+
+def descendants(root_pid):
+    """The process and everything started from it: {pid: name}."""
+    everything = processes()
+    names = {pid: name for pid, _, name in everything}
+    family = {root_pid: names.get(root_pid, "?")}
+    grew = True
+    while grew:
+        grew = False
+        for pid, parent, name in everything:
+            if parent in family and pid not in family:
+                family[pid] = name
+                grew = True
+    return family
+
+
+def count_named(name):
+    return sum(1 for _, _, process_name in processes() if process_name.lower() == name.lower())
+
+
+def windows(pids=None, visible_only=True):
+    """Top-level windows, optionally only those of the given processes."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pids is not None and pid.value not in pids:
+            return True
+        if visible_only and not user32.IsWindowVisible(hwnd):
+            return True
+        title = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(hwnd, title, 512)
+        class_name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, class_name, 256)
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        found.append({
+            "hwnd": int(hwnd), "pid": pid.value, "title": title.value, "class": class_name.value,
+            "rect": [rect.left, rect.top, rect.right, rect.bottom], "maximized": bool(user32.IsZoomed(hwnd)),
+            "owner": int(user32.GetWindow(hwnd, 4) or 0),
+        })
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return found
+
+
+def main_window(pid, wait=90):
+    """The application's window: visible, with a title, not owned, not a console."""
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        candidates = [window for window in windows({pid}) if window["title"] and not window["owner"]
+                      and window["class"] not in CONSOLE_CLASSES and window["rect"][2] - window["rect"][0] > 300]
+        if candidates:
+            return candidates[0]
+        time.sleep(1)
+    return None
+
+
+def console_windows(pids):
+    return [window for window in windows(pids) if window["class"] in CONSOLE_CLASSES]
+
+
+def screenshot(name):
+    try:
+        from PIL import ImageGrab
+
+        picture = ImageGrab.grab(all_screens=True)
+        picture.save(OUT_DIR / name)
+        colors = picture.convert("RGB").resize((64, 48)).getcolors(64 * 48) or []
+        note(f"screenshot {name}", f"{picture.size[0]}x{picture.size[1]}, {len(colors)} colours in a 64x48 sample")
+        return len(colors)
+    except Exception as error:  # the screenshot is evidence, not a requirement of the run
+        note(f"screenshot {name}", f"not taken: {error!r}")
+        return 0
+
+
+def close_window(hwnd):
+    user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
+
+
+# --- the window's own HTTP interface -------------------------------------------------------------
+
+
+def get_json(url, timeout=5):
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def post_json(url, body, timeout=30):
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def wait_for(description, check, seconds, process=None, pause=1.0):
+    deadline = time.time() + seconds
+    last_error = None
+    while time.time() < deadline:
+        if process is not None and process.poll() is not None:
+            problem(f"{description}: the process ended with code {process.returncode}")
+            return None
+        try:
+            value = check()
+            if value:
+                return value
+        except (OSError, ValueError, urllib.error.URLError, KeyError) as error:
+            last_error = error
+        time.sleep(pause)
+    problem(f"{description}: not within {seconds} s ({last_error!r})")
+    return None
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def listening_ports(pid):
+    listing = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace").stdout
+    ports = []
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[3] == "LISTENING" and parts[4] == str(pid) and parts[1].startswith("127.0.0.1:"):
+            ports.append(int(parts[1].rsplit(":", 1)[1]))
+    return sorted(set(ports))
+
+
+def project_server(pid):
+    """The port of the project's server: the one that answers /estado with a phase."""
+    for port in listening_ports(pid):
+        try:
+            if "fase" in get_json(f"http://127.0.0.1:{port}/estado", timeout=3):
+                return port
+        except (OSError, ValueError, urllib.error.URLError):
+            continue
+    return None
+
+
+def brief_state(state):
+    peripherals = []
+    for item in state.get("perifericos", [])[:8]:
+        if isinstance(item, dict):
+            peripherals.append({key: item[key] for key in ("ref", "tipo", "texto", "estado", "transicoes") if key in item})
+    return {"fase": state.get("fase"), "erro": state.get("erro"), "nome": state.get("nome"),
+            "ficheiro": state.get("ficheiro"), "tem_placa": state.get("tem_placa"), "perifericos": peripherals}
+
+
+def stop(process, label):
+    """Close through the window, as the user does, and see what is left behind."""
+    window = main_window(process.pid, wait=5)
+    if window:
+        close_window(window["hwnd"])
+    try:
+        process.wait(timeout=45)
+        note(f"{label}: exit code after closing the window", process.returncode)
+        if process.returncode != 0:
+            problem(f"{label}: exit code {process.returncode} after closing the window")
+    except subprocess.TimeoutExpired:
+        problem(f"{label}: still running 45 s after its window was closed")
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    time.sleep(3)
+    left = count_named("qemu-system-xtensa.exe")
+    note(f"{label}: QEMU processes left behind", left)
+    if left:
+        problem(f"{label}: {left} QEMU process(es) left running")
+        subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
+
+
+def project_copy(name, flash):
+    """A copy of an example whose .pcb_sim names a ready firmware image, so nothing is compiled."""
+    source = Path(ARGS.examples) / name
+    copy = OUT_DIR / "work" / name
+    shutil.rmtree(copy, ignore_errors=True)
+    shutil.copytree(source, copy, ignore=shutil.ignore_patterns(".pcbsim", ".pio"))
+    project_file = copy / f"{name}.pcb_sim"
+    text = project_file.read_text(encoding="utf-8")
+    assert '[firmware]\npasta = "firmware"\n' in text, "the example's .pcb_sim changed"
+    text = text.replace('[firmware]\npasta = "firmware"\n', f'[firmware]\npasta = "firmware"\nflash = "{Path(flash).as_posix()}"\n')
+    project_file.write_text(text, encoding="utf-8", newline="\n")
+    return copy, project_file
+
+
+# --- A. pcbsim simular: the window on the project, simulating --------------------------------------
+
+
+def scenario_a(flash):
+    port = free_port()
+    blink, _ = project_copy("blink", flash)
+    log_path = OUT_DIR / "window-a-log.txt"
+    with open(log_path, "wb") as log:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "pcbsim", "simular", str(blink), "--porta", str(port), "--flash", flash, "--serie"],
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        )
+        started = time.time()
+        base = f"http://127.0.0.1:{port}"
+        if wait_for("A: the project's interface answers", lambda: get_json(base + "/estado"), 150, process):
+            note("A: seconds until the interface answered", round(time.time() - started, 1))
+            window = main_window(process.pid)
+            if window is None:
+                problem("A: no window appeared")
+            else:
+                note("A: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
+            state = wait_for("A: the simulation is running", lambda: get_json(base + "/estado").get("fase") == "simular" and get_json(base + "/estado"), 180, process, pause=2)
+            time.sleep(15)  # let the 3D view draw and the LED blink a few times
+            family = descendants(process.pid)
+            webviews = sum(1 for name in family.values() if name.lower() == "msedgewebview2.exe")
+            note("A: WebView2 processes of the window", webviews)
+            if not webviews:
+                problem("A: no WebView2 process, so the window is not the Edge (Chromium) one")
+            note("A: QEMU running under the window", sum(1 for name in family.values() if name.lower() == "qemu-system-xtensa.exe"))
+            colours = screenshot("window-a-simulating.png")
+            if 0 < colours < 12:
+                problem(f"A: the screenshot looks blank ({colours} colours)")
+            if state:
+                note("A: state", brief_state(get_json(base + "/estado")))
+            window = main_window(process.pid, wait=5)
+            if window:
+                note("A: window title while simulating", window["title"])
+        stop(process, "A")
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    events = [line for line in text.splitlines() if line.startswith("[") and "s] " in line]
+    note("A: events printed while the window simulated", len(events))
+    note("A: first events", events[:6])
+    if len([line for line in events if "s\u00e9rie" not in line]) < 3:
+        problem("A: fewer than 3 LED changes while simulating in the window")
+    note("A: end of the log", text[-1200:])
+
+
+# --- B. the launcher without a console, one single window ------------------------------------------
+
+
+def scenario_b(flash):
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.is_file():
+        problem(f"B: there is no {pythonw}")
+        return
+    _, blink_file = project_copy("blink", flash)
+    _, pot_file = project_copy("potenciometro", flash)
+    log_file = Path(os.environ["LOCALAPPDATA"]) / "pcbsim" / "Logs" / "pcbsim.log"
+    if log_file.exists():
+        log_file.unlink()
+    first = subprocess.Popen([str(pythonw), "-m", "pcbsim.app_win", str(blink_file)], stdin=subprocess.DEVNULL)
+    try:
+        window = main_window(first.pid, wait=150)
+        if window is None:
+            problem("B: the launcher opened no window")
+            return
+        note("B: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
+        port = wait_for("B: the project's interface answers", lambda: project_server(first.pid), 90, first, pause=2)
+        if not port:
+            return
+        base = f"http://127.0.0.1:{port}"
+        state = get_json(base + "/estado")
+        note("B: state after opening blink.pcb_sim", brief_state(state))
+        if state.get("fase") != "preparar" or not str(state.get("ficheiro", "")).endswith("blink.pcb_sim"):
+            problem("B: the window is not in Prepare on blink.pcb_sim")
+        time.sleep(10)
+        screenshot("window-b-prepare.png")
+        note("B: log file written", log_file.is_file() and log_file.stat().st_size > 0)
+        if not log_file.is_file():
+            problem(f"B: no log at {log_file}")
+
+        # A second launch with another file: it must hand the file over and exit.
+        started = time.time()
+        try:
+            second = subprocess.run([str(pythonw), "-m", "pcbsim.app_win", str(pot_file)], stdin=subprocess.DEVNULL, timeout=90)
+            note("B: second launch exit code and seconds", [second.returncode, round(time.time() - started, 1)])
+            if second.returncode != 0:
+                problem(f"B: the second launch ended with code {second.returncode}")
+        except subprocess.TimeoutExpired:
+            problem("B: the second launch did not exit (a second window?)")
+        shown = wait_for("B: the first window shows the second file",
+                         lambda: str(get_json(base + "/estado").get("ficheiro", "")).endswith("potenciometro.pcb_sim"), 90, first, pause=2)
+        app_windows = [w for w in windows(set(descendants(first.pid))) if w["title"] and not w["owner"] and w["class"] not in CONSOLE_CLASSES
+                       and w["rect"][2] - w["rect"][0] > 300 and w["class"].startswith("WindowsForms")]
+        note("B: application windows after the second launch", len(app_windows))
+        if len(app_windows) != 1:
+            problem(f"B: {len(app_windows)} application windows instead of 1")
+        if shown:
+            time.sleep(8)
+            screenshot("window-b-second-file.png")
+            note("B: window title with the second file", (main_window(first.pid, wait=5) or {}).get("title"))
+
+        # Simulate from the window's own interface; QEMU must not bring a console window.
+        answer = post_json(base + "/fase", {"fase": "simular"})
+        note("B: answer to 'simulate'", answer)
+        running = wait_for("B: the simulation is running", lambda: get_json(base + "/estado").get("fase") == "simular", 180, first, pause=2)
+        if running:
+            time.sleep(12)
+            family = descendants(first.pid)
+            note("B: processes under the window", sorted(set(name.lower() for name in family.values())))
+            consoles = console_windows(set(family))
+            note("B: console windows of the window's programs", [[w["class"], w["title"]] for w in consoles])
+            if consoles:
+                problem(f"B: {len(consoles)} console window(s) appeared for the programs PCBSim runs")
+            if not any(name.lower() == "qemu-system-xtensa.exe" for name in family.values()):
+                problem("B: QEMU is not running under the window")
+            note("B: state while simulating", brief_state(get_json(base + "/estado")))
+            screenshot("window-b-simulating.png")
+        else:
+            note("B: state", brief_state(get_json(base + "/estado")))
+    finally:
+        stop(first, "B")
+        if log_file.is_file():
+            text = log_file.read_text(encoding="utf-8", errors="replace")
+            (OUT_DIR / "window-b-pcbsim.log").write_text(text, encoding="utf-8")
+            note("B: end of the application's log", text[-1500:])
+
+
+# --- C. control: console windows without and with the fix ------------------------------------------
+
+
+def scenario_c():
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    child = "import subprocess, sys, time\n{fix}p = subprocess.Popen(['ping', '-n', '8', '127.0.0.1'], stdout=subprocess.DEVNULL)\ntime.sleep(6)\n"
+    for label, fix in (("without the fix", ""), ("with the fix", "from pcbsim import plataforma\nplataforma.sem_janelas_de_consola()\n")):
+        process = subprocess.Popen([str(pythonw), "-c", child.format(fix=fix)], stdin=subprocess.DEVNULL)
+        time.sleep(3)
+        consoles = console_windows(set(descendants(process.pid)))
+        note(f"C: console windows {label}", len(consoles))
+        process.wait(timeout=30)
+        if label == "with the fix" and consoles:
+            problem("C: a console window appeared although the fix was applied")
+
+
+def main():
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    user32.SetProcessDPIAware()
+    note("screen", [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)])
+    flash = str(Path(ARGS.flash).resolve())
+    for scenario, arguments in ((scenario_a, (flash,)), (scenario_b, (flash,)), (scenario_c, ())):
+        try:
+            scenario(*arguments)
+        except Exception as error:  # one scenario must not hide the others
+            import traceback
+
+            problem(f"{scenario.__name__}: {error!r}")
+            traceback.print_exc()
+        subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
+    shutil.rmtree(OUT_DIR / "work", ignore_errors=True)
+    report = {"problems": PROBLEMS, "facts": FACTS}
+    (OUT_DIR / "window-check.json").write_text(json.dumps(report, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    print("PROBLEMS:", PROBLEMS or "none", flush=True)
+    return 1 if PROBLEMS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

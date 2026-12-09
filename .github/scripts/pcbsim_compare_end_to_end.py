@@ -1,0 +1,119 @@
+"""Put the end-to-end runs of all machines and the window check side by side.
+
+Reads artifacts/*/end-to-end-<label>.json and artifacts/*/window-check.json and writes
+end-to-end-comparison.md and end-to-end-comparison.json in --out-dir. Never fails: a missing
+report is written down as missing.
+"""
+import argparse
+import json
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--artifacts", required=True)
+parser.add_argument("--out-dir", required=True)
+ARGS = parser.parse_args()
+
+LABELS = ("linux", "linux-tcp", "windows", "windows-kicad10")
+RUNS = ("deterministic", "deterministic-again", "deterministic-stderr-trace", "default", "default-stderr-trace", "real-time", "built-here")
+
+
+def load(name):
+    for path in sorted(Path(ARGS.artifacts).glob(f"*/{name}")):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def main():
+    out_dir = Path(ARGS.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    reports = {label: load(f"end-to-end-{label}.json") for label in LABELS}
+    window = load("window-check.json")
+    present = [label for label in LABELS if reports[label]]
+    lines = ["# PCBSim end to end: the same steps on every machine", ""]
+    verdicts = {}
+
+    # 1. The same firmware image, deterministic mode: the same events everywhere.
+    digests = {label: reports[label]["runs"].get("deterministic", {}).get("events_sha256") for label in present}
+    counts = {label: reports[label]["runs"].get("deterministic", {}).get("events") for label in present}
+    usable = {label: digest for label, digest in digests.items() if digest and counts.get(label)}
+    same_everywhere = len(usable) == len(LABELS) and len(set(usable.values())) == 1
+    verdicts["deterministic_events_identical_on_all_machines"] = same_everywhere
+    lines.append(f"- Machines with a report: {', '.join(present) or 'none'}.")
+    lines.append("- Same firmware image, deterministic mode, event list (LED changes and serial lines with their times): "
+                 + ("**identical on all four machines**" if same_everywhere else "NOT the same on all machines (see the table)") + ".")
+    repeat = {label: reports[label]["runs"].get("deterministic-again", {}).get("events_sha256") == digests.get(label) for label in present}
+    verdicts["second_run_identical"] = repeat
+    lines.append("- A second run on the same machine gives the same events: " + ", ".join(f"{label} {'yes' if ok else 'NO'}" for label, ok in repeat.items()) + ".")
+
+    # 2. Windows: the named pipe against the old stderr trace.
+    for label in ("windows", "windows-kicad10"):
+        if not reports.get(label):
+            continue
+        runs = reports[label]["runs"]
+        new, old = runs.get("deterministic"), runs.get("deterministic-stderr-trace")
+        if new and old:
+            same = new["events_sha256"] == old["events_sha256"]
+            verdicts[f"{label}_trace_paths_same_events"] = same
+            lines.append(f"- {label}: register trace through the named pipe {new['wall_seconds']} s, through stderr (the old way) "
+                         f"{old['wall_seconds']} s for the same simulated time; events {'identical' if same else 'DIFFERENT'}.")
+    built = {label: reports[label]["runs"].get("built-here") for label in present if reports[label]["runs"].get("built-here")}
+    for label, run in built.items():
+        reference = reports[label]["runs"].get("deterministic", {})
+        same = run.get("events_sha256") == reference.get("events_sha256")
+        verdicts[f"{label}_built_here_same_events_as_reference_image"] = same
+        lines.append(f"- {label}: firmware compiled on that machine by PCBSim, exit code {run['exit_code']}, {run['peripheral_events']} LED changes, "
+                     f"events {'identical to' if same else 'different from'} the reference image's.")
+
+    lines += ["", "## Runs", "", "| Run | " + " | ".join(LABELS) + " |", "|---|" + "---|" * len(LABELS)]
+    for run_name in RUNS:
+        cells = []
+        for label in LABELS:
+            run = (reports.get(label) or {}).get("runs", {}).get(run_name)
+            if not run:
+                cells.append("")
+                continue
+            cells.append(f"exit {run['exit_code']}, {run['peripheral_events']} LED, {run['serial_lines']} serial, "
+                         f"`{run['events_sha256'][:10]}`, {run['wall_seconds']} s")
+        lines.append(f"| {run_name} | " + " | ".join(cells) + " |")
+    lines += ["", "Each cell: exit code, LED changes, serial lines, digest of the event list, wall-clock seconds.", ""]
+
+    lines += ["## Pace and where the time goes (PCBSim's own numbers)", ""]
+    for label in present:
+        for run_name in ("deterministic", "deterministic-stderr-trace", "default", "real-time"):
+            run = reports[label]["runs"].get(run_name)
+            if run and run.get("pace"):
+                lines.append(f"- {label}, {run_name}: {run['pace']}")
+                for profile_line in run.get("profile", [])[1:4]:
+                    lines.append(f"  - {profile_line.strip()}")
+    lines.append("")
+
+    lines += ["## Tools PCBSim found by itself (pcbsim verificar)", ""]
+    for label in present:
+        lines += [f"**{label}** (exit code {reports[label]['verificar']['exit_code']})", "", "```", reports[label]["verificar"]["text"], "```", ""]
+
+    lines += ["## The real window on Windows", ""]
+    if window is None:
+        lines.append("No report from the window check.")
+        verdicts["window_check"] = None
+    else:
+        verdicts["window_check_problems"] = window["problems"]
+        lines.append("Problems: " + ("none." if not window["problems"] else ""))
+        lines += [f"- {problem}" for problem in window["problems"]]
+        lines.append("")
+        for key, value in window["facts"].items():
+            text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+            if len(text) > 400:
+                text = text[:400] + " ..."
+            lines.append(f"- {key}: {text}")
+    lines.append("")
+
+    (out_dir / "end-to-end-comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / "end-to-end-comparison.json").write_text(json.dumps(verdicts, indent=1, ensure_ascii=False), encoding="utf-8")
+    print("\n".join(lines[:14]))
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,8 @@
 # test). On Windows the tools are installed the way a user installs them and PCBSim has to find them
 # by itself, with no settings. Linux runs twice: with UNIX sockets, as upstream does, and with the TCP
 # link that Windows needs. Windows runs twice: with KiCad 9 and with KiCad 10.
+# After the tests each machine runs PCBSim end to end through its command line (the same firmware
+# image must give the same list of events everywhere), and a Windows machine opens the real window.
 # A test that passes on Linux and not on Windows is work the port still has to do.
 # Published as the pre-release "windows-tests-latest".
 name: windows-tests
@@ -17,6 +19,9 @@ on:
       - ".github/scripts/pcbsim_run_tests.py"
       - ".github/scripts/pcbsim_ci_plugin.py"
       - ".github/scripts/pcbsim_compare_tests.py"
+      - ".github/scripts/pcbsim_end_to_end.py"
+      - ".github/scripts/pcbsim_compare_end_to_end.py"
+      - ".github/scripts/pcbsim_window_check.py"
       - "src/**"
       - "tests/**"
       - "pyproject.toml"
@@ -29,15 +34,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RECIPE: "1"  # same number as in windows-qemu.yml, so the QEMU builds saved there are reused
+  RECIPE: "1"  # same numbers as in windows-qemu.yml, so the QEMU builds saved there are reused
+  RECIPE_WIN: "2"
   RELEASE_TAG: windows-tests-latest
   RENODE_VERSION: "1.17.1"  # the version upstream tested on the Mac
 
 jobs:
-  stm32-elf:
-    name: STM32 test firmware for Renode (built once)
+  firmware:
+    name: Test firmware, built once (ESP32 blink image, STM32 blink for Renode)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Check out PCBSim
         uses: actions/checkout@v4
@@ -47,31 +53,57 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Reuse the PlatformIO toolchain from earlier runs
+      - name: Reuse the PlatformIO toolchains from earlier runs
         uses: actions/cache@v4
         with:
           path: ~/.platformio
-          key: platformio-stm32-linux-${{ hashFiles('scripts/teste-renode/firmware/platformio.ini') }}-v1
+          key: platformio-tests-linux-${{ hashFiles('examples/blink/firmware/platformio.ini', 'scripts/teste-renode/firmware/platformio.ini') }}-v1
+
+      - name: Install PCBSim with PlatformIO
+        run: python -m pip install -q -e ".[firmware]"
+
+      - name: Build examples/blink with PCBSim's own firmware code (ESP32)
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          from pcbsim import firmware
+
+          out_dir = Path("test-firmware")
+          out_dir.mkdir(exist_ok=True)
+          log_lines = []
+          build = firmware.build("examples/blink/firmware", saida=log_lines.append, pasta=Path(os.environ["RUNNER_TEMP"]) / "pio-blink")
+          image = firmware.merge_flash(build.images, out_dir / "blink-esp32-flash.bin")
+          info = {
+              "file": image.name,
+              "bytes": image.stat().st_size,
+              "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+              "env": build.env,
+              "parts": [{"offset": hex(offset), "file": path.name, "bytes": path.stat().st_size} for offset, path in build.images],
+          }
+          (out_dir / "blink-esp32-flash.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+          print(json.dumps(info, indent=2))
 
       - name: Build scripts/teste-renode/firmware (STM32F4 blink)
         run: |
-          python -m pip install -q platformio
           pio run -d scripts/teste-renode/firmware > stm32-build.log 2>&1 || { tail -n 60 stm32-build.log; exit 1; }
           tail -n 8 stm32-build.log
-          mkdir -p renode-elf
-          cp scripts/teste-renode/firmware/.pio/build/disco_f407vg/firmware.elf renode-elf/blink-stm32f4.elf
-          sha256sum renode-elf/blink-stm32f4.elf
+          cp scripts/teste-renode/firmware/.pio/build/disco_f407vg/firmware.elf test-firmware/blink-stm32f4.elf
+          sha256sum test-firmware/*
 
       - name: Keep the firmware for the test machines
         uses: actions/upload-artifact@v4
         with:
-          name: renode-elf
-          path: renode-elf/
+          name: test-firmware
+          path: test-firmware/
           retention-days: 30
 
   linux:
     name: Linux reference (${{ matrix.sockets }} sockets)
-    needs: stm32-elf
+    needs: firmware
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -82,9 +114,11 @@ jobs:
           - sockets: unix
             label: linux
             ligacao: ""
+            build: "--build"
           - sockets: tcp
             label: linux-tcp
             ligacao: tcp
+            build: ""
     steps:
       - name: Check out PCBSim
         uses: actions/checkout@v4
@@ -127,6 +161,13 @@ jobs:
           path: ~/.pcbsim/qemu-pcbsim
           key: pcbsim-qemu-linux-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
+      - name: Reuse the PlatformIO toolchains from earlier runs
+        if: matrix.build != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.platformio
+          key: platformio-tests-linux-${{ hashFiles('examples/blink/firmware/platformio.ini', 'scripts/teste-renode/firmware/platformio.ini') }}-v1
+
       - name: Install PCBSim and pytest
         run: python -m pip install -q -e . pytest
 
@@ -141,12 +182,12 @@ jobs:
           path: ~/.pcbsim/qemu-pcbsim
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: Get the STM32 test firmware
+      - name: Get the test firmware
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: renode-elf
-          path: renode-elf
+          name: test-firmware
+          path: test-firmware
 
       - name: Install Renode (portable)
         continue-on-error: true
@@ -164,15 +205,25 @@ jobs:
           mkdir -p report-linux
           export PCBSIM_QEMU_ENTRADAS="$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa"
           pcbsim instalar-qemu || echo "the official QEMU could not be installed, one test stays skipped"
-          if [ -x "$HOME/renode/renode" ] && [ -f renode-elf/blink-stm32f4.elf ]; then
+          if [ -x "$HOME/renode/renode" ] && [ -f test-firmware/blink-stm32f4.elf ]; then
             export PCBSIM_RENODE="$HOME/renode/renode"
-            export PCBSIM_RENODE_ELF="$PWD/renode-elf/blink-stm32f4.elf"
+            export PCBSIM_RENODE_ELF="$PWD/test-firmware/blink-stm32f4.elf"
           else
             echo "Renode or its test firmware is missing, the real Renode test stays skipped"
           fi
           export PCBSIM_LIGACAO="${{ matrix.ligacao }}"
           python .github/scripts/pcbsim_run_tests.py --label "${{ matrix.label }}" --report-dir report-linux \
             --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa" 2>&1 | tee "report-linux/tests-${{ matrix.label }}-runner.txt"
+
+      - name: PCBSim end to end, through its command line
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          export PCBSIM_LIGACAO="${{ matrix.ligacao }}"
+          # PlatformIO only now, after the tests, and only where the firmware is compiled here.
+          if [ -n "${{ matrix.build }}" ]; then python -m pip install -q platformio; fi
+          python .github/scripts/pcbsim_end_to_end.py --label "${{ matrix.label }}" --out-dir report-linux \
+            --flash test-firmware/blink-esp32-flash.bin ${{ matrix.build }} 2>&1 | tee "report-linux/end-to-end-${{ matrix.label }}-runner.txt"
 
       - name: Keep the Linux results
         if: always()
@@ -185,7 +236,7 @@ jobs:
 
   windows:
     name: Native Windows (KiCad ${{ matrix.kicad }})
-    needs: stm32-elf
+    needs: firmware
     if: ${{ !cancelled() }}
     runs-on: windows-2022
     timeout-minutes: 150
@@ -195,8 +246,10 @@ jobs:
         include:
           - kicad: "9.0.9"
             label: windows
+            build: "--build"
           - kicad: "10.0.8"
             label: windows-kicad10
+            build: ""
     steps:
       - name: Keep LF line endings
         shell: bash
@@ -223,7 +276,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/qemu
-          key: pcbsim-qemu-win-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+          key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
       - name: Get the Windows QEMU from the phase 1 release when it was not saved
         if: steps.cache.outputs.cache-hit != 'true'
@@ -240,6 +293,13 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Reuse the PlatformIO toolchain from earlier runs
+        if: matrix.build != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-esp32-windows-${{ hashFiles('pcbsim/examples/blink/firmware/platformio.ini') }}-v1
+
       - name: Install KiCad (kicad-cli and its ngspice library)
         continue-on-error: true
         shell: pwsh
@@ -248,18 +308,18 @@ jobs:
         run: |
           $url = "https://github.com/KiCad/kicad-source-mirror/releases/download/$env:KICAD_VERSION/kicad-$env:KICAD_VERSION-x86_64.exe"
           $installer = "$env:RUNNER_TEMP\kicad-installer.exe"
-          curl.exe -L --fail --silent --show-error -o $installer $url
+          curl.exe -L --fail --silent --show-error --retry 3 -o $installer $url
           "downloaded {0:N0} MB" -f ((Get-Item $installer).Length / 1MB)
           $process = Start-Process -FilePath $installer -ArgumentList "/S", "/allusers" -Wait -PassThru
           "installer exit code: $($process.ExitCode)"
           Get-ChildItem "C:\Program Files\KiCad" -Directory | Select-Object -ExpandProperty FullName
 
-      - name: Get the STM32 test firmware
+      - name: Get the test firmware
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: renode-elf
-          path: renode-elf
+          name: test-firmware
+          path: test-firmware
 
       - name: Install Renode (portable)
         continue-on-error: true
@@ -272,7 +332,7 @@ jobs:
           if (-not $exe) { throw "there is no Renode.exe in the archive" }
           "Renode: $($exe.FullName)"
           "PCBSIM_RENODE=$($exe.FullName)" >> $env:GITHUB_ENV
-          $elf = "$env:GITHUB_WORKSPACE\renode-elf\blink-stm32f4.elf"
+          $elf = "$env:GITHUB_WORKSPACE\test-firmware\blink-stm32f4.elf"
           if (Test-Path $elf) { "PCBSIM_RENODE_ELF=$elf" >> $env:GITHUB_ENV } else { "the STM32 test firmware is missing" }
 
       - name: Put the patched QEMU where PCBSim looks by default
@@ -288,7 +348,6 @@ jobs:
           Get-ChildItem "$destination\bin" | Select-Object -ExpandProperty Name
           # The tests' own variable for "the QEMU that has the PCBSim patch" (upstream's convention).
           "PCBSIM_QEMU_ENTRADAS=$destination\bin\qemu-system-xtensa.exe" >> $env:GITHUB_ENV
-          Get-ChildItem "C:\Program Files\KiCad" -Directory -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
           foreach ($candidate in "C:\mingw64\bin\gcc.exe", "C:\msys64\mingw64\bin\gcc.exe", "C:\msys64\ucrt64\bin\gcc.exe") {
             if (Test-Path $candidate) {
               "CC=$candidate" >> $env:GITHUB_ENV
@@ -314,6 +373,25 @@ jobs:
           python @arguments 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-windows\tests-${{ matrix.label }}-runner.txt"
           exit $LASTEXITCODE
 
+      - name: PCBSim end to end, through its command line
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        working-directory: pcbsim
+        run: |
+          $arguments = @(
+            ".github\scripts\pcbsim_end_to_end.py",
+            "--label", "${{ matrix.label }}",
+            "--out-dir", "$env:GITHUB_WORKSPACE\report-windows",
+            "--flash", "$env:GITHUB_WORKSPACE\test-firmware\blink-esp32-flash.bin"
+          )
+          # PlatformIO only now, after the tests, and only where the firmware is compiled here.
+          if ("${{ matrix.build }}") {
+            python -m pip install -q platformio
+            $arguments += "${{ matrix.build }}"
+          }
+          python @arguments 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-windows\end-to-end-${{ matrix.label }}-runner.txt"
+          exit $LASTEXITCODE
+
       - name: Keep the Windows results
         if: always()
         uses: actions/upload-artifact@v4
@@ -323,11 +401,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  windows-firmware:
-    name: Firmware build on Windows (PlatformIO through PCBSim)
+  windows-window:
+    name: The real window on Windows (WebView2), with screenshots
+    needs: firmware
+    if: ${{ !cancelled() }}
     runs-on: windows-2022
     timeout-minutes: 60
-    continue-on-error: true
     steps:
       - name: Keep LF line endings
         shell: bash
@@ -338,91 +417,105 @@ jobs:
         with:
           path: pcbsim
 
+      - name: Read the pinned QEMU tag and the patch hash
+        id: pin
+        shell: bash
+        run: |
+          TAG="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' pcbsim/src/pcbsim/qemu.py)"
+          SHA="$(sha256sum pcbsim/src/pcbsim/qemu_patches/entradas-gpio.patch | cut -d' ' -f1)"
+          test -n "$TAG"
+          test -n "$SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the patched QEMU built by the windows-qemu workflow
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/qemu
+          key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+
+      - name: Get the Windows QEMU from the phase 1 release when it was not saved
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "pcbsim-qemu-windows-x86_64.zip" --dir .
+          Expand-Archive -Path pcbsim-qemu-windows-x86_64.zip -DestinationPath out -Force
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Reuse the PlatformIO toolchain from earlier runs
-        uses: actions/cache@v4
-        with:
-          path: ~/.platformio
-          key: platformio-esp32-windows-${{ hashFiles('pcbsim/examples/blink/firmware/platformio.ini') }}-v1
-
-      - name: Install PCBSim with PlatformIO
-        shell: pwsh
-        working-directory: pcbsim
-        run: python -m pip install -q -e ".[firmware]"
-
-      - name: Get the facts of the Linux-built image to compare with
+      - name: Install KiCad 9 (its 3D models show the parts in the window)
         continue-on-error: true
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "blink-esp32-flash.json" --dir linux-firmware
+        run: |
+          $url = "https://github.com/KiCad/kicad-source-mirror/releases/download/9.0.9/kicad-9.0.9-x86_64.exe"
+          $installer = "$env:RUNNER_TEMP\kicad-installer.exe"
+          curl.exe -L --fail --silent --show-error --retry 3 -o $installer $url
+          $process = Start-Process -FilePath $installer -ArgumentList "/S", "/allusers" -Wait -PassThru
+          "installer exit code: $($process.ExitCode)"
 
-      - name: Build examples/blink with PCBSim's own firmware code
-        shell: python
+      - name: Get the test firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: test-firmware
+          path: test-firmware
+
+      - name: Prepare the desktop (QEMU in its default place, WebView2, a laptop-sized screen)
+        shell: pwsh
+        run: |
+          $destination = "$env:USERPROFILE\.pcbsim\qemu-pcbsim"
+          New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.pcbsim" | Out-Null
+          Copy-Item -Recurse -Force "$env:GITHUB_WORKSPACE\out\qemu" $destination
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                  "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+                  "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $found = $keys | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($found) {
+            "WebView2 is already on this machine: $((Get-ItemProperty $found).pv)"
+          } else {
+            "WebView2 is not on this machine, installing Microsoft's runtime"
+            curl.exe -L --fail --silent --show-error --retry 3 -o "$env:RUNNER_TEMP\webview2.exe" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+            $process = Start-Process -FilePath "$env:RUNNER_TEMP\webview2.exe" -ArgumentList "/silent", "/install" -Wait -PassThru
+            "WebView2 installer exit code: $($process.ExitCode)"
+          }
+          try {
+            Set-DisplayResolution -Width 1366 -Height 768 -Force -ErrorAction Stop
+          } catch {
+            "the screen size could not be changed: $_"
+          }
+
+      - name: Open the window, simulate, take screenshots
+        shell: pwsh
         working-directory: pcbsim
         run: |
-          import hashlib
-          import json
-          import os
-          import sys
-          import traceback
-          from pathlib import Path
+          python -m pip install -q -e . pillow
+          python -c "import webview; print('pywebview', webview.__version__ if hasattr(webview, '__version__') else '')"
+          $arguments = @(
+            ".github\scripts\pcbsim_window_check.py",
+            "--out-dir", "$env:GITHUB_WORKSPACE\report-window",
+            "--flash", "$env:GITHUB_WORKSPACE\test-firmware\blink-esp32-flash.bin"
+          )
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\report-window" | Out-Null
+          python @arguments 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-window\window-check-runner.txt"
+          exit $LASTEXITCODE
 
-          workspace = Path(os.environ["GITHUB_WORKSPACE"])
-          out_dir = workspace / "firmware-windows"
-          out_dir.mkdir(exist_ok=True)
-          result = {"platform": sys.platform, "python": sys.version.split()[0]}
-          log_lines = []
-          try:
-              from pcbsim import firmware
-
-              result["pio"] = firmware.find_pio()
-              build = firmware.build(
-                  "examples/blink/firmware",
-                  saida=log_lines.append,
-                  pasta=Path(os.environ["RUNNER_TEMP"]) / "pio-blink",
-              )
-              image = firmware.merge_flash(build.images, out_dir / "blink-esp32-flash-windows.bin")
-              result.update(
-                  built=True,
-                  env=build.env,
-                  flash_bytes=image.stat().st_size,
-                  sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
-                  parts=[
-                      {"offset": hex(offset), "file": path.name, "bytes": path.stat().st_size}
-                      for offset, path in build.images
-                  ],
-              )
-          except Exception as error:
-              result.update(built=False, error=repr(error), traceback=traceback.format_exc()[-3000:])
-          linux_info = workspace / "linux-firmware" / "blink-esp32-flash.json"
-          if linux_info.is_file():
-              linux = json.loads(linux_info.read_text(encoding="utf-8"))
-              result["linux_sha256"] = linux.get("sha256")
-              result["linux_parts"] = linux.get("parts")
-              result["identical_to_linux_build"] = result.get("sha256") == linux.get("sha256")
-          (out_dir / "firmware-windows.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-          (out_dir / "firmware-windows-log.txt").write_text("\n".join(log_lines[-200:]), encoding="utf-8", errors="replace")
-          print(json.dumps({key: value for key, value in result.items() if key != "traceback"}, indent=2))
-          print(result.get("traceback", ""))
-          sys.exit(0 if result.get("built") else 1)
-
-      - name: Keep the Windows firmware result
+      - name: Keep the window results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-windows
-          path: firmware-windows/
+          name: window-windows
+          path: report-window/
           if-no-files-found: warn
           retention-days: 30
 
   summary:
     name: Compare Linux and Windows, publish the result
-    needs: [stm32-elf, linux, windows, windows-firmware]
+    needs: [firmware, linux, windows, windows-window]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -430,7 +523,7 @@ jobs:
       - name: Check out PCBSim
         uses: actions/checkout@v4
 
-      - name: Get the results of both machines
+      - name: Get the results of all machines
         uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -455,9 +548,11 @@ jobs:
             --windows "${KICAD10_REPORT:-missing-kicad10-report}" \
             --left-name "Windows with KiCad 9" --right-name "Windows with KiCad 10" \
             --out-name tests-comparison-kicad10 --out-dir publish > /dev/null
+          python3 .github/scripts/pcbsim_compare_end_to_end.py --artifacts artifacts --out-dir publish
           head -n 80 publish/tests-comparison.md >> "$GITHUB_STEP_SUMMARY"
           head -n 12 publish/tests-comparison-linux-tcp.md >> "$GITHUB_STEP_SUMMARY"
           head -n 12 publish/tests-comparison-kicad10.md >> "$GITHUB_STEP_SUMMARY"
+          cat publish/end-to-end-comparison.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish as the pre-release "windows-tests-latest"
         if: always()
@@ -466,14 +561,14 @@ jobs:
         run: |
           mkdir -p publish
           find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' -o -name 'tests-*-runner.txt' \
-            -o -name 'firmware-windows*' -o -name '*.bin' \) -exec cp -n {} publish/ \;
-          echo "linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
+            -o -name 'end-to-end-*' -o -name 'window-*' -o -name 'blink-*' \) -exec cp -n {} publish/ \;
+          echo "firmware: ${{ needs.firmware.result }}, linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}, window: ${{ needs.windows-window.result }}" > publish/job-status.txt
           ls -la publish
           {
             echo "PCBSim's own tests on native Windows and on a Linux reference with the same tools."
             echo
-            echo "Jobs: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
-            echo "Start with tests-comparison.md. tests-comparison-linux-tcp.md compares the two links on Linux."
+            echo "Jobs: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }}, window ${{ needs.windows-window.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
+            echo "Start with tests-comparison.md and end-to-end-comparison.md. The window-*.png files are screenshots of the real window."
           } > notes.md
           gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$RELEASE_TAG" publish/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \

@@ -74,6 +74,25 @@ def leftover_qemu(kill=True):
     return count
 
 
+def leftover_renode(kill=True):
+    """Renode processes still alive after a test file finished."""
+    count = 0
+    try:
+        if os.name == "nt":
+            listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq renode.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
+            count = sum(1 for line in listing.stdout.splitlines() if "renode" in line.lower())
+            if count and kill:
+                subprocess.run(["taskkill", "/F", "/T", "/IM", "renode.exe"], capture_output=True)
+        else:
+            listing = subprocess.run(["pgrep", "-c", "-x", "renode"], capture_output=True, text=True)
+            count = int(listing.stdout.strip() or 0)
+            if count and kill:
+                subprocess.run(["pkill", "-9", "-x", "renode"], capture_output=True)
+    except (OSError, ValueError):
+        pass
+    return count
+
+
 def read_progress(path):
     events = []
     try:
@@ -204,6 +223,7 @@ def run_file(test_file):
         "results": list(results.values()),
         "notes": notes,
         "leftover_qemu_processes": leftover_qemu(),
+        "leftover_renode_processes": leftover_renode(),
         "log_tail": log_tail,
     }
 
@@ -294,6 +314,7 @@ def main():
                 "counts": dict(Counter(result["outcome"] for result in entry["results"])),
                 "notes": entry["notes"],
                 "leftover_qemu_processes": entry["leftover_qemu_processes"],
+                "leftover_renode_processes": entry["leftover_renode_processes"],
             }
             for entry in files
         ],
@@ -321,6 +342,8 @@ def main():
         notes = ", ".join(note["kind"] for note in entry["notes"])
         if entry["leftover_qemu_processes"]:
             notes = (notes + ", " if notes else "") + f"{entry['leftover_qemu_processes']} QEMU left running"
+        if entry["leftover_renode_processes"]:
+            notes = (notes + ", " if notes else "") + f"{entry['leftover_renode_processes']} Renode left running"
         lines.append(f"| {entry['file']} | {cells} | {notes} |")
     lines += ["", "## Tests that did not pass (skips excluded)", ""]
     for test in tests:
