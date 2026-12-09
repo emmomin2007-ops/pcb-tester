@@ -8,7 +8,8 @@
   (job object), como faz o vigia em `sh` no macOS e no Linux, e os programas de linha de
   comandos que o pcbsim lança não abrem janelas de consola quando ele corre sem consola.
 - Texto (`saida_utf8`): UTF-8 também no Windows, quando a saída vai para outro programa.
-- Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`).
+- Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`,
+  `caminho_ascii`: o QEMU para Windows não abre caminhos com acentos).
 - A janela (`tem_webview2`, `cabe_no_ecra`): o que o pywebview precisa no Windows.
 
 O resto do pcbsim não dá pela diferença: os mesmos bytes, pela mesma ordem.
@@ -400,6 +401,66 @@ def procurar(*padroes: str) -> list[str]:
                 continue
         achados += [c for _, c in sorted(deste, key=lambda par: par[0], reverse=True)]
     return list(dict.fromkeys(achados))
+
+
+def _nome_curto(caminho: str) -> str | None:
+    """O nome curto (8.3) que o Windows dá a um caminho que existe, se o disco os tiver."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetShortPathNameW.restype = wintypes.DWORD
+    k32.GetShortPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    n = k32.GetShortPathNameW(caminho, None, 0)
+    if not n:
+        return None
+    texto = ctypes.create_unicode_buffer(n)
+    return texto.value if k32.GetShortPathNameW(caminho, texto, n) else None
+
+
+def _juncao(pasta: str) -> str | None:
+    """Uma junção para `pasta` numa pasta sem acentos (`%ProgramData%\\pcbsim\\atalhos`, ou
+    `PCBSIM_ATALHOS`): outro caminho para a mesma pasta, que fica de uma vez para a outra."""
+    import _winapi
+    import hashlib
+
+    base = os.environ.get("PCBSIM_ATALHOS") or os.path.join(os.environ.get("ProgramData") or "C:\\ProgramData", "pcbsim", "atalhos")
+    atalho = os.path.join(base, hashlib.sha1(os.path.normcase(pasta).encode("utf-8")).hexdigest()[:16])
+    if not atalho.isascii():
+        return None
+    try:
+        if os.path.isdir(atalho) and os.path.samefile(atalho, pasta):
+            return atalho
+        os.makedirs(base, exist_ok=True)
+        if os.path.lexists(atalho):
+            os.rmdir(atalho)  # uma junção antiga, para uma pasta que já não existe (só sai a junção)
+        _winapi.CreateJunction(pasta, atalho)
+        return atalho if os.path.samefile(atalho, pasta) else None
+    except OSError:
+        return None
+
+
+def caminho_ascii(caminho: str | os.PathLike, niveis: int = 1) -> str:
+    """Windows: o QEMU abre os ficheiros com as funções antigas do Windows, e um caminho com
+    letras fora do ASCII não abre (basta a pasta de um utilizador chamado José). Devolve outro
+    caminho, só com ASCII, para o mesmo ficheiro: com o nome curto (8.3) da pasta, se o disco
+    os tiver, ou por uma junção numa pasta sem acentos. O fim do caminho fica igual (`niveis`
+    partes: o nome do ficheiro; 2 para `bin\\programa.exe`, que procura coisas em `..`).
+    Noutro sistema, se já é ASCII ou se não há maneira, devolve o caminho que recebeu."""
+    texto = os.fspath(caminho)
+    if os.name != "nt" or texto.isascii():
+        return texto
+    partes = Path(os.path.abspath(texto)).parts
+    if len(partes) > niveis:
+        pasta, fim = os.path.join(*partes[:-niveis]), os.path.join(*partes[-niveis:])
+        if fim.isascii():
+            modos = (_juncao,) if os.environ.get("PCBSIM_CAMINHOS", "").lower() == "juncao" else (_nome_curto, _juncao)
+            for modo in modos:
+                nova = modo(pasta)
+                if nova and nova.isascii():
+                    return os.path.join(nova, fim)
+    curto = _nome_curto(os.path.abspath(texto))
+    return curto if curto and curto.isascii() else texto
 
 
 def documentos() -> Path:

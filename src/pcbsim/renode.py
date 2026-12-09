@@ -162,8 +162,8 @@ def porto_pino(g: int) -> tuple[str, int]:
 def _c(caminho) -> str:
     """Um caminho para um comando do monitor do Renode (`@caminho`): cada espaço leva uma
     barra antes. No Windows a pasta do utilizador, onde ficam os ficheiros temporários,
-    tem muitas vezes espaços no nome."""
-    return str(caminho).replace(" ", "\\ ")
+    tem muitas vezes espaços no nome; e se tiver acentos vai por um caminho só com ASCII."""
+    return plataforma.caminho_ascii(caminho).replace(" ", "\\ ")
 
 
 class Monitor:

@@ -1,5 +1,5 @@
-"""Caminhos nos comandos do monitor do Renode: com espaços (a pasta do utilizador no Windows
-tem-nos muitas vezes) e com as barras do Windows.
+"""Caminhos nos comandos do monitor do Renode: com espaços e acentos (a pasta do utilizador
+no Windows tem-nos muitas vezes) e com as barras do Windows.
 
 O teste com o Renode a sério corre como o do test_renode.py: com PCBSIM_RENODE_ELF e o Renode."""
 
@@ -23,12 +23,13 @@ def test_cada_espaco_leva_uma_barra():
 
 
 @pytest.mark.skipif(not _ELF or renode.encontrar() is None, reason="sem PCBSIM_RENODE_ELF ou sem o Renode")
-def test_renode_a_serio_com_espacos_nos_caminhos(tmp_path, monkeypatch):
-    pasta = tmp_path / "Ana Silva" / "placa nova"
+def test_renode_a_serio_com_espacos_e_acentos_nos_caminhos(tmp_path, monkeypatch):
+    pasta = tmp_path / "Ana Sílvia" / "placa nova"
     pasta.mkdir(parents=True)
     elf = pasta / "blink f4.elf"
     shutil.copy(_ELF, elf)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "Ana Silva"))  # os ficheiros temporários também
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "Ana Sílvia"))  # os ficheiros temporários também
+    monkeypatch.setenv("PCBSIM_ATALHOS", str(tmp_path / "atalhos"))  # Windows: onde ficam os caminhos só com ASCII
     linhas, mud = [], []
     r = renode.RenodeRunner(elf, "stm32f4", [3 * 16 + 12], on_serial=linhas.append, on_gpio=lambda st, g, n: mud.append((g, n)))
     assert " " in str(r._dir) and " " in str(r.elf)

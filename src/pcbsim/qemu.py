@@ -293,9 +293,11 @@ def _compile_qemu_windows(log=print, jobs: int | None = None) -> str:
     feito = src / "install" / "qemu"
     if not (feito / "bin" / QEMU_EXE).exists():
         raise QemuError("a compilação terminou, mas não encontrei o qemu-system-xtensa.exe")
-    # Só o executável (e as DLL, se as houver) e as ROM dos chips, como no pacote da Espressif.
+    # Só o executável que o pcbsim corre (e as DLL, se as houver) e as ROM dos chips.
     shutil.rmtree(QEMU_PCBSIM_HOME, ignore_errors=True)
-    shutil.copytree(feito / "bin", QEMU_PCBSIM_HOME / "bin")
+    (QEMU_PCBSIM_HOME / "bin").mkdir(parents=True)
+    for f in [feito / "bin" / QEMU_EXE, *(feito / "bin").glob("*.dll")]:
+        shutil.copy2(f, QEMU_PCBSIM_HOME / "bin" / f.name)
     (QEMU_PCBSIM_HOME / "share" / "qemu").mkdir(parents=True)
     for rom in (feito / "share" / "qemu").glob("esp*.bin"):
         shutil.copy2(rom, QEMU_PCBSIM_HOME / "share" / "qemu" / rom.name)
@@ -649,9 +651,16 @@ class QemuRunner:
         self.em_reset = False  # EN a 0 ou brownout: o chip está parado
         self.escritas_mmio = 0  # escritas do firmware em registos (todas), vistas no rasto
 
+    @staticmethod
+    def _ficheiro(caminho) -> str:
+        """Um ficheiro para uma opção do QEMU: no Windows por um caminho só com ASCII (o QEMU
+        não abre outros), e com as vírgulas a dobrar (a vírgula separa as partes da opção)."""
+        return plataforma.caminho_ascii(caminho).replace(",", ",,")
+
     def command(self) -> list[str]:
         return [
-            self.qemu,
+            # Windows: também o QEMU arranca por um caminho só com ASCII (procura as ROM ao lado dele).
+            plataforma.caminho_ascii(self.qemu, niveis=2),
             "-machine", MAQUINAS[self.familia][0],
             "-display", "none",
             "-monitor", "none",
@@ -660,7 +669,7 @@ class QemuRunner:
             "-serial", self.serial_socket.serie(esperar=True),
             *(["-chardev", self.usb_socket.chardev("pcbsim-usb")] if self.usb else []),
             "-nic", "none",
-            "-drive", f"file={self.flash_image},if=mtd,format=raw",
+            "-drive", f"file={self._ficheiro(self.flash_image)},if=mtd,format=raw",
             *self._efuse_args(),
             "-global", f"driver={MAQUINAS[self.familia][2]},property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
@@ -677,7 +686,7 @@ class QemuRunner:
         if self.familia != "esp32s3":
             return []
         f = efuse_s3(os.path.join(self._tmp, "efuse.bin"))
-        return ["-drive", f"file={f},if=none,format=raw,id=efuse", "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse"]
+        return ["-drive", f"file={self._ficheiro(f)},if=none,format=raw,id=efuse", "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse"]
 
     def start(self) -> None:
         self.proc = subprocess.Popen(

@@ -147,7 +147,7 @@ def serve(sim, host: str = "127.0.0.1", port: int = 0, editor=None) -> Threading
                         except queue.Empty:
                             self.wfile.write(b": ping\n\n")
                         self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except ConnectionError:  # a página fechou-se (no Windows é um ConnectionAbortedError)
                     pass
                 finally:
                     with lock:

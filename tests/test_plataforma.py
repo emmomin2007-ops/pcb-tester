@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from pcbsim import firmware, kicad, plataforma, servidor_mcp
+from pcbsim import firmware, kicad, plataforma, qemu, servidor_mcp
 
 TEM_UNIX = hasattr(socket, "AF_UNIX")
 
@@ -366,6 +366,33 @@ if os.name == "nt":
         assert plataforma.mostrar_no_gestor("C:/Os meus projetos/placa.pcb_sim") is True
         assert pedidos == ['explorer.exe /select,"C:\\Os meus projetos\\placa.pcb_sim"']
 
+    def test_no_windows_um_caminho_com_acentos_ganha_outro_so_com_ascii(tmp_path, monkeypatch):
+        # O QEMU para Windows não abre caminhos com letras fora do ASCII: a pasta de um utilizador
+        # chamado José, por exemplo. Vai por outro caminho para o mesmo ficheiro.
+        monkeypatch.setenv("PCBSIM_ATALHOS", str(tmp_path / "atalhos"))
+        pasta = tmp_path / "José Silva" / "Ωμέγα"
+        (pasta / "bin").mkdir(parents=True)
+        ficheiro, programa = pasta / "flash image.bin", pasta / "bin" / "qemu-system-xtensa.exe"
+        ficheiro.write_bytes(b"abc")
+        programa.write_bytes(b"x")
+        for modo in ("", "juncao"):  # com os nomes curtos do disco, se os tiver, e só com a junção
+            monkeypatch.setenv("PCBSIM_CAMINHOS", modo)
+            a = plataforma.caminho_ascii(ficheiro)
+            assert a.isascii() and a.endswith("flash image.bin") and os.path.samefile(a, ficheiro)
+            Path(a).write_bytes(modo.encode() + b" escrito pelo outro caminho")  # o QEMU também escreve na flash
+            assert ficheiro.read_bytes() == modo.encode() + b" escrito pelo outro caminho"
+            b = plataforma.caminho_ascii(programa, niveis=2)
+            assert b.isascii() and b.endswith(os.path.join("bin", "qemu-system-xtensa.exe")) and os.path.samefile(b, programa)
+            assert os.path.samefile(os.path.join(os.path.dirname(b), ".."), pasta)  # o ".." do programa é a mesma pasta
+            # A linha de comandos do QEMU só leva caminhos destes.
+            r = qemu.QemuRunner(ficheiro, qemu=str(programa))
+            try:
+                assert all(parte.isascii() for parte in r.command())
+                assert r.command()[0].endswith(os.path.join("bin", "qemu-system-xtensa.exe"))
+            finally:
+                r.stop()
+        assert plataforma.caminho_ascii(tmp_path / "sem acentos.bin") == str(tmp_path / "sem acentos.bin")
+
     def test_no_windows_sem_consola_os_programas_nao_abrem_janelas():
         # Um pcbsim sem consola nenhuma (como a app) lança um programa de linha de comandos, que diz
         # se ficou com uma janela de consola à vista; e outro sem dizer para onde vai a saída dele,
@@ -400,6 +427,7 @@ else:
         assert plataforma.pastas_de_programas() == [] and plataforma.procurar("KiCad/*/bin/kicad-cli.exe") == []
         assert plataforma.python_de_consola() == sys.executable
         assert plataforma.tem_webview2() and plataforma.cabe_no_ecra(100_000, 100_000)
+        assert plataforma.caminho_ascii("/tmp/José Silva/flash.bin") == "/tmp/José Silva/flash.bin"  # só o Windows precisa
         antes = subprocess.Popen.__init__
         plataforma.sem_janelas_de_consola()
         plataforma.saida_utf8()
