@@ -10,8 +10,8 @@
 - Texto (`saida_utf8`): UTF-8 também no Windows, quando a saída vai para outro programa.
 - Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`,
   `caminho_ascii`: o QEMU para Windows não abre caminhos com acentos).
-- A janela (`tem_webview2`, `cabe_no_ecra`, `prioridade_normal_no_desenho`): o que o
-  pywebview precisa no Windows.
+- A janela (`tem_webview2`, `cabe_no_ecra`, `vigiar_o_desenho`): o que o pywebview precisa
+  no Windows, e a vista 3D sem passar à frente do QEMU numa máquina sem placa gráfica.
 
 O resto do pcbsim não dá pela diferença: os mesmos bytes, pela mesma ordem.
 `PCBSIM_LIGACAO=tcp` usa o TCP também no macOS e no Linux (para os testes).
@@ -561,20 +561,175 @@ def cabe_no_ecra(largura: int, altura: int) -> bool:
         return True
 
 
-ARGUMENTOS_WEBVIEW2 = "--disable-features=ElasticOverscroll,GpuProcessHighPriorityWin"
+# ---------------------------------------------------------------------------
+# A vista 3D não passa à frente da simulação (Windows sem placa gráfica)
+
+_VIGIA_DO_DESENHO = False  # já há um vigia a correr neste processo
 
 
-def prioridade_normal_no_desenho() -> None:
-    """Windows: o processo do WebView2 que desenha a janela corre, por omissão, à frente dos
-    outros programas (prioridade "acima do normal"). Com placa gráfica não se nota. Sem ela
-    (máquina virtual, ambiente de trabalho remoto, falta do driver) é o processador que
-    desenha a vista 3D, com os núcleos todos, e o QEMU e o pcbsim, de prioridade normal,
-    ficam à espera de vez: o firmware arranca muito mais devagar e o LED pisca aos soluços.
-    Pede-se ao WebView2 a prioridade normal para esse processo: a vista 3D e a simulação
-    repartem os núcleos.
+def _desenha_com_o_processador(nucleos: float, processadores: int) -> bool:
+    """O processo que desenha a janela ocupa `nucleos` núcleos: é o processador a desenhar o
+    3D? Com placa gráfica ocupa uma fração de um núcleo; sem ela, todos os que houver."""
+    return nucleos > 0.6 * min(max(processadores, 1), 2)
 
-    Vai pela variável que o WebView2 lê ao arrancar. O pywebview já desliga o
-    `ElasticOverscroll` com a mesma opção e só a última vale, por isso repete-se aqui. Quem
-    definir a variável fica com o que definiu. Noutro sistema: nada."""
-    if os.name == "nt":
-        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ARGUMENTOS_WEBVIEW2)
+
+def _sistema():
+    """kernel32 e ntdll com os tipos das funções que o vigia do desenho usa (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [wintypes.LPVOID] * 4
+    k32.GetPriorityClass.restype = wintypes.DWORD
+    k32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.ULONG, wintypes.LPVOID]
+    return k32, ntdll
+
+
+def _descendentes(k32, raiz: int, nome: str) -> list[int]:
+    """Os processos com este nome lançados pelo processo `raiz` ou pelos que ele lançou."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Entrada(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    foto = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not foto or foto == wintypes.HANDLE(-1).value:
+        return []
+    todos = []
+    try:
+        entrada = _Entrada()
+        entrada.dwSize = ctypes.sizeof(_Entrada)
+        ha = k32.Process32FirstW(foto, ctypes.byref(entrada))
+        while ha:
+            todos.append((entrada.th32ProcessID, entrada.th32ParentProcessID, entrada.szExeFile))
+            ha = k32.Process32NextW(foto, ctypes.byref(entrada))
+    finally:
+        k32.CloseHandle(foto)
+    familia = {raiz}
+    cresceu = True
+    while cresceu:
+        cresceu = False
+        for pid, pai, _ in todos:
+            if pai in familia and pid not in familia:
+                familia.add(pid)
+                cresceu = True
+    return [pid for pid, _, exe_ in todos if pid in familia and pid != raiz and exe_.lower() == nome.lower()]
+
+
+def _linha_de_comandos(k32, ntdll, pid: int) -> str:
+    """A linha de comandos de outro processo ("" se o Windows não a der)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Texto(ctypes.Structure):  # UNICODE_STRING
+        _fields_ = [("comprimento", ctypes.c_ushort), ("maximo", ctypes.c_ushort), ("texto", ctypes.c_void_p)]
+
+    processo = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not processo:
+        return ""
+    try:
+        preciso = wintypes.ULONG(0)
+        ntdll.NtQueryInformationProcess(processo, 60, None, 0, ctypes.byref(preciso))  # 60 = ProcessCommandLineInformation
+        if not preciso.value:
+            return ""
+        dados = ctypes.create_string_buffer(preciso.value)
+        if ntdll.NtQueryInformationProcess(processo, 60, dados, preciso.value, ctypes.byref(preciso)) != 0:
+            return ""
+        texto = _Texto.from_buffer(dados)
+        return ctypes.wstring_at(texto.texto, texto.comprimento // 2) if texto.texto else ""
+    finally:
+        k32.CloseHandle(processo)
+
+
+def _vigia_do_desenho(nome: str = "msedgewebview2.exe", marca: str = "--type=gpu-process", pausa: float = 2.0,
+                      voltas: int | None = None) -> list[int]:
+    """Baixa para a prioridade normal o processo que desenha a janela quando é o processador
+    que desenha (duas medições seguidas). Devolve os processos a que o fez (com `voltas`)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32, ntdll = _sistema()
+    eu = os.getpid()
+    desenha: dict[int, bool] = {}  # pid -> é o processo que desenha?
+    medido: dict[int, tuple[float, float]] = {}  # pid -> (instante, segundos de processador gastos)
+    seguidas: dict[int, int] = {}
+    baixados: list[int] = []
+    while voltas is None or voltas > 0:
+        voltas = None if voltas is None else voltas - 1
+        time.sleep(pausa)
+        vivos = _descendentes(k32, eu, nome)
+        for pid in [p for p in desenha if p not in vivos]:  # um pid que acabou pode voltar noutro processo
+            del desenha[pid]
+            medido.pop(pid, None)
+            seguidas.pop(pid, None)
+        for pid in vivos:
+            if pid not in desenha:
+                desenha[pid] = marca in _linha_de_comandos(k32, ntdll, pid)
+            if not desenha[pid] or pid in baixados:
+                continue
+            processo = k32.OpenProcess(0x1000 | 0x0200, False, pid)  # ...QUERY_LIMITED_INFORMATION | SET_INFORMATION
+            if not processo:
+                continue
+            try:
+                tempos = [wintypes.FILETIME() for _ in range(4)]  # criação, fim, núcleo, utilizador
+                if not k32.GetProcessTimes(processo, *[ctypes.byref(t) for t in tempos]):
+                    continue
+                gasto = sum((t.dwHighDateTime << 32) | t.dwLowDateTime for t in tempos[2:]) / 1e7
+                agora, antes = time.monotonic(), medido.get(pid)
+                medido[pid] = (agora, gasto)
+                if antes is None:
+                    continue
+                nucleos = (gasto - antes[1]) / max(agora - antes[0], 1e-3)
+                seguidas[pid] = seguidas.get(pid, 0) + 1 if _desenha_com_o_processador(nucleos, os.cpu_count() or 1) else 0
+                # 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS, 0x80 = HIGH_PRIORITY_CLASS, 0x20 = NORMAL_PRIORITY_CLASS
+                if seguidas[pid] >= 2 and k32.GetPriorityClass(processo) in (0x8000, 0x80) and k32.SetPriorityClass(processo, 0x20):
+                    baixados.append(pid)
+                    print(f"Vista 3D: é o processador que a desenha ({nucleos:.1f} núcleos ocupados); "
+                          "deixa de passar à frente da simulação.")
+            finally:
+                k32.CloseHandle(processo)
+    return baixados
+
+
+def vigiar_o_desenho() -> bool:
+    """Windows: o processo do WebView2 que desenha a janela corre à frente dos outros programas
+    (prioridade "acima do normal"; é assim no Chromium). Com placa gráfica não se nota. Sem ela
+    (máquina virtual, ambiente de trabalho remoto, falta do driver) é o processador que desenha
+    a vista 3D, com os núcleos todos, e o QEMU e o pcbsim, de prioridade normal, só correm de
+    longe a longe: o firmware demora dez vezes mais a arrancar e o LED pisca aos soluços.
+
+    Um vigia (uma thread) mede esse processo de dois em dois segundos. Quando ocupa mais de um
+    núcleo em duas medições seguidas, é o processador a desenhar: passa-o à prioridade normal,
+    e a vista 3D e a simulação repartem os núcleos. Com placa gráfica nunca chega a isso e nada
+    muda. `PCBSIM_VIGIA_DESENHO=0` desliga-o (testes e comparação). True se o vigia arrancou."""
+    global _VIGIA_DO_DESENHO
+    if os.name != "nt" or _VIGIA_DO_DESENHO or os.environ.get("PCBSIM_VIGIA_DESENHO") == "0":
+        return False
+    import threading
+
+    def vigia():
+        try:
+            _vigia_do_desenho()
+        except Exception:  # noqa: BLE001 - o vigia é uma ajuda: sem ele a janela continua a funcionar
+            pass
+
+    threading.Thread(target=vigia, daemon=True, name="pcbsim-desenho").start()
+    _VIGIA_DO_DESENHO = True
+    return True

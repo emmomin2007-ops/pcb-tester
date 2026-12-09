@@ -510,7 +510,6 @@ def abrir_janela(url: str, api: Api, projeto: bool) -> bool:
         return False
     if not plataforma.tem_webview2():
         return False
-    plataforma.prioridade_normal_no_desenho()  # Windows: a vista 3D não passa à frente do QEMU
     claro = estaticos.tema() == "claro"
     if projeto:  # fundo da vista 3D do OrcaSlicer
         fundo = "#E7E7E7" if claro else "#54545A"
@@ -521,6 +520,7 @@ def abrir_janela(url: str, api: Api, projeto: bool) -> bool:
         opcoes["maximized"] = True
     win = webview.create_window("pcbsim", url, width=1440, height=900, min_size=(960, 620), background_color=fundo, js_api=api, **opcoes)
     api._win = win
+    plataforma.vigiar_o_desenho()  # Windows sem placa gráfica: a vista 3D não passa à frente do QEMU
     webview.start()  # bloqueia até a janela fechar (no macOS tem de correr na thread principal)
     return True
 

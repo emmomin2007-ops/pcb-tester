@@ -134,6 +134,14 @@ if TEM_UNIX:  # macOS e Linux
             os.rmdir(pasta)
 
 
+def test_o_processador_a_desenhar_o_3d_nota_se_pelos_nucleos_ocupados():
+    # Com placa gráfica, o processo que desenha a janela ocupa uma fração de um núcleo.
+    assert not plataforma._desenha_com_o_processador(0.4, 4) and not plataforma._desenha_com_o_processador(1.0, 8)
+    # Sem ela ocupa os que houver (3,7 de 4 na máquina dos testes da janela).
+    assert plataforma._desenha_com_o_processador(3.7, 4) and plataforma._desenha_com_o_processador(1.8, 2)
+    assert plataforma._desenha_com_o_processador(0.9, 1) and not plataforma._desenha_com_o_processador(0.5, 1)
+
+
 def _vivo(pid: int) -> bool:
     if os.name == "nt":
         r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace")
@@ -421,18 +429,52 @@ if os.name == "nt":
         assert plataforma.tem_webview2() in (True, False)
         assert plataforma.cabe_no_ecra(1, 1) and not plataforma.cabe_no_ecra(100_000, 100_000)
 
-    def test_no_windows_a_vista_3d_nao_passa_a_frente_do_qemu(monkeypatch):
-        variavel = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
-        monkeypatch.setenv(variavel, "")  # para o monkeypatch repor no fim o que havia antes do teste
-        monkeypatch.delenv(variavel)
-        plataforma.prioridade_normal_no_desenho()
-        opcoes = os.environ[variavel].split()
-        assert len(opcoes) == 1 and opcoes[0].startswith("--disable-features=")
-        # O que o pywebview já desligava continua desligado: só vale o último --disable-features.
-        assert set(opcoes[0].split("=", 1)[1].split(",")) == {"ElasticOverscroll", "GpuProcessHighPriorityWin"}
-        monkeypatch.setenv(variavel, "--disable-gpu")  # quem a definiu fica com o que definiu
-        plataforma.prioridade_normal_no_desenho()
-        assert os.environ[variavel] == "--disable-gpu"
+    def test_no_windows_a_vista_3d_desenhada_pelo_processador_nao_passa_a_frente_da_simulacao():
+        # Dois processos que se põem acima do normal, como o processo do WebView2 que desenha a
+        # janela: um ocupa vários núcleos (o processador a desenhar o 3D), o outro quase nada
+        # (há placa gráfica). O vigia só baixa o primeiro.
+        codigo = (
+            "import ctypes, hashlib, sys, threading, time\n"
+            "from ctypes import wintypes\n"
+            "k32 = ctypes.WinDLL('kernel32')\n"
+            "k32.GetCurrentProcess.restype = wintypes.HANDLE\n"
+            "k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]\n"
+            "k32.SetPriorityClass(k32.GetCurrentProcess(), 0x8000)\n"
+            "dados = bytes(4_000_000)\n"
+            "def gastar():\n"
+            "    while True:\n"
+            "        hashlib.sha256(dados).digest()\n"
+            "for _ in range(3 if sys.argv[1] == 'gastar' else 0):\n"
+            "    threading.Thread(target=gastar, daemon=True).start()\n"
+            "print('pronto', flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        processos = [subprocess.Popen([sys.executable, "-c", codigo, modo, "--type=gpu-process"], stdout=subprocess.PIPE)
+                     for modo in ("gastar", "parado")]
+        k32, ntdll = plataforma._sistema()
+
+        def prioridades(modo):
+            encontradas = set()
+            for pid in plataforma._descendentes(k32, os.getpid(), Path(sys.executable).name):
+                if f" {modo} --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, pid):
+                    processo = k32.OpenProcess(0x1000, False, pid)
+                    encontradas.add(k32.GetPriorityClass(processo))
+                    k32.CloseHandle(processo)
+            return encontradas
+
+        try:
+            for processo in processos:
+                assert processo.stdout.readline().strip() == b"pronto"
+            assert 0x8000 in prioridades("gastar") and 0x8000 in prioridades("parado")
+            baixados = plataforma._vigia_do_desenho(nome=Path(sys.executable).name, pausa=0.5, voltas=10)
+            assert len(baixados) == 1 and " gastar --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, baixados[0])
+            assert 0x8000 not in prioridades("gastar") and 0x20 in prioridades("gastar")  # 0x20: prioridade normal
+            assert 0x8000 in prioridades("parado")  # quem não gasta o processador fica como estava
+        finally:
+            for processo in processos:
+                processo.kill()
+                processo.wait(timeout=30)
+                processo.stdout.close()
 
 else:
 
@@ -440,9 +482,7 @@ else:
         assert plataforma.pastas_de_programas() == [] and plataforma.procurar("KiCad/*/bin/kicad-cli.exe") == []
         assert plataforma.python_de_consola() == sys.executable
         assert plataforma.tem_webview2() and plataforma.cabe_no_ecra(100_000, 100_000)
-        monkeypatch.delenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", raising=False)
-        plataforma.prioridade_normal_no_desenho()
-        assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" not in os.environ  # só o Windows tem WebView2
+        assert plataforma.vigiar_o_desenho() is False  # só o Windows tem o WebView2 a desenhar a janela
         assert plataforma.caminho_ascii("/tmp/José Silva/flash.bin") == "/tmp/José Silva/flash.bin"  # só o Windows precisa
         antes = subprocess.Popen.__init__
         plataforma.sem_janelas_de_consola()

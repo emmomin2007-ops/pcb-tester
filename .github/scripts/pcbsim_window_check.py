@@ -9,9 +9,10 @@ Scenarios, done the way a user does them:
      no console window appears for QEMU; closing the window stops everything.
   C. Control for the console windows: what happens without and with PCBSim's fix.
   D. No window: PCBSim without a console is as fast as with one.
-  E. Control for A: the same run with WebView2 as pywebview alone starts it, where the process that
-     draws the window runs above the other programs. PCBSim asks for normal priority, so that the 3D
-     view does not keep QEMU waiting on a machine whose processors do the drawing (no graphics card).
+  E. Control for A: the same run without PCBSim's watch over the process that draws the window. That
+     process runs above the other programs; on a machine whose processors do the drawing (no graphics
+     card) it leaves almost nothing for QEMU. PCBSim's watch then gives it normal priority.
+  F. A once more, after E: the same warm start as the control, with the watch.
 
 Screenshots and a JSON report are written to --out-dir. Windows only.
 """
@@ -310,7 +311,25 @@ def webview_use(label, root_pid, seconds=5.0):
     browser = next((commands[pid] for pid in family if webview_kind(commands.get(pid, "")) == "browser"), "")
     note(f"{label}: feature switches WebView2 was started with",
          [part for part in browser.split() if part.startswith(("--disable-features=", "--enable-features="))])
+    drawing = next((commands[pid] for pid in family if webview_kind(commands.get(pid, "")) == "gpu-process"), "")
+    note(f"{label}: how the process that draws was started",
+         [part for part in drawing.split() if part.startswith(("--use-", "--disable-gpu", "--enable-unsafe", "--gpu-preferences")) and len(part) < 60])
     return rows
+
+
+def above_normal_seen(root_pid, started, seconds):
+    """For some seconds, once a second: does a WebView2 process under the window run above normal priority?
+    Returns when that was first and last seen, in seconds after the start (None, None if never)."""
+    first = last = None
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        family = descendants(root_pid)
+        priorities = {pid: priority for pid, _, _, priority in processes()}
+        if any(name.lower() == "msedgewebview2.exe" and priorities.get(pid, 0) > 8 for pid, name in family.items()):
+            last = round(time.time() - started, 1)
+            first = last if first is None else first
+        time.sleep(1)
+    return [first, last]
 
 
 def led_rhythm(text, led="D1"):
@@ -376,12 +395,10 @@ def project_copy(name, flash):
     return copy, project_file
 
 
-# --- A and E. pcbsim simular: the window on the project, simulating ----------------------------------
-
-PYWEBVIEW_ALONE = "--disable-features=ElasticOverscroll"  # what pywebview by itself asks WebView2 for
+# --- A, E and F. pcbsim simular: the window on the project, simulating --------------------------------
 
 
-def window_run(label, flash, environment=None, picture=None):
+def window_run(label, flash, environment=None, picture=None, must_blink=True):
     """`pcbsim simular <project> --flash <image>` with its window; returns the LED's rhythm and the WebView2 processes."""
     port = free_port()
     blink, _ = project_copy("blink", flash)
@@ -403,7 +420,9 @@ def window_run(label, flash, environment=None, picture=None):
                 note(f"{label}: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
             state = wait_for(f"{label}: the simulation is running",
                              lambda: get_json(base + "/estado").get("fase") == "simular" and get_json(base + "/estado"), 180, process, pause=2)
-            time.sleep(15)  # let the 3D view draw and the LED blink a few times
+            # Let the 3D view draw and the LED blink a few times, and meanwhile follow the drawing process.
+            note(f"{label}: a WebView2 process above normal priority, first and last seen (seconds after the start)",
+                 above_normal_seen(process.pid, started, 15))
             family = descendants(process.pid)
             webviews = sum(1 for name in family.values() if name.lower() == "msedgewebview2.exe")
             note(f"{label}: WebView2 processes of the window", webviews)
@@ -427,30 +446,48 @@ def window_run(label, flash, environment=None, picture=None):
     events = [line for line in text.splitlines() if line.startswith("[") and "s] " in line]
     note(f"{label}: events printed while the window simulated", len(events))
     note(f"{label}: first events", events[:6])
-    if len([line for line in events if "s\u00e9rie" not in line]) < 3:
+    if must_blink and len([line for line in events if "s\u00e9rie" not in line]) < 3:
         problem(f"{label}: fewer than 3 LED changes while simulating in the window")
     rhythm = led_rhythm(text)
     note(f"{label}: firmware start and LED rhythm (it blinks every 0.5 s)", rhythm)
+    note(f"{label}: what PCBSim said about the 3D view", [line for line in text.splitlines() if line.startswith("Vista 3D")])
     note(f"{label}: end of the log", text[-1200:])
     return rhythm, rows
 
 
+def drawing_ahead(rows):
+    """The WebView2 processes that keep more than a core busy and still run above normal priority."""
+    return [row for row in rows if (row[1] or 0) > 8 and row[2] > 1.2]
+
+
 def scenario_a(flash):
-    """PCBSim as it is: it asks WebView2 for normal priority for the process that draws."""
+    """PCBSim as it is, first start of the window on this machine."""
     environment = dict(os.environ)
-    environment.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+    environment.pop("PCBSIM_VIGIA_DESENHO", None)
     _, rows = window_run("A", flash, environment, picture="window-a-simulating.png")
-    above = [row for row in rows if (row[1] or 0) > 8]
-    if above:
-        problem(f"A: PCBSim asked WebView2 for normal priority, yet these processes run above it: {above}")
+    if drawing_ahead(rows):
+        problem(f"A: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
 
 
 def scenario_e(flash):
-    """The control for A: WebView2 as pywebview alone starts it (PCBSim leaves a variable the user set alone)."""
+    """The control: the same run without PCBSim's watch over the process that draws."""
     environment = dict(os.environ)
-    environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = PYWEBVIEW_ALONE
-    _, rows = window_run("E", flash, environment)
-    note("E: WebView2 processes above normal priority in the control", [row for row in rows if (row[1] or 0) > 8])
+    environment["PCBSIM_VIGIA_DESENHO"] = "0"
+    _, rows = window_run("E", flash, environment, must_blink=False)
+    note("E: in the control, processes that draw ahead of the simulation", drawing_ahead(rows))
+
+
+def scenario_f(flash):
+    """PCBSim as it is, once more: a warm start like the control's."""
+    environment = dict(os.environ)
+    environment.pop("PCBSIM_VIGIA_DESENHO", None)
+    rhythm, rows = window_run("F", flash, environment)
+    if drawing_ahead(rows):
+        problem(f"F: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
+    control = FACTS.get("E: firmware start and LED rhythm (it blinks every 0.5 s)") or {}
+    note("F against E (the control): LED changes, firmware start in simulated seconds, longest gap",
+         {"with the watch": [rhythm["LED changes"], rhythm["firmware start (simulated s)"], rhythm["longest gap (s)"]],
+          "without": [control.get("LED changes"), control.get("firmware start (simulated s)"), control.get("longest gap (s)")]})
 
 
 # --- B. the launcher without a console, one single window ------------------------------------------
@@ -537,7 +574,9 @@ def scenario_b(flash):
             note("B: state while simulating", brief_state(get_json(base + "/estado")))
             cpu_use("B", first.pid)
             note("B: state 5 s later", brief_state(get_json(base + "/estado")))
-            webview_use("B", first.pid)
+            rows = webview_use("B", first.pid)
+            if drawing_ahead(rows):
+                problem(f"B: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
             # On a machine without a graphics card the 3D view is drawn by the processors and leaves little for
             # QEMU, so the firmware boots slowly here: wait for the LED instead of expecting it at once.
             started = time.time()
@@ -558,6 +597,7 @@ def scenario_b(flash):
             text = log_file.read_text(encoding="utf-8", errors="replace")
             (OUT_DIR / "window-b-pcbsim.log").write_text(text, encoding="utf-8")
             note("B: LED rhythm, simulation started with the 3D view already on the screen", led_rhythm(text))
+            note("B: what PCBSim said about the 3D view", [line for line in text.splitlines() if line.startswith("Vista 3D")])
             note("B: end of the application's log", text[-1500:])
 
 
@@ -628,7 +668,9 @@ def main():
     note("screen", [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)])
     flash = str(Path(ARGS.flash).resolve())
     versions()
-    for scenario, arguments in ((scenario_a, (flash,)), (scenario_e, (flash,)), (scenario_b, (flash,)), (scenario_c, ()), (scenario_d, (flash,))):
+    scenarios = ((scenario_a, (flash,)), (scenario_e, (flash,)), (scenario_f, (flash,)), (scenario_b, (flash,)),
+                 (scenario_c, ()), (scenario_d, (flash,)))
+    for scenario, arguments in scenarios:
         try:
             scenario(*arguments)
         except Exception as error:  # one scenario must not hide the others
