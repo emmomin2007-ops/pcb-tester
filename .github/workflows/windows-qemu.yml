@@ -1,10 +1,11 @@
 # PCBSim on Windows: build Espressif's QEMU with the PCBSim patch for native Windows and check it
 # against a Linux reference built the way PCBSim itself supports.
 #
-# Everything runs on GitHub machines and no PCBSim code is changed.
+# Everything runs on GitHub machines.
 #   firmware  builds examples/blink once (Linux) with PCBSim's own firmware code
 #   linux     reference: "pcbsim instalar-qemu --compilar", then the checks
-#   windows   Espressif's own Windows recipe plus the PCBSim patch, then the same checks
+#   windows   the same command, "pcbsim instalar-qemu --compilar", which on Windows follows
+#             Espressif's own Windows recipe inside MSYS2 plus the PCBSim patch; then the same checks
 #   summary   compares the two reports and publishes everything as the pre-release
 #             "windows-qemu-latest", readable and downloadable without signing in
 name: windows-qemu
@@ -27,7 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RECIPE: "1"  # raise this number to force a rebuild when the build steps below change
+  RECIPE: "1"  # Linux build: raise this number to force a rebuild when its build steps change
+  RECIPE_WIN: "2"  # Windows build: the same, for the Windows steps (2: built by PCBSim's own code)
   RELEASE_TAG: windows-qemu-latest
 
 jobs:
@@ -238,9 +240,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: out/qemu
-          key: pcbsim-qemu-win-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+          key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
       - name: Set up MSYS2 with Espressif's package list
+        id: msys2
         if: steps.cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
@@ -259,50 +262,39 @@ jobs:
             mingw-w64-x86_64-python
             mingw-w64-x86_64-SDL2
 
-      - name: Fetch Espressif QEMU and apply the PCBSim patch
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        run: |
-          git clone -c core.autocrlf=false --depth 1 --branch "${{ steps.pin.outputs.tag }}" https://github.com/espressif/qemu qemu
-          git -C qemu apply --verbose "$(pwd)/pcbsim/src/pcbsim/qemu_patches/entradas-gpio.patch"
-          git -C qemu status --short
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
 
-      - name: Configure (Espressif's Windows recipe, without -Werror like PCBSim's own build)
+      - name: Build with PCBSim's own code (pcbsim instalar-qemu --compilar)
         if: steps.cache.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        working-directory: qemu
+        shell: pwsh
         env:
-          TARGET: xtensa-softmmu
-          VERSION: pcbsim-${{ steps.pin.outputs.short }}
+          PCBSIM_MSYS2: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          sed -i '/--extra-cflags=-Werror/d' .github/workflows/scripts/configure-win.sh
-          ./.github/workflows/scripts/configure-win.sh > ../log-configure.txt 2>&1 || { tail -n 120 ../log-configure.txt; exit 1; }
-          tail -n 40 ../log-configure.txt
+          # The same command a Windows user runs: Espressif's Windows recipe inside MSYS2, plus the PCBSim patch.
+          "MSYS2 at $env:PCBSIM_MSYS2"
+          python -m pip install -q -e pcbsim
+          python -m pcbsim instalar-qemu --compilar *> log-build.txt
+          $code = $LASTEXITCODE
+          Get-Content log-build.txt -Tail 40
+          if ($code -ne 0) { Get-Content log-build.txt -Tail 250; exit $code }
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item -Recurse -Force "$env:USERPROFILE\.pcbsim\qemu-pcbsim" out\qemu
+          Get-ChildItem out\qemu -Recurse | Select-Object -ExpandProperty FullName
 
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        working-directory: qemu
-        run: |
-          ninja -C build install > ../log-build.txt 2>&1 || { tail -n 200 ../log-build.txt; exit 1; }
-          tail -n 20 ../log-build.txt
-          grep -c "warning:" ../log-build.txt || true
-
-      - name: Bundle DLLs, stamp the patch hash, record what was built
+      - name: Record what was built
         if: steps.cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
-          ./qemu/.github/workflows/scripts/bundle-win-dlls.sh qemu/install/qemu/bin
-          find qemu/install/qemu/share/qemu/ -maxdepth 1 -mindepth 1 -not -name 'esp*.bin' -exec rm -rf {} \;
-          mkdir -p out
-          cp -r qemu/install/qemu out/qemu
-          mkdir -p out/qemu/share
-          printf '%s\n' "${{ steps.pin.outputs.sha }}" > out/qemu/share/pcbsim-patch.sha256
+          test "$(cat out/qemu/share/pcbsim-patch.sha256)" = "${{ steps.pin.outputs.sha }}"
           INFO=out/qemu/share/pcbsim-windows-build.txt
           {
             echo "QEMU tag: ${{ steps.pin.outputs.tag }}"
             echo "PCBSim patch sha256: ${{ steps.pin.outputs.sha }}"
             echo "PCBSim commit: ${{ github.sha }}"
+            echo "Built by: pcbsim instalar-qemu --compilar (src/pcbsim/qemu.py), inside MSYS2 MINGW64"
             echo
             echo "== compiler"
             gcc --version | sed -n 1p
@@ -328,11 +320,6 @@ jobs:
       - name: Zip the Windows QEMU
         shell: pwsh
         run: Compress-Archive -Path out/qemu -DestinationPath pcbsim-qemu-windows-x86_64.zip -Force
-
-      - name: Set up Python for the checks
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
 
       - name: Espressif's official QEMU for Windows (unpatched reference)
         continue-on-error: true
@@ -382,10 +369,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p report-windows
-          for name in log-configure.txt log-build.txt; do
-            if [ -f "$name" ]; then tail -n 400 "$name" > "report-windows/tail-$name"; fi
-          done
-          if [ -f qemu/build/meson-logs/meson-log.txt ]; then tail -n 400 qemu/build/meson-logs/meson-log.txt > report-windows/tail-meson-log.txt; fi
+          if [ -f log-build.txt ]; then tail -n 400 log-build.txt > report-windows/tail-log-build.txt; fi
+          MESON_LOG="$USERPROFILE/.pcbsim/qemu-src/build/meson-logs/meson-log.txt"
+          if [ -f "$MESON_LOG" ]; then tail -n 400 "$MESON_LOG" > report-windows/tail-meson-log.txt; fi
           if [ -f out/qemu/share/pcbsim-windows-build.txt ]; then cp out/qemu/share/pcbsim-windows-build.txt report-windows/; fi
           ls -la report-windows
 

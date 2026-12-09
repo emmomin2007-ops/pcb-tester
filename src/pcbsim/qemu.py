@@ -196,15 +196,12 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
 
     Precisa de git, ninja, pkg-config e das bibliotecas do QEMU (no macOS:
     brew install ninja pkg-config glib pixman libgcrypt libslirp). Demora uns minutos.
+    No Windows compila-se dentro do MSYS2 (`_compile_qemu_windows`).
     """
     from importlib import resources
 
     if os.name == "nt":
-        raise QemuError(
-            "no Windows o QEMU com o patch não se compila aqui (o `configure` do QEMU precisa do MSYS2): "
-            "compila-se no GitHub Actions (.github/workflows/windows-qemu.yml) e vem já compilado. "
-            f"Põe-no em {QEMU_PCBSIM_HOME} ou define PCBSIM_QEMU com o caminho do {QEMU_EXE}."
-        )
+        return _compile_qemu_windows(log, jobs)
     for tool in ("git", "ninja", "pkg-config"):
         if not shutil.which(tool):
             dica = " (brew install ninja pkg-config glib pixman libgcrypt libslirp)" if platform.system() == "Darwin" else ""
@@ -238,6 +235,72 @@ def compile_qemu(log=print, jobs: int | None = None) -> str:
     marca = marca_patch(exe)
     marca.parent.mkdir(parents=True, exist_ok=True)
     marca.write_text(hash_patch() + "\n", encoding="utf-8")
+    log(f"QEMU com entradas instalado em {exe}")
+    return str(exe)
+
+
+# O que o QEMU precisa no MSYS2 (a lista da Espressif para o Windows).
+MSYS2_PACOTES = (
+    "diffutils", "git", "mingw-w64-x86_64-gcc", "mingw-w64-x86_64-glib2", "mingw-w64-x86_64-libgcrypt", "mingw-w64-x86_64-libiconv",
+    "mingw-w64-x86_64-ninja", "mingw-w64-x86_64-pixman", "mingw-w64-x86_64-pkg-config", "mingw-w64-x86_64-python", "mingw-w64-x86_64-SDL2",
+)
+
+
+def msys2() -> str | None:
+    """O `bash.exe` do MSYS2, onde se compila o QEMU no Windows: `PCBSIM_MSYS2=<pasta do MSYS2>` ou `C:\\msys64`."""
+    for pasta in (os.environ.get("PCBSIM_MSYS2"), "C:\\msys64"):
+        if pasta and (Path(pasta) / "usr" / "bin" / "bash.exe").exists():
+            return str(Path(pasta) / "usr" / "bin" / "bash.exe")
+    return None
+
+
+def _compile_qemu_windows(log=print, jobs: int | None = None) -> str:
+    """Windows: a receita da própria Espressif (MSYS2, MINGW64, tudo estático: o
+    qemu-system-xtensa.exe não precisa de DLL ao lado), com o patch do pcbsim e sem
+    -Werror, como a compilação do macOS e do Linux."""
+    from importlib import resources
+
+    bash = msys2()
+    if not bash:
+        raise QemuError(
+            "para compilar o QEMU no Windows é preciso o MSYS2 (https://www.msys2.org, instalado em C:\\msys64, ou "
+            "PCBSIM_MSYS2=<pasta do MSYS2>). A aplicação do pcbsim para Windows já traz o QEMU compilado."
+        )
+    amb = {**os.environ, "MSYSTEM": "MINGW64", "CHERE_INVOKING": "yes", "MSYS": "winsymlinks:native"}
+
+    def correr(guiao: str, pasta: Path) -> None:
+        subprocess.run([bash, "-lc", guiao], cwd=pasta, env=amb, check=True)
+
+    src = QEMU_PCBSIM_HOME.parent / "qemu-src"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    log("A instalar no MSYS2 o que o QEMU precisa (pacman)...")
+    correr("pacman -S --needed --noconfirm " + " ".join(MSYS2_PACOTES), src.parent)
+    if not (src / ".git").exists():
+        log(f"A descarregar o código do QEMU da Espressif ({QEMU_TAG})...")
+        correr(f"git clone -c core.autocrlf=false --depth 1 --branch {QEMU_TAG} {QEMU_GIT} qemu-src", src.parent)
+    else:
+        correr("git checkout -- . && git clean -fdq -- hw include", src)
+    log("A aplicar o patch do pcbsim (entradas, ADC, I2C, SPI2, CAN, USB, relógio por passos)...")
+    patch = src.parent / "entradas-gpio.patch"
+    patch.write_bytes(resources.files("pcbsim").joinpath("qemu_patches/entradas-gpio.patch").read_bytes())
+    correr("git apply ../entradas-gpio.patch", src)
+    log("A configurar...")
+    correr("sed -i '/--extra-cflags=-Werror/d' .github/workflows/scripts/configure-win.sh && "
+           f"TARGET=xtensa-softmmu VERSION=pcbsim-{hash_patch()[:12]} ./.github/workflows/scripts/configure-win.sh", src)
+    log("A compilar (uns minutos)...")
+    correr(f"ninja -C build -j{jobs or os.cpu_count() or 4} install", src)
+    correr("./.github/workflows/scripts/bundle-win-dlls.sh install/qemu/bin", src)
+    feito = src / "install" / "qemu"
+    if not (feito / "bin" / QEMU_EXE).exists():
+        raise QemuError("a compilação terminou, mas não encontrei o qemu-system-xtensa.exe")
+    # Só o executável (e as DLL, se as houver) e as ROM dos chips, como no pacote da Espressif.
+    shutil.rmtree(QEMU_PCBSIM_HOME, ignore_errors=True)
+    shutil.copytree(feito / "bin", QEMU_PCBSIM_HOME / "bin")
+    (QEMU_PCBSIM_HOME / "share" / "qemu").mkdir(parents=True)
+    for rom in (feito / "share" / "qemu").glob("esp*.bin"):
+        shutil.copy2(rom, QEMU_PCBSIM_HOME / "share" / "qemu" / rom.name)
+    exe = QEMU_PCBSIM_HOME / "bin" / QEMU_EXE
+    marca_patch(exe).write_text(hash_patch() + "\n", encoding="utf-8")
     log(f"QEMU com entradas instalado em {exe}")
     return str(exe)
 
