@@ -701,8 +701,8 @@ def _vigia_do_desenho(nome: str = "msedgewebview2.exe", marca: str = "--type=gpu
                 # 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS, 0x80 = HIGH_PRIORITY_CLASS, 0x20 = NORMAL_PRIORITY_CLASS
                 if seguidas[pid] >= 2 and k32.GetPriorityClass(processo) in (0x8000, 0x80) and k32.SetPriorityClass(processo, 0x20):
                     baixados.append(pid)
-                    print(f"Vista 3D: é o processador que a desenha ({nucleos:.1f} núcleos ocupados); "
-                          "deixa de passar à frente da simulação.")
+                    print(f"Vista 3D: o processo que a desenha ocupa {nucleos:.1f} núcleos do processador (não há placa "
+                          "gráfica a desenhar?); passa à prioridade normal, para não atrasar a simulação.")
             finally:
                 k32.CloseHandle(processo)
     return baixados

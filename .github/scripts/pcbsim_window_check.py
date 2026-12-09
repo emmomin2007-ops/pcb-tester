@@ -41,6 +41,7 @@ user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 PROBLEMS = []
 FACTS = {}
+STARTED = []  # every program the scenarios start, so that none outlives its scenario
 CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
 
 
@@ -360,6 +361,24 @@ def led_rhythm(text, led="D1"):
     }
 
 
+def state_of(base):
+    """The window's state in brief; on a machine kept busy by the drawing, the answer may not come."""
+    try:
+        return brief_state(get_json(base + "/estado", timeout=20))
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        return {"no answer within 20 s": repr(error)}
+
+
+def end_leftovers():
+    """Nothing a scenario started may still run when the next one begins: it would take its processors."""
+    for process in STARTED:
+        if process.poll() is None:
+            print(f"ending a program left running (pid {process.pid})", flush=True)
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    STARTED.clear()
+    subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
+
+
 def stop(process, label):
     """Close through the window, as the user does, and see what is left behind."""
     window = main_window(process.pid, wait=5)
@@ -409,39 +428,42 @@ def window_run(label, flash, environment=None, picture=None, must_blink=True):
             [sys.executable, "-m", "pcbsim", "simular", str(blink), "--porta", str(port), "--flash", flash, "--serie"],
             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment,
         )
+        STARTED.append(process)
         started = time.time()
         base = f"http://127.0.0.1:{port}"
-        if wait_for(f"{label}: the project's interface answers", lambda: get_json(base + "/estado"), 150, process):
-            note(f"{label}: seconds until the interface answered", round(time.time() - started, 1))
-            window = main_window(process.pid)
-            if window is None:
-                problem(f"{label}: no window appeared")
-            else:
-                note(f"{label}: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
-            state = wait_for(f"{label}: the simulation is running",
-                             lambda: get_json(base + "/estado").get("fase") == "simular" and get_json(base + "/estado"), 180, process, pause=2)
-            # Let the 3D view draw and the LED blink a few times, and meanwhile follow the drawing process.
-            note(f"{label}: a WebView2 process above normal priority, first and last seen (seconds after the start)",
-                 above_normal_seen(process.pid, started, 15))
-            family = descendants(process.pid)
-            webviews = sum(1 for name in family.values() if name.lower() == "msedgewebview2.exe")
-            note(f"{label}: WebView2 processes of the window", webviews)
-            if not webviews:
-                problem(f"{label}: no WebView2 process, so the window is not the Edge (Chromium) one")
-            note(f"{label}: QEMU running under the window", sum(1 for name in family.values() if name.lower() == "qemu-system-xtensa.exe"))
-            if picture:
-                colours = screenshot(picture)
-                if 0 < colours < 12:
-                    problem(f"{label}: the screenshot looks blank ({colours} colours)")
-            if state:
-                note(f"{label}: state", brief_state(get_json(base + "/estado")))
-                cpu_use(label, process.pid)
-                note(f"{label}: state 5 s later", brief_state(get_json(base + "/estado")))
-                rows = webview_use(label, process.pid)
-            window = main_window(process.pid, wait=5)
-            if window:
-                note(f"{label}: window title while simulating", window["title"])
-        stop(process, label)
+        try:
+            if wait_for(f"{label}: the project's interface answers", lambda: get_json(base + "/estado"), 150, process):
+                note(f"{label}: seconds until the interface answered", round(time.time() - started, 1))
+                window = main_window(process.pid)
+                if window is None:
+                    problem(f"{label}: no window appeared")
+                else:
+                    note(f"{label}: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
+                running = wait_for(f"{label}: the simulation is running",
+                                   lambda: get_json(base + "/estado", timeout=20).get("fase") == "simular", 180, process, pause=2)
+                # Let the 3D view draw and the LED blink a few times, and meanwhile follow the drawing process.
+                note(f"{label}: a WebView2 process above normal priority, first and last seen (seconds after the start)",
+                     above_normal_seen(process.pid, started, 15))
+                family = descendants(process.pid)
+                webviews = sum(1 for name in family.values() if name.lower() == "msedgewebview2.exe")
+                note(f"{label}: WebView2 processes of the window", webviews)
+                if not webviews:
+                    problem(f"{label}: no WebView2 process, so the window is not the Edge (Chromium) one")
+                note(f"{label}: QEMU running under the window", sum(1 for name in family.values() if name.lower() == "qemu-system-xtensa.exe"))
+                if picture:
+                    colours = screenshot(picture)
+                    if 0 < colours < 12:
+                        problem(f"{label}: the screenshot looks blank ({colours} colours)")
+                if running:
+                    note(f"{label}: state", state_of(base))
+                    cpu_use(label, process.pid)
+                    note(f"{label}: state 5 s later", state_of(base))
+                    rows = webview_use(label, process.pid)
+                window = main_window(process.pid, wait=5)
+                if window:
+                    note(f"{label}: window title while simulating", window["title"])
+        finally:
+            stop(process, label)
     text = log_path.read_text(encoding="utf-8", errors="replace")
     events = [line for line in text.splitlines() if line.startswith("[") and "s] " in line]
     note(f"{label}: events printed while the window simulated", len(events))
@@ -504,6 +526,7 @@ def scenario_b(flash):
     if log_file.exists():
         log_file.unlink()
     first = subprocess.Popen([str(pythonw), "-m", "pcbsim.app_win", str(blink_file)], stdin=subprocess.DEVNULL)
+    STARTED.append(first)
     try:
         window = main_window(first.pid, wait=150)
         if window is None:
@@ -514,7 +537,7 @@ def scenario_b(flash):
         if not port:
             return
         base = f"http://127.0.0.1:{port}"
-        state = get_json(base + "/estado")
+        state = get_json(base + "/estado", timeout=20)
         note("B: state after opening blink.pcb_sim", brief_state(state))
         if state.get("fase") != "preparar" or not str(state.get("ficheiro", "")).endswith("blink.pcb_sim"):
             problem("B: the window is not in Prepare on blink.pcb_sim")
@@ -571,14 +594,14 @@ def scenario_b(flash):
                 problem(f"B: {len(consoles)} console window(s) appeared for the programs PCBSim runs")
             if not any(name.lower() == "qemu-system-xtensa.exe" for name in family.values()):
                 problem("B: QEMU is not running under the window")
-            note("B: state while simulating", brief_state(get_json(base + "/estado")))
+            note("B: state while simulating", state_of(base))
             cpu_use("B", first.pid)
-            note("B: state 5 s later", brief_state(get_json(base + "/estado")))
+            note("B: state 5 s later", state_of(base))
             rows = webview_use("B", first.pid)
             if drawing_ahead(rows):
                 problem(f"B: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
-            # On a machine without a graphics card the 3D view is drawn by the processors and leaves little for
-            # QEMU, so the firmware boots slowly here: wait for the LED instead of expecting it at once.
+            # On a machine without a graphics card the processors draw the 3D view and share them with QEMU,
+            # so the firmware may boot more slowly here: wait for the LED instead of expecting it at once.
             started = time.time()
 
             def led_changes():
@@ -590,7 +613,7 @@ def scenario_b(flash):
             note("B: LED changes and simulated time when it was seen blinking, and seconds waited", [blinking, round(time.time() - started, 1)])
             screenshot("window-b-simulating.png")
         else:
-            note("B: state", brief_state(get_json(base + "/estado")))
+            note("B: state", state_of(base))
     finally:
         stop(first, "B")
         if log_file.is_file():
@@ -678,7 +701,7 @@ def main():
 
             problem(f"{scenario.__name__}: {error!r}")
             traceback.print_exc()
-        subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
+        end_leftovers()
     shutil.rmtree(OUT_DIR / "work", ignore_errors=True)
     report = {"problems": PROBLEMS, "facts": FACTS}
     (OUT_DIR / "window-check.json").write_text(json.dumps(report, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
