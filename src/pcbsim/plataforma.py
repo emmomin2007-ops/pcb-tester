@@ -291,8 +291,8 @@ def vigiar(pid: int) -> bool:
         return False
     _SIMULADORES.append(pid)
     del _SIMULADORES[:-16]  # os das simulações anteriores já acabaram
-    if _SIMULACAO_A_FRENTE:
-        _acima_do_normal(pid)
+    if _CLASSE_DA_SIMULACAO is not None:
+        _subir(pid, _CLASSE_DA_SIMULACAO)
     try:
         k32, job = _trabalho()
         # PROCESS_SET_QUOTA | PROCESS_TERMINATE: o que o AssignProcessToJobObject pede
@@ -572,7 +572,9 @@ def cabe_no_ecra(largura: int, altura: int) -> bool:
 
 _VIGIA_DO_DESENHO = False  # já há um vigia a correr neste processo
 _SIMULADORES: list[int] = []  # os processos entregues a `vigiar` (QEMU, Renode)
-_SIMULACAO_A_FRENTE = False  # o processador desenha a vista 3D: a simulação corre à frente do desenho
+_CLASSE_DA_SIMULACAO: int | None = None  # com o processador a desenhar a vista 3D: a classe de prioridade da simulação
+# As classes de prioridade do Windows, da mais baixa à mais alta: IDLE, BELOW_NORMAL, NORMAL, ABOVE_NORMAL, HIGH.
+_CLASSES = (0x40, 0x4000, 0x20, 0x8000, 0x80)
 _SISTEMA = None  # (kernel32, ntdll), preparados na primeira vez
 
 
@@ -610,33 +612,42 @@ def _sistema():
     return _SISTEMA
 
 
-def _acima_do_normal(pid: int | None = None) -> bool:
-    """Põe um processo (sem `pid`, este) na prioridade "acima do normal", se estiver na normal."""
+def _subir(pid: int | None, classe: int) -> bool:
+    """Sobe um processo (sem `pid`, este) para a classe de prioridade `classe`, se estiver abaixo dela."""
     try:
         k32, _ = _sistema()
         processo = k32.GetCurrentProcess() if pid is None else k32.OpenProcess(0x1000 | 0x0200, False, pid)
         if not processo:
             return False
         try:
-            # 0x20 = NORMAL_PRIORITY_CLASS, 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS
-            return k32.GetPriorityClass(processo) == 0x20 and bool(k32.SetPriorityClass(processo, 0x8000))
+            atual = k32.GetPriorityClass(processo)
+            if atual not in _CLASSES or _CLASSES.index(atual) >= _CLASSES.index(classe):
+                return False
+            return bool(k32.SetPriorityClass(processo, classe))
         finally:
             if pid is not None:
                 k32.CloseHandle(processo)
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ValueError):
         return False
 
 
-def _simulacao_a_frente() -> None:
-    """O pcbsim e os simuladores que lançou (e os que lançar) passam à frente do desenho."""
-    global _SIMULACAO_A_FRENTE
-    _SIMULACAO_A_FRENTE = True
-    _acima_do_normal()
+def _classes_com_o_processador_a_desenhar(minha: int) -> tuple[int, int]:
+    """(classe para o processo que desenha, classe para a simulação), a partir da classe com que
+    o pcbsim arrancou: o desenho fica com essa (no máximo a normal) e a simulação um degrau acima."""
+    i = _CLASSES.index(minha) if minha in _CLASSES else 2
+    return _CLASSES[min(i, 2)], _CLASSES[i + 1] if i <= 2 else minha
+
+
+def _simulacao_a_frente(classe: int) -> None:
+    """O pcbsim e os simuladores que lançou (e os que lançar) passam à classe `classe`."""
+    global _CLASSE_DA_SIMULACAO
+    _CLASSE_DA_SIMULACAO = classe
+    _subir(None, classe)
     k32, _ = _sistema()
     meus = set(_descendentes(k32, os.getpid()))  # um pid antigo pode já ser de outro programa
     for pid in list(_SIMULADORES):
         if pid in meus:
-            _acima_do_normal(pid)
+            _subir(pid, classe)
 
 
 def _descendentes(k32, raiz: int, nome: str | None = None) -> list[int]:
@@ -744,11 +755,12 @@ def _vigia_do_desenho(nome: str = "msedgewebview2.exe", marca: str = "--type=gpu
                 seguidas[pid] = seguidas.get(pid, 0) + 1 if _desenha_com_o_processador(nucleos, os.cpu_count() or 1) else 0
                 if seguidas[pid] < 2:
                     continue
-                # 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS, 0x80 = HIGH_PRIORITY_CLASS, 0x20 = NORMAL_PRIORITY_CLASS
-                if k32.GetPriorityClass(processo) in (0x8000, 0x80):
-                    k32.SetPriorityClass(processo, 0x20)
+                para_o_desenho, para_a_simulacao = _classes_com_o_processador_a_desenhar(k32.GetPriorityClass(k32.GetCurrentProcess()))
+                atual = k32.GetPriorityClass(processo)
+                if atual in _CLASSES and _CLASSES.index(atual) > _CLASSES.index(para_o_desenho):
+                    k32.SetPriorityClass(processo, para_o_desenho)
                 baixados.append(pid)
-                _simulacao_a_frente()
+                _simulacao_a_frente(para_a_simulacao)
                 print(f"Vista 3D: o processo que a desenha ocupa {nucleos:.1f} núcleos do processador (não há placa "
                       "gráfica a desenhar?); a simulação passa à frente dele, para não se atrasar.")
             finally:
@@ -766,10 +778,10 @@ def vigiar_o_desenho() -> bool:
 
     Um vigia (uma thread) mede esse processo de dois em dois segundos. Quando ocupa mais de um
     núcleo em duas medições seguidas, é o processador a desenhar: troca as prioridades. O
-    processo que desenha passa à normal; o pcbsim e os simuladores (QEMU, Renode) passam para
-    acima do normal. A vista 3D fica com os núcleos que a simulação não usa. Com placa gráfica
-    nunca chega a isso e nada muda. `PCBSIM_VIGIA_DESENHO=0` desliga-o (testes e comparação).
-    True se o vigia arrancou."""
+    processo que desenha passa à prioridade com que o pcbsim arrancou (a normal); o pcbsim e
+    os simuladores (QEMU, Renode) sobem um degrau (acima do normal). A vista 3D fica com os
+    núcleos que a simulação não usa. Com placa gráfica nunca chega a isso e nada muda.
+    `PCBSIM_VIGIA_DESENHO=0` desliga-o (testes e comparação). True se o vigia arrancou."""
     global _VIGIA_DO_DESENHO
     if os.name != "nt" or _VIGIA_DO_DESENHO or os.environ.get("PCBSIM_VIGIA_DESENHO") == "0":
         return False

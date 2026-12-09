@@ -19,6 +19,7 @@ O que é diferente de um sistema para outro está num só módulo,
 | Programas de linha de comandos lançados pela app | Arrancam sem janela de consola (senão cada um abria uma janela preta) | `plataforma.sem_janelas_de_consola` |
 | Os ficheiros vão para o QEMU e para o Renode pelo caminho deles | Um caminho com letras fora do ASCII (a pasta de um utilizador chamado José) vai por outro caminho para o mesmo ficheiro, só com ASCII: o nome curto do Windows ou uma junção em `%ProgramData%\pcbsim\atalhos`. O QEMU para Windows não abre os outros | `plataforma.caminho_ascii` |
 | Janela: pywebview sobre o WebKit | pywebview sobre o WebView2 (o motor do Edge) | `janela.py` |
+| A vista 3D não tira o processador à simulação | O WebView2 põe o processo que desenha a janela à frente dos outros programas. Sem placa gráfica (máquina virtual, ambiente de trabalho remoto) é o processador que desenha a vista 3D, com os núcleos todos, e o QEMU ficava à espera. Um vigia mede esse processo; se ocupar mais de um núcleo, troca as prioridades: o desenho passa à normal, o pcbsim e o QEMU para acima do normal. Com placa gráfica nada muda | `plataforma.vigiar_o_desenho` |
 | `PCBSim.app` (`app_mac.py`) | `app_win.py`: o ficheiro do Explorador, uma só janela, registo, caixas de mensagem | `app_win.py` |
 | Projetos em `~/Documents/pcbsim-placas` | Na pasta Documentos que o Windows indicar (pode estar no OneDrive ou noutro disco) | `plataforma.documentos` |
 | Registo em `~/Library/Logs/pcbsim/pcbsim.log` | `%LOCALAPPDATA%\pcbsim\Logs\pcbsim.log` | `app_win.py` |
@@ -93,7 +94,8 @@ Dois workflows do GitHub Actions correm em cada alteração, em máquinas Window
   Windows (com o KiCad 9 e com o KiCad 10), com o QEMU, o kicad-cli, o ngspice e o
   Renode a sério; depois, em cada máquina, o `pcbsim simular` do princípio ao fim
   (a lista de eventos tem de ser igual em todas); e, numa máquina Windows, a janela
-  a sério, com capturas de ecrã.
+  a sério, com capturas de ecrã. Essa máquina não tem placa gráfica: a mesma corrida
+  faz-se com e sem o vigia do desenho, para comparar.
 
 Os resultados ficam nas Releases `windows-qemu-latest` e `windows-tests-latest`.
 
@@ -105,6 +107,8 @@ Os resultados ficam nas Releases `windows-qemu-latest` e `windows-tests-latest`.
 - A compilação do firmware é a do PlatformIO e a do arduino-cli, com os limites que
   eles têm no Windows (caminhos muito compridos ou com letras fora do ASCII na pasta do
   utilizador podem falhar nas toolchains).
+- Sem placa gráfica, a vista 3D é desenhada pelo processador e fica com os núcleos que
+  a simulação não usa: a simulação corre ao ritmo certo, a janela é que fica lenta.
 - Sem compilador de C (o GCC do MinGW-w64), a ponte em C do ngspice não se compila e
   o osciloscópio analógico usa o caminho em Python, mais lento; o instalador vai
   trazê-la já compilada.

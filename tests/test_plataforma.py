@@ -140,6 +140,13 @@ def test_o_processador_a_desenhar_o_3d_nota_se_pelos_nucleos_ocupados():
     # Sem ela ocupa os que houver (3,7 de 4 na máquina dos testes da janela).
     assert plataforma._desenha_com_o_processador(3.7, 4) and plataforma._desenha_com_o_processador(1.8, 2)
     assert plataforma._desenha_com_o_processador(0.9, 1) and not plataforma._desenha_com_o_processador(0.5, 1)
+    # O desenho fica com a prioridade com que o pcbsim arrancou (no máximo a normal); a simulação, um degrau acima.
+    ocioso, abaixo, normal, acima, alta = plataforma._CLASSES
+    assert plataforma._classes_com_o_processador_a_desenhar(normal) == (normal, acima)
+    assert plataforma._classes_com_o_processador_a_desenhar(abaixo) == (abaixo, normal)
+    assert plataforma._classes_com_o_processador_a_desenhar(ocioso) == (ocioso, abaixo)
+    assert plataforma._classes_com_o_processador_a_desenhar(acima) == (normal, acima)
+    assert plataforma._classes_com_o_processador_a_desenhar(alta) == (normal, alta)
 
 
 def _vivo(pid: int) -> bool:
@@ -458,7 +465,7 @@ if os.name == "nt":
             return processo
 
         k32, ntdll = plataforma._sistema()
-        normal, acima = 0x20, 0x8000  # NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS
+        acima = 0x8000  # ABOVE_NORMAL_PRIORITY_CLASS
 
         def prioridade(pid):
             processo = k32.OpenProcess(0x1000, False, pid)
@@ -472,22 +479,24 @@ if os.name == "nt":
                     if f" {modo} --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, pid)}
 
         monkeypatch.setattr(plataforma, "_SIMULADORES", [])
-        monkeypatch.setattr(plataforma, "_SIMULACAO_A_FRENTE", False)
+        monkeypatch.setattr(plataforma, "_CLASSE_DA_SIMULACAO", None)
+        # A classe com que este teste corre: a normal num PC; abaixo do normal nas máquinas do GitHub.
+        minha = prioridade(os.getpid())
+        do_desenho, da_simulacao = plataforma._classes_com_o_processador_a_desenhar(minha)
         processos = [lancar("gastar"), lancar("parado"), lancar("simulador", "qemu")]
         try:
             plataforma.vigiar(processos[2].pid)
             assert acima in prioridades("gastar") and acima in prioridades("parado")
-            assert prioridade(os.getpid()) == normal and prioridade(processos[2].pid) == normal
             baixados = plataforma._vigia_do_desenho(nome=Path(sys.executable).name, pausa=0.5, voltas=10)
             assert len(baixados) == 1 and " gastar --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, baixados[0])
-            assert acima not in prioridades("gastar") and normal in prioridades("gastar")
+            assert acima not in prioridades("gastar") and do_desenho in prioridades("gastar")  # o desenho desceu
             assert acima in prioridades("parado")  # quem não gasta o processador fica como estava
-            assert prioridade(os.getpid()) == acima and prioridade(processos[2].pid) == acima
+            assert prioridade(os.getpid()) == da_simulacao and prioridade(processos[2].pid) == da_simulacao
             processos.append(lancar("simulador", "qemu"))  # um QEMU lançado depois também passa à frente
             plataforma.vigiar(processos[3].pid)
-            assert prioridade(processos[3].pid) == acima
+            assert prioridade(processos[3].pid) == da_simulacao
         finally:
-            k32.SetPriorityClass(k32.GetCurrentProcess(), normal)
+            k32.SetPriorityClass(k32.GetCurrentProcess(), minha)
             for processo in processos:
                 processo.kill()
                 processo.wait(timeout=30)

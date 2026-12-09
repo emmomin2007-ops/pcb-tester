@@ -42,6 +42,9 @@ kernel32 = ctypes.windll.kernel32
 PROBLEMS = []
 FACTS = {}
 STARTED = []  # every program the scenarios start, so that none outlives its scenario
+# GitHub's runner starts its steps below normal priority and programs started from there inherit that.
+# A person starts PCBSim from the desktop or a terminal, at normal priority: so do the scenarios with a window.
+AS_A_PERSON = subprocess.NORMAL_PRIORITY_CLASS
 CONSOLE_CLASSES = ("ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow")
 
 
@@ -474,7 +477,7 @@ def window_run(label, flash, environment=None, picture=None, must_blink=True):
     with open(log_path, "wb") as log:
         process = subprocess.Popen(
             [sys.executable, "-m", "pcbsim", "simular", str(blink), "--porta", str(port), "--flash", flash, "--serie"],
-            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment,
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment, creationflags=AS_A_PERSON,
         )
         STARTED.append(process)
         started = time.time()
@@ -531,10 +534,13 @@ def drawing_ahead(rows):
 
 
 def simulation_behind(label, rows):
-    """With the processors drawing the 3D view (more than a core busy), PCBSim and QEMU must be above normal."""
+    """With the processors drawing the 3D view (more than a core busy), PCBSim and QEMU must run ahead of the drawing."""
     busy = [row for row in rows if row[2] > 1.2]
     priorities = FACTS.get(f"{label}: base priority of PCBSim and of its QEMU (8 normal, 10 above normal)") or [None, []]
-    if busy and ((priorities[0] or 0) <= 8 or any((priority or 0) <= 8 for priority in priorities[1])):
+    if not busy:
+        return None
+    drawing = max((row[1] or 0) for row in busy)
+    if (priorities[0] or 0) <= drawing or any((priority or 0) <= drawing for priority in priorities[1]):
         return f"{label}: the processors draw the 3D view {busy}, yet PCBSim and QEMU are not ahead of it: {priorities}"
     return None
 
@@ -584,7 +590,7 @@ def scenario_b(flash):
     log_file = Path(os.environ["LOCALAPPDATA"]) / "pcbsim" / "Logs" / "pcbsim.log"
     if log_file.exists():
         log_file.unlink()
-    first = subprocess.Popen([str(pythonw), "-m", "pcbsim.app_win", str(blink_file)], stdin=subprocess.DEVNULL)
+    first = subprocess.Popen([str(pythonw), "-m", "pcbsim.app_win", str(blink_file)], stdin=subprocess.DEVNULL, creationflags=AS_A_PERSON)
     STARTED.append(first)
     try:
         window = main_window(first.pid, wait=150)
@@ -609,7 +615,8 @@ def scenario_b(flash):
         # A second launch with another file: it must hand the file over and exit.
         started = time.time()
         try:
-            second = subprocess.run([str(pythonw), "-m", "pcbsim.app_win", str(pot_file)], stdin=subprocess.DEVNULL, timeout=90)
+            second = subprocess.run([str(pythonw), "-m", "pcbsim.app_win", str(pot_file)], stdin=subprocess.DEVNULL, timeout=90,
+                                    creationflags=AS_A_PERSON)
             note("B: second launch exit code and seconds", [second.returncode, round(time.time() - started, 1)])
             if second.returncode != 0:
                 problem(f"B: the second launch ended with code {second.returncode}")
@@ -756,6 +763,8 @@ def main():
     note("screen", [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)])
     flash = str(Path(ARGS.flash).resolve())
     versions()
+    own = {pid: priority for pid, _, _, priority in processes()}.get(os.getpid())
+    note("base priority this check runs with (8 is normal; GitHub's runner starts its steps below normal)", own)
     scenarios = ((scenario_a, (flash,)), (scenario_e, (flash,)), (scenario_f, (flash,)), (scenario_b, (flash,)),
                  (scenario_c, ()), (scenario_d, (flash,)))
     for scenario, arguments in scenarios:
