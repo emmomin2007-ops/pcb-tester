@@ -145,6 +145,23 @@ def main():
             image = copy / "flash image.bin"
             shutil.copyfile(flash, image)
             runs[name] = simulate(name, ["--flash", str(image), "--deterministico", "--duracao", "1"], project=copy)
+        if os.name == "nt":
+            # A whole user like that: the profile (so the QEMU in ~/.pcbsim and the temporary files) and the project
+            # are in "Jos\u00e9 \u03a9 Silva". First with Windows' short names when the disk has them, then only with junctions.
+            profile = OUT_DIR / "work" / "Jos\u00e9 \u03a9 Silva"
+            shutil.rmtree(profile, ignore_errors=True)
+            shutil.copytree(Path.home() / ".pcbsim" / "qemu-pcbsim", profile / ".pcbsim" / "qemu-pcbsim")
+            (profile / "Temp").mkdir(parents=True)
+            project = profile / "Documents" / "pcbsim-placas" / "blink"
+            shutil.copytree(ARGS.project, project, ignore=shutil.ignore_patterns(".pcbsim", ".pio"))
+            image = project / "flash image.bin"
+            shutil.copyfile(flash, image)
+            environment = {"USERPROFILE": str(profile), "TEMP": str(profile / "Temp"), "TMP": str(profile / "Temp"),
+                           "PCBSIM_ATALHOS": str(OUT_DIR / "work" / "atalhos")}
+            options = ["--flash", str(image), "--deterministico", "--duracao", "1"]
+            runs["user-with-accents"] = simulate("user-with-accents", options, project=project, extra_env=environment)
+            runs["user-with-accents-junctions"] = simulate(
+                "user-with-accents-junctions", options, project=project, extra_env=dict(environment, PCBSIM_CAMINHOS="juncao"))
     else:
         report["flash_sha256"] = None
         print("no reference firmware image: only the build is checked", flush=True)
@@ -163,8 +180,7 @@ def main():
 
     (OUT_DIR / f"end-to-end-{ARGS.label}.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
     shutil.rmtree(OUT_DIR / "work", ignore_errors=True)
-    # The Greek folder is a known limit of QEMU on Windows (it gets its arguments in the system code page): reported, not required.
-    failed = [name for name, run in report["runs"].items() if (run["exit_code"] != 0 or not run["peripheral_events"]) and name != "path-with-greek"]
+    failed = [name for name, run in report["runs"].items() if run["exit_code"] != 0 or not run["peripheral_events"]]
     print("runs that failed or showed no LED change:", failed or "none", flush=True)
     return 1 if failed else 0
 

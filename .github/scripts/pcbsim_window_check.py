@@ -421,6 +421,17 @@ def scenario_b(flash):
             note("B: state while simulating", brief_state(get_json(base + "/estado")))
             cpu_use("B", first.pid)
             note("B: state 5 s later", brief_state(get_json(base + "/estado")))
+            # On a machine without a graphics card the 3D view is drawn by the processors and leaves little for
+            # QEMU, so the firmware boots slowly here: wait for the LED instead of expecting it at once.
+            started = time.time()
+
+            def led_changes():
+                state = get_json(base + "/estado")
+                changes = max((item.get("transicoes") or 0) for item in state.get("perifericos", []) if isinstance(item, dict))
+                return changes >= 2 and [changes, state.get("tempo")]
+
+            blinking = wait_for("B: the LED blinks in the window", led_changes, 240, first, pause=3)
+            note("B: LED changes and simulated time when it was seen blinking, and seconds waited", [blinking, round(time.time() - started, 1)])
             screenshot("window-b-simulating.png")
         else:
             note("B: state", brief_state(get_json(base + "/estado")))

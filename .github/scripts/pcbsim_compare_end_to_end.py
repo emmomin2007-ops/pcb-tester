@@ -15,7 +15,8 @@ ARGS = parser.parse_args()
 
 LABELS = ("linux", "linux-tcp", "windows", "windows-kicad10")
 RUNS = ("deterministic", "deterministic-again", "deterministic-stderr-trace", "default", "default-stderr-trace", "real-time",
-        "path-with-accents", "path-with-greek", "built-here")
+        "path-with-accents", "path-with-greek", "user-with-accents", "user-with-accents-junctions", "built-here")
+SHORT_RUNS = ("path-with-accents", "path-with-greek", "user-with-accents", "user-with-accents-junctions")
 
 
 def load(name):
@@ -60,6 +61,14 @@ def main():
             verdicts[f"{label}_trace_paths_same_events"] = same
             lines.append(f"- {label}: register trace through the named pipe {new['wall_seconds']} s, through stderr (the old way) "
                          f"{old['wall_seconds']} s for the same simulated time; events {'identical' if same else 'DIFFERENT'}.")
+    # Folders with spaces, accents and Greek letters (and on Windows a whole user profile like that): the
+    # one-second deterministic runs must all work and give the same events.
+    short = {f"{label} {name}": reports[label]["runs"][name] for label in present for name in SHORT_RUNS if name in reports[label]["runs"]}
+    short_ok = bool(short) and all(run["exit_code"] == 0 and run["peripheral_events"] for run in short.values())
+    short_same = len({run["events_sha256"] for run in short.values()}) == 1
+    verdicts["folders_with_accents_work_everywhere"] = short_ok and short_same
+    lines.append(f"- Folders with spaces, accents and Greek letters ({len(short)} runs on {len(present)} machines): "
+                 + ("**all work and give the same events**" if short_ok and short_same else "NOT all working (see the table)") + ".")
     built = {label: reports[label]["runs"].get("built-here") for label in present if reports[label]["runs"].get("built-here")}
     for label, run in built.items():
         reference = reports[label]["runs"].get("deterministic", {})

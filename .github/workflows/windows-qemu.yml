@@ -29,7 +29,7 @@ concurrency:
 
 env:
   RECIPE: "1"  # Linux build: raise this number to force a rebuild when its build steps change
-  RECIPE_WIN: "2"  # Windows build: the same, for the Windows steps (2: built by PCBSim's own code)
+  RECIPE_WIN: "3"  # Windows build: the same, for the Windows steps (3: built by PCBSim's own code, only the program PCBSim runs)
   RELEASE_TAG: windows-qemu-latest
 
 jobs:

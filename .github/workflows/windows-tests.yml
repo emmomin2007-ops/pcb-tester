@@ -35,7 +35,7 @@ concurrency:
 
 env:
   RECIPE: "1"  # same numbers as in windows-qemu.yml, so the QEMU builds saved there are reused
-  RECIPE_WIN: "2"
+  RECIPE_WIN: "3"
   RELEASE_TAG: windows-tests-latest
   RENODE_VERSION: "1.17.1"  # the version upstream tested on the Mac
 
@@ -279,6 +279,7 @@ jobs:
           key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
           # An earlier build of the same QEMU tag and the same patch is the same program.
           restore-keys: |
+            pcbsim-qemu-win-2-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
             pcbsim-qemu-win-1-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
       - name: Get the Windows QEMU from the release when no build was saved
@@ -443,6 +444,7 @@ jobs:
           key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
           # An earlier build of the same QEMU tag and the same patch is the same program.
           restore-keys: |
+            pcbsim-qemu-win-2-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
             pcbsim-qemu-win-1-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
 
       - name: Get the Windows QEMU from the release when no build was saved
