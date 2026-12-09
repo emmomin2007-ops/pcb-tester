@@ -246,11 +246,15 @@ def capture(command, timeout=120):
 
 
 def describe_tools():
-    names = ("PCBSIM_QEMU", "PCBSIM_QEMU_ENTRADAS", "PCBSIM_KICAD_CLI", "PCBSIM_NGSPICE", "PCBSIM_NGSPICE_CM", "PCBSIM_PIO", "CC")
+    names = ("PCBSIM_QEMU", "PCBSIM_QEMU_ENTRADAS", "PCBSIM_KICAD_CLI", "PCBSIM_NGSPICE", "PCBSIM_NGSPICE_CM", "PCBSIM_PIO",
+             "PCBSIM_RENODE", "PCBSIM_RENODE_ELF", "PCBSIM_LIGACAO", "CC")
     tools = {"environment": {name: os.environ.get(name) for name in names}}
     if os.environ.get("PCBSIM_QEMU_ENTRADAS"):
         tools["qemu_version"] = capture([os.environ["PCBSIM_QEMU_ENTRADAS"], "--version"])[1].splitlines()[:1]
-    kicad_cli = os.environ.get("PCBSIM_KICAD_CLI") or "kicad-cli"
+    # The kicad-cli that PCBSim itself finds (on Windows it is not on the PATH).
+    found = capture([sys.executable, "-c", "from pcbsim import kicad; print(kicad.find_kicad_cli() or '')"])[1].strip().splitlines()[-1:]
+    kicad_cli = found[0] if found and found[0] else "kicad-cli"
+    tools["kicad_cli"] = kicad_cli
     tools["kicad_cli_version"] = capture([kicad_cli, "version"])[1][:200]
     tools["ngspice"] = capture(
         [sys.executable, "-c", "from pcbsim import spice; s = spice.Ngspice.carregar(); print(s.versao, '| bridge:', 'yes' if s.ponte is not None else 'no')"]

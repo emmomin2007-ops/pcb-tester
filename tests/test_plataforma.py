@@ -1,18 +1,22 @@
-"""Ligações ao QEMU, vigia dos processos e nomes por sistema operativo (plataforma.py).
+"""O que muda com o sistema operativo (plataforma.py): ligações ao QEMU e o registo dele,
+vigia dos processos, texto em UTF-8, programas instalados e pastas.
 
-Os testes dos sockets unix só existem onde os há, e o do job object só no Windows: cada
+Os testes dos sockets unix só existem onde os há, e os do Windows só no Windows: cada
 sistema corre os que lhe dizem respeito, sem testes saltados.
 """
 
+import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
-from pcbsim import plataforma
+from pcbsim import firmware, kicad, plataforma, servidor_mcp
 
 TEM_UNIX = hasattr(socket, "AF_UNIX")
 
@@ -170,3 +174,231 @@ else:
 
 def test_vigiar_um_processo_que_nao_existe_nao_levanta_erro():
     assert plataforma.vigiar(0x7FFFFFF0) is False
+
+
+# --- o registo do QEMU ----------------------------------------------------------------------
+
+# Faz de QEMU: escreve o registo onde o -D manda (sem -D, no stderr), e um erro no stderr.
+_QEMU_A_FINGIR = (
+    "import sys\n"
+    "f = open(sys.argv[sys.argv.index('-D') + 1], 'w') if '-D' in sys.argv else sys.stderr\n"
+    "for i in range(3):\n"
+    "    f.write(f\"memory_region_ops_write cpu 0 addr 0x{i} value 0x1 size 4 name 'esp32.gpio'\\n\")\n"
+    "    f.flush()\n"
+    "f.write('pcbsim-passo 1 1000000\\n')\n"
+    "f.flush()\n"
+    "print('erro do qemu', file=sys.stderr, flush=True)\n"
+)
+_RASTO = [f"memory_region_ops_write cpu 0 addr 0x{i} value 0x1 size 4 name 'esp32.gpio'\n" for i in range(3)] + ["pcbsim-passo 1 1000000\n"]
+
+
+def _qemu_a_fingir(registo):
+    return subprocess.Popen([sys.executable, "-c", _QEMU_A_FINGIR, *registo.args()], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+
+
+if os.name == "nt":
+
+    def test_registo_no_windows_vem_por_um_pipe_com_nome(monkeypatch):
+        monkeypatch.delenv("PCBSIM_REGISTO", raising=False)
+        r = plataforma.Registo()
+        assert r.separado and r.nome.startswith("\\\\.\\pipe\\pcbsim-registo-") and r.args() == ["-D", r.nome]
+        proc = _qemu_a_fingir(r)
+        try:
+            linhas = r.linhas(proc)
+            assert linhas is not proc.stderr
+            assert list(linhas) == _RASTO  # as mesmas linhas, pela mesma ordem, até o QEMU fechar
+            linhas.close()
+            assert proc.stderr.read() == "erro do qemu\n"  # o stderr fica só com os erros
+        finally:
+            proc.wait(10)
+            r.fechar()
+
+    def test_registo_no_windows_pelo_stderr_a_pedido(monkeypatch):
+        monkeypatch.setenv("PCBSIM_REGISTO", "stderr")
+        r = plataforma.Registo()
+        assert not r.separado and r.args() == []
+        proc = _qemu_a_fingir(r)
+        try:
+            assert r.linhas(proc) is proc.stderr and list(proc.stderr) == _RASTO + ["erro do qemu\n"]
+        finally:
+            proc.wait(10)
+
+    def test_registo_que_ninguem_leu_fecha_se():
+        r = plataforma.Registo()
+        r.fechar()
+        r.fechar()
+        with pytest.raises(OSError):
+            open(r.nome, "w")  # o pipe já não existe
+
+else:
+
+    def test_registo_fora_do_windows_e_o_stderr(monkeypatch):
+        monkeypatch.delenv("PCBSIM_REGISTO", raising=False)
+        r = plataforma.Registo()
+        assert not r.separado and r.nome is None and r.args() == []
+        proc = _qemu_a_fingir(r)
+        try:
+            assert r.linhas(proc) is proc.stderr and list(proc.stderr) == _RASTO + ["erro do qemu\n"]
+        finally:
+            proc.wait(10)
+            r.fechar()
+
+
+# --- texto: UTF-8 também quando a saída vai para outro programa -------------------------------
+
+
+def _como_um_utilizador() -> dict:
+    """O ambiente de quem não mexeu no Python: sem modo UTF-8 nem codificação escolhida."""
+    amb = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    amb["PYTHONUTF8"] = "0"
+    return amb
+
+
+def test_mcp_por_stdio_e_utf8_e_cada_mensagem_acaba_em_lf():
+    # No Windows o stdin vinha na página de códigos do sistema (um "Á" em UTF-8 deitava o servidor
+    # abaixo) e cada resposta acabava em \r\n.
+    pedidos = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": servidor_mcp.VERSOES[0], "capabilities": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "inspecionar_placa", "arguments": {"projeto": "/não/existe/Ángela Ω"}}},
+    ]
+    entrada = "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in pedidos).encode("utf-8")
+    r = subprocess.run([sys.executable, "-m", "pcbsim", "mcp"], input=entrada, capture_output=True, env=_como_um_utilizador(), timeout=120)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+    assert b"\r" not in r.stdout
+    respostas = [json.loads(linha) for linha in r.stdout.decode("utf-8").splitlines()]
+    assert [m["id"] for m in respostas] == [1, 2] and respostas[0]["result"]["serverInfo"]["name"] == "pcbsim"
+    assert respostas[1]["result"]["isError"] and "Ángela Ω" in respostas[1]["result"]["content"][0]["text"]
+
+
+def test_saida_para_outro_programa_e_utf8():
+    r = subprocess.run([sys.executable, "-m", "pcbsim", "--help"], capture_output=True, env=_como_um_utilizador(), timeout=120)
+    assert r.returncode == 0 and "lê um esquemático" in r.stdout.decode("utf-8")
+
+
+# --- programas instalados e pastas --------------------------------------------------------------
+
+
+def test_documentos_e_o_espaco_de_trabalho(monkeypatch):
+    from pcbsim import espaco
+
+    d = plataforma.documentos()
+    assert d.is_absolute()
+    if os.name == "nt":
+        assert d.is_dir()  # a que o Windows diz (pode estar no OneDrive ou noutro disco)
+    else:
+        assert d == Path.home() / "Documents"
+    monkeypatch.delenv("PCBSIM_ESPACO")
+    assert espaco.raiz() == d / "pcbsim-placas"
+
+
+def test_kicad_7_poe_a_datasheet_fora_dos_campos(tmp_path):
+    # Netlist como a do kicad-cli do KiCad 7: (datasheet ...) ao lado dos (fields), não dentro.
+    from pcbsim import componentes
+
+    net = tmp_path / "placa.net"
+    net.write_text(
+        '(export (version "E")\n'
+        ' (components\n'
+        '  (comp (ref "Q1") (value "BC547A") (footprint "Package_TO_SOT_THT:TO-92_Inline") (datasheet "https://exemplo.pt/bc547.pdf")\n'
+        '   (libsource (lib "Transistor_BJT") (part "BC547") (description "NPN")))\n'
+        '  (comp (ref "U1") (value "LM358") (datasheet "https://exemplo.pt/de-fora.pdf")\n'
+        '   (fields (field (name "Datasheet") "https://exemplo.pt/dos-campos.pdf"))\n'
+        '   (libsource (lib "Amplifier_Operational") (part "LM358")))\n'
+        '  (comp (ref "R1") (value "10k") (datasheet "~") (libsource (lib "Device") (part "R"))))\n'
+        ' (nets))\n', encoding="utf-8")
+    nl = kicad.parse_netlist_file(net)
+    assert nl.components["Q1"].fields["Datasheet"] == "https://exemplo.pt/bc547.pdf"
+    assert nl.components["U1"].fields["Datasheet"] == "https://exemplo.pt/dos-campos.pdf"  # os campos ganham
+    assert componentes.dados_de(nl.components["Q1"]).url == "https://exemplo.pt/bc547.pdf"
+    assert componentes.dados_de(nl.components["R1"]) is None  # "~" continua a ser nada
+
+
+if os.name == "nt":
+
+    def _programas(tmp_path, monkeypatch, *ficheiros):
+        """Pastas de programas a fingir, com estes ficheiros lá dentro."""
+        raizes = {"ProgramW6432": tmp_path / "Program Files", "ProgramFiles": tmp_path / "Program Files",
+                  "ProgramFiles(x86)": tmp_path / "Program Files (x86)", "LOCALAPPDATA": tmp_path / "Local"}
+        for var, pasta in raizes.items():
+            monkeypatch.setenv(var, str(pasta))
+        for f in ficheiros:
+            (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / f).write_bytes(b"")
+        return tmp_path
+
+    def test_no_windows_encontra_o_que_os_instaladores_instalam(tmp_path, monkeypatch):
+        t = _programas(tmp_path, monkeypatch, "Program Files/KiCad/9.0/bin/kicad-cli.exe", "Program Files/KiCad/9.0/bin/ngspice.dll",
+                       "Local/Programs/KiCad/10.0/bin/kicad-cli.exe", "Program Files/KiCad/8.0/bin/outra.exe",
+                       "Program Files/Renode/bin/Renode.exe", "Local/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe")
+        assert plataforma.pastas_de_programas() == [t / "Program Files", t / "Program Files (x86)", t / "Local" / "Programs"]
+        # a versão mais nova primeiro (10.0 antes de 9.0), esteja instalada para todos ou só para este utilizador
+        assert plataforma.procurar("KiCad/*/bin/kicad-cli.exe") == [
+            str(t / "Local" / "Programs" / "KiCad" / "10.0" / "bin" / "kicad-cli.exe"), str(t / "Program Files" / "KiCad" / "9.0" / "bin" / "kicad-cli.exe")]
+        assert plataforma.procurar("Nada/*.exe") == []
+        for var in ("PCBSIM_KICAD_CLI", "PCBSIM_NGSPICE", "PCBSIM_RENODE", "RENODE", "PCBSIM_ARDUINO_CLI"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr(shutil, "which", lambda nome, *a, **k: None)  # nada no PATH
+        from pcbsim import renode, spice
+
+        assert kicad.find_kicad_cli() == str(t / "Local" / "Programs" / "KiCad" / "10.0" / "bin" / "kicad-cli.exe")
+        assert t / "Program Files" / "KiCad" / "9.0" / "bin" / "ngspice.dll" in spice.candidatos()
+        assert renode.encontrar() == [str(t / "Program Files" / "Renode" / "bin" / "Renode.exe")]
+        assert firmware.find_arduino_cli().endswith("arduino-cli.exe")
+
+    def test_no_windows_o_pio_esta_em_scripts(tmp_path, monkeypatch):
+        (tmp_path / "Scripts").mkdir()
+        (tmp_path / "Scripts" / "pio.exe").write_bytes(b"")
+        monkeypatch.delenv("PCBSIM_PIO", raising=False)
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "python.exe"))
+        assert firmware.find_pio() == str(tmp_path / "Scripts" / "pio.exe")
+
+    def test_no_windows_o_servidor_mcp_arranca_com_o_python_de_consola(tmp_path, monkeypatch):
+        for nome in ("python.exe", "pythonw.exe"):
+            (tmp_path / nome).write_bytes(b"")
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "pythonw.exe"))  # a app com janela
+        assert plataforma.python_de_consola() == str(tmp_path / "python.exe")
+        assert servidor_mcp.comando() == {"command": str(tmp_path / "python.exe"), "args": ["-m", "pcbsim", "mcp"]}
+
+    def test_no_windows_mostra_o_ficheiro_no_explorador(monkeypatch):
+        pedidos = []
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: pedidos.append(cmd))
+        assert plataforma.mostrar_no_gestor("C:/Os meus projetos/placa.pcb_sim") is True
+        assert pedidos == ['explorer.exe /select,"C:\\Os meus projetos\\placa.pcb_sim"']
+
+    def test_no_windows_sem_consola_os_programas_nao_abrem_janelas():
+        # Um pcbsim sem consola (como a app) lança um programa de linha de comandos, que diz se
+        # ficou com uma janela de consola à vista.
+        neto = "import ctypes; j = ctypes.windll.kernel32.GetConsoleWindow(); print(int(bool(j and ctypes.windll.user32.IsWindowVisible(j))))"
+        filho = (
+            "import subprocess, sys\n"
+            "from pcbsim import plataforma\n"
+            "plataforma.sem_janelas_de_consola()\n"
+            "plataforma.sem_janelas_de_consola()\n"  # chamar duas vezes não muda nada
+            f"r = subprocess.run([sys.executable, '-c', {neto!r}], capture_output=True, text=True)\n"
+            "print(r.stdout.strip() or r.stderr, int(getattr(subprocess.Popen, '_pcbsim_sem_janela', False)))\n"
+        )
+        r = subprocess.run([sys.executable, "-c", filho], capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS)
+        assert r.stdout.split() == ["0", "1"], r.stdout + r.stderr
+
+    def test_no_windows_a_janela_precisa_do_webview2_e_de_caber_no_ecra():
+        assert plataforma.tem_webview2() in (True, False)
+        assert plataforma.cabe_no_ecra(1, 1) and not plataforma.cabe_no_ecra(100_000, 100_000)
+
+else:
+
+    def test_fora_do_windows_nao_ha_pastas_de_programas_nem_janelas_a_esconder(monkeypatch):
+        assert plataforma.pastas_de_programas() == [] and plataforma.procurar("KiCad/*/bin/kicad-cli.exe") == []
+        assert plataforma.python_de_consola() == sys.executable
+        assert plataforma.tem_webview2() and plataforma.cabe_no_ecra(100_000, 100_000)
+        antes = subprocess.Popen.__init__
+        plataforma.sem_janelas_de_consola()
+        plataforma.saida_utf8()
+        assert subprocess.Popen.__init__ is antes
+        pedidos = []
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **k: pedidos.append(cmd))
+        if sys.platform == "darwin":
+            assert plataforma.mostrar_no_gestor("/tmp/placa.pcb_sim") is True and pedidos == [["open", "-R", "/tmp/placa.pcb_sim"]]
+        else:
+            assert plataforma.mostrar_no_gestor("/tmp/placa.pcb_sim") is False and pedidos == []
