@@ -52,6 +52,9 @@ LONG_LOOK_STEPS = 3000
 FREE_RUN_SECONDS = 5
 FIRMWARE_STEP_NS = 5_000_000
 FIRMWARE_STEPS = 800
+FIRMWARE_BOOT_CAP_STEPS = 12000
+FIRMWARE_AFTER_BOOT_STEPS = 400
+FIRMWARE_MARKER = b"blink: arranque"
 PATCH_TYPES = [
     "pcbsim-relogio",
     "pcbsim-ssd1306",
@@ -215,9 +218,11 @@ def connect_with_retry(port, process, timeout=30.0):
 class QemuSession:
     """One QEMU process started the way PCBSim starts it, with TCP instead of UNIX sockets."""
 
-    def __init__(self, exe, family, *, icount=False, flash=None, name="session"):
+    def __init__(self, exe, family, *, icount=False, flash=None, name="session", trace=True, marker=None):
         self.family = family
         self.icount = icount
+        self.marker = marker
+        self.marker_step = None
         machine, self.gpio_type, timer_type = pcbsim_qemu.MAQUINAS[family]
         folder = WORK_DIR / f"{name}-{time.monotonic_ns()}"
         folder.mkdir(parents=True)
@@ -244,7 +249,7 @@ class QemuSession:
             "-drive", f"file={flash_path.as_posix()},if=mtd,format=raw",
             *efuse_arguments,
             "-global", f"driver={timer_type},property=wdt_disable,value=true",
-            "-trace", "memory_region_ops_write",
+            *(["-trace", "memory_region_ops_write"] if trace else []),
             *(["-icount", "shift=2,sleep=off"] if icount else []),
             "-S",
             "-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off",
@@ -330,6 +335,8 @@ class QemuSession:
             self.serial_bytes += len(chunk)
             if len(self.serial_data) < 20000:
                 self.serial_data.extend(chunk[: 20000 - len(self.serial_data)])
+            if self.marker and self.marker_step is None and self.marker in self.serial_data:
+                self.marker_step = len(self.steps) + 1
 
     def properties(self, path):
         try:
@@ -421,6 +428,7 @@ class QemuSession:
             "serial_digest": self.serial_hash.hexdigest(),
             "serial_preview": self.serial_text()[:600],
             "first_serial_step": self.first_serial_step,
+            "marker_step": self.marker_step,
             "gpio_events": len(events),
             "gpio_digest": hashlib.sha256(json.dumps(events).encode()).hexdigest(),
             "gpio_first_events": events[:40],
@@ -595,38 +603,100 @@ def free_run_look(exe, exe_label, family):
 
 
 def firmware_session(icount):
-    """A real firmware image (examples/blink) on classic ESP32, in the 5 ms steps PCBSim uses for it."""
+    """A real firmware image (examples/blink) on classic ESP32, in the 5 ms steps PCBSim uses for it.
+
+    Deterministic mode runs a fixed number of steps, so that runs can be compared exactly.
+    Default mode runs until the firmware prints its start message, then two more seconds:
+    how much firmware fits into each virtual millisecond depends there on the speed of the host.
+    """
     name = f"esp32 blink firmware, {'deterministic' if icount else 'default'} mode"
     result = {"name": name, "family": "esp32", "icount": icount, "kind": "firmware", "completed_steps": 0}
     session = None
     try:
-        session = QemuSession(QEMU_EXE, "esp32", icount=icount, flash=FIRMWARE_IMAGE, name=f"fw-{'icount' if icount else 'default'}")
+        session = QemuSession(
+            QEMU_EXE, "esp32", icount=icount, flash=FIRMWARE_IMAGE, marker=FIRMWARE_MARKER,
+            name=f"fw-{'icount' if icount else 'default'}",
+        )
         session.start_stepping(FIRMWARE_STEP_NS)
         started = time.perf_counter()
-        session.step(FIRMWARE_STEPS)
+        if icount:
+            requested = FIRMWARE_STEPS
+            session.step(FIRMWARE_STEPS)
+        else:
+            session.step(FIRMWARE_BOOT_CAP_STEPS, stop_when=lambda: session.marker_step is not None)
+            requested = len(session.steps)
+            if session.marker_step is not None:
+                requested += FIRMWARE_AFTER_BOOT_STEPS
+                session.step(FIRMWARE_AFTER_BOOT_STEPS)
         elapsed = time.perf_counter() - started
         session.settle_serial()
         result.update(session.summary(elapsed, FIRMWARE_STEP_NS))
         text = session.serial_text()
         led_levels = [level for _, gpio, level in session.gpio_events if gpio == 2]
         led_changes = sum(1 for earlier, later in zip(led_levels, led_levels[1:]) if earlier != later)
+        boot_ms = session.marker_step * FIRMWARE_STEP_NS / 1e6 if session.marker_step else None
+        virtual_seconds = len(session.steps) * FIRMWARE_STEP_NS / 1e9
+        result["boot_virtual_ms"] = boot_ms
         result["led_gpio2_changes"] = led_changes
         result["led_gpio2_events"] = [event for event in session.gpio_events if event[1] == 2][:12]
         result["serial_lines"] = [line for line in text.replace("\r", "").split("\n") if "LED" in line or "blink" in line][:8]
         record(
-            f"{name}: ran {FIRMWARE_STEPS} steps of 5 ms",
-            result["completed_steps"] >= FIRMWARE_STEPS,
-            f"{result['completed_steps']} steps in {elapsed:.1f} s",
+            f"{name}: step clock ran every requested step",
+            result["completed_steps"] >= requested,
+            f"{result['completed_steps']} of {requested} steps of 5 ms in {elapsed:.1f} s of real time",
         )
-        record(f"{name}: firmware boots and prints its start message", "blink: arranque" in text, result["serial_lines"][:3])
+        record(
+            f"{name}: firmware boots and prints its start message",
+            session.marker_step is not None,
+            f"start message after {boot_ms:.0f} ms of virtual time; {result['serial_lines'][:2]}"
+            if boot_ms is not None
+            else f"not seen in {virtual_seconds:.0f} s of virtual time",
+        )
         record(
             f"{name}: LED pin GPIO2 toggles",
             led_changes >= 2,
-            f"{led_changes} level changes; first events (step, pin, level): {result['led_gpio2_events'][:6]}",
+            f"{led_changes} level changes in {virtual_seconds:.1f} s of virtual time; "
+            f"first events (step, pin, level): {result['led_gpio2_events'][:6]}",
         )
     except Exception as error:
         tail = session.other[-6:] if session else []
         record(f"{name}: session completed", False, f"{error!r}; QEMU said: {tail}")
+        traceback.print_exc()
+    finally:
+        if session is not None:
+            session.close()
+    return result
+
+
+def firmware_no_trace_look():
+    """Diagnostic only: the same firmware in default mode with the register-write trace switched off.
+
+    PCBSim always uses the trace (it is how the outputs of classic ESP32 are read). This run
+    shows how much of the boot time, counted in virtual time, the trace costs on this platform.
+    """
+    name = "esp32 blink firmware, default mode, register trace off"
+    result = {"name": name, "family": "esp32", "icount": False, "kind": "firmware-no-trace"}
+    session = None
+    try:
+        session = QemuSession(
+            QEMU_EXE, "esp32", flash=FIRMWARE_IMAGE, marker=FIRMWARE_MARKER, trace=False, name="fw-notrace"
+        )
+        session.start_stepping(FIRMWARE_STEP_NS)
+        started = time.perf_counter()
+        session.step(FIRMWARE_BOOT_CAP_STEPS, stop_when=lambda: session.marker_step is not None)
+        elapsed = time.perf_counter() - started
+        session.settle_serial()
+        result.update(session.summary(elapsed, FIRMWARE_STEP_NS))
+        boot_ms = session.marker_step * FIRMWARE_STEP_NS / 1e6 if session.marker_step else None
+        result["boot_virtual_ms"] = boot_ms
+        record(
+            f"{name}: firmware prints its start message",
+            session.marker_step is not None,
+            f"after {boot_ms} ms of virtual time, {elapsed:.1f} s of real time",
+            required=False,
+        )
+    except Exception as error:
+        record(f"{name}: session completed", False, repr(error), required=False)
         traceback.print_exc()
     finally:
         if session is not None:
@@ -729,6 +799,7 @@ def main():
                     "identical" if same else f"differs in {differing}",
                     required=False,
                 )
+                looks.append(firmware_no_trace_look())
     except Exception as error:
         record("check script completed", False, repr(error))
         traceback.print_exc()

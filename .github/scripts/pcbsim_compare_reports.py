@@ -96,7 +96,16 @@ fw_default_l, fw_default_w = firmware(linux, False), firmware(windows, False)
 fw_det_l, fw_det_w = firmware(linux, True), firmware(windows, True)
 row("firmware image sha256", short((linux or {}).get("firmware_image_sha256")), short((windows or {}).get("firmware_image_sha256")))
 row("blink firmware, default: start message printed", check_passed(linux, "default mode: firmware boots"), check_passed(windows, "default mode: firmware boots"))
-row("blink firmware, default: LED pin changes in 4 s", fw_default_l.get("led_gpio2_changes"), fw_default_w.get("led_gpio2_changes"), compare=False)
+row("blink firmware, default: start message after (ms of virtual time)", fw_default_l.get("boot_virtual_ms"), fw_default_w.get("boot_virtual_ms"), compare=False)
+row("blink firmware, default: LED pin changes in the 2 s after the start message", fw_default_l.get("led_gpio2_changes"), fw_default_w.get("led_gpio2_changes"), compare=False)
+no_trace = "esp32 blink firmware, default mode, register trace off"
+row(
+    "blink firmware, default, register trace off: start message after (ms of virtual time)",
+    look(linux, no_trace).get("boot_virtual_ms"),
+    look(windows, no_trace).get("boot_virtual_ms"),
+    compare=False,
+)
+row("blink firmware, deterministic: start message after (ms of virtual time)", fw_det_l.get("boot_virtual_ms"), fw_det_w.get("boot_virtual_ms"))
 row("blink firmware, deterministic: LED pin changes in 4 s", fw_det_l.get("led_gpio2_changes"), fw_det_w.get("led_gpio2_changes"))
 row("blink firmware, deterministic: LED events (step, pin, level)", fw_det_l.get("led_gpio2_events", [])[:5], fw_det_w.get("led_gpio2_events", [])[:5])
 row("blink firmware, deterministic: register writes", fw_det_l.get("trace_lines"), fw_det_w.get("trace_lines"))
@@ -165,6 +174,20 @@ else:
         "ESP32-S3 with an empty flash in deterministic mode: "
         + ("identical register-write record on Linux and Windows." if s3_same else "register-write record differs between Linux and Windows.")
     )
+    boot_linux, boot_windows = fw_default_l.get("boot_virtual_ms"), fw_default_w.get("boot_virtual_ms")
+    if boot_linux and boot_windows:
+        conclusions.append(
+            f"Q4 default mode speed: the firmware's start message comes after {boot_linux:.0f} ms of virtual time on Linux and "
+            f"{boot_windows:.0f} ms on Windows ({boot_windows / boot_linux:.1f} times as long). With the register trace off: "
+            f"{look(linux, no_trace).get('boot_virtual_ms')} ms on Linux, {look(windows, no_trace).get('boot_virtual_ms')} ms on Windows. "
+            f"Deterministic mode: {fw_det_l.get('boot_virtual_ms')} ms on Linux, {fw_det_w.get('boot_virtual_ms')} ms on Windows."
+        )
+    elif boot_windows:
+        conclusions.append(
+            f"Q4 default mode speed: on Windows the firmware's start message comes after {boot_windows:.0f} ms of virtual time "
+            f"({look(windows, no_trace).get('boot_virtual_ms')} ms with the register trace off, {fw_det_w.get('boot_virtual_ms')} ms in deterministic mode). "
+            "No Linux figure to compare with."
+        )
 
 lines = [
     "# Classic ESP32 check: Linux reference versus native Windows",

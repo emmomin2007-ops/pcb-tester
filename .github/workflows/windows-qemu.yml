@@ -93,7 +93,8 @@ jobs:
   linux:
     name: Linux reference (PCBSim's own QEMU build)
     needs: firmware
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04: its compiler is of the same generation as this QEMU version (the newest Ubuntu is too new for it).
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Check out PCBSim
@@ -107,8 +108,8 @@ jobs:
       - name: Libraries for building and running QEMU
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q ninja-build pkg-config zlib1g-dev libglib2.0-dev libpixman-1-dev \
-            libgcrypt20-dev libslirp-dev libsdl2-2.0-0 libslirp0
+          sudo apt-get install -y -q --no-install-recommends build-essential git wget ninja-build pkg-config \
+            zlib1g-dev libglib2.0-dev libpixman-1-dev libgcrypt20-dev libslirp-dev libsdl2-dev libsdl2-2.0-0 libslirp0
 
       - name: Read the pinned QEMU tag and the patch hash
         id: pin
@@ -133,7 +134,21 @@ jobs:
 
       - name: Build the patched QEMU the way PCBSim does it
         if: steps.cache.outputs.cache-hit != 'true'
-        run: pcbsim instalar-qemu --compilar
+        run: |
+          mkdir -p report-linux
+          set +e
+          pcbsim instalar-qemu --compilar > build-linux-full.log 2>&1
+          CODE=$?
+          set -e
+          tail -n 300 build-linux-full.log > report-linux/tail-log-linux-qemu-build.txt
+          if [ -f "$HOME/.pcbsim/qemu-src/build/meson-logs/meson-log.txt" ]; then
+            tail -n 300 "$HOME/.pcbsim/qemu-src/build/meson-logs/meson-log.txt" > report-linux/tail-linux-meson-log.txt
+          fi
+          if [ -f "$HOME/.pcbsim/qemu-src/build/config.log" ]; then
+            tail -n 200 "$HOME/.pcbsim/qemu-src/build/config.log" > report-linux/tail-linux-config-log.txt
+          fi
+          tail -n 60 build-linux-full.log
+          exit $CODE
 
       - name: Save the Linux build for later runs
         if: steps.cache.outputs.cache-hit != 'true'
