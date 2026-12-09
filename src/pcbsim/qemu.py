@@ -269,7 +269,7 @@ def _compile_qemu_windows(log=print, jobs: int | None = None) -> str:
     amb = {**os.environ, "MSYSTEM": "MINGW64", "CHERE_INVOKING": "yes", "MSYS": "winsymlinks:native"}
 
     def correr(guiao: str, pasta: Path) -> None:
-        subprocess.run([bash, "-lc", guiao], cwd=pasta, env=amb, check=True)
+        subprocess.run([bash, "-lc", guiao], cwd=pasta, env=amb, check=True, stdin=subprocess.DEVNULL)
 
     src = QEMU_PCBSIM_HOME.parent / "qemu-src"
     src.parent.mkdir(parents=True, exist_ok=True)
@@ -998,6 +998,10 @@ class QemuRunner:
                 self.proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+            if os.name == "nt":
+                # Fomos nós que o parámos. No Windows isso dá o código 1, como um erro do QEMU; fica o
+                # -15 do SIGTERM dos outros sistemas, que é o que diz "parado de propósito" a quem pergunta.
+                self.proc.returncode = -15
         if self._qmp is not None:
             self._qmp.close()
             self._qmp = None

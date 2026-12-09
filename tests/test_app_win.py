@@ -6,9 +6,10 @@ import os
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
-from pcbsim import app_win, plataforma
+from pcbsim import app_win, inicio, janela, plataforma
 
 
 VARIAVEIS = ("PCBSIM_QEMU", "PCBSIM_PIO", "PCBSIM_ARDUINO_CLI", "PCBSIM_NGSPICE", "PCBSIM_NGSPICE_CM", "SPICE_SCRIPTS", "PCBSIM_RENODE")
@@ -63,6 +64,31 @@ def test_dentro_da_aplicacao_usam_se_as_ferramentas_dela(tmp_path, monkeypatch):
     # o lançador que embute o Python fica na pasta da aplicação: é a mesma aplicação
     monkeypatch.setattr(sys, "executable", str(app / "PCBSim.exe"))
     assert app_win.recursos() == app.resolve()
+
+
+class _Janela:
+    """Uma janela a fingir que sabe o endereço que mostra, como a do pywebview."""
+
+    def __init__(self, atual):
+        self.atual, self.urls = atual, []
+
+    def get_current_url(self):
+        return self.atual
+
+    def load_url(self, url):
+        self.urls.append(url)
+        self.atual = url
+
+
+def test_outro_ficheiro_com_um_projeto_a_vista_tem_de_mudar_o_endereco():
+    # O endereço da página do projeto é sempre o mesmo, e o WebView2 (Windows) não volta a carregar um
+    # endereço igual ao que já mostra: a janela ficava com o projeto anterior.
+    api = janela.Api(types.SimpleNamespace(abrir=lambda caminho: "http://projeto/"), inicio.Estado())
+    api._win = w = _Janela("http://inicio/")
+    api._abrir_ficheiro("a.pcb_sim")  # vinha do Início: o endereço já é outro
+    api._abrir_ficheiro("b.pcb_sim")
+    api._abrir_ficheiro("c.pcb_sim")
+    assert w.urls == ["http://projeto/", "http://projeto/?aberto=1", "http://projeto/?aberto=2"]
 
 
 if os.name == "nt":

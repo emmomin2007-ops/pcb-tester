@@ -367,8 +367,9 @@ if os.name == "nt":
         assert pedidos == ['explorer.exe /select,"C:\\Os meus projetos\\placa.pcb_sim"']
 
     def test_no_windows_sem_consola_os_programas_nao_abrem_janelas():
-        # Um pcbsim sem consola (como a app) lança um programa de linha de comandos, que diz se
-        # ficou com uma janela de consola à vista.
+        # Um pcbsim sem consola nenhuma (como a app) lança um programa de linha de comandos, que diz
+        # se ficou com uma janela de consola à vista; e outro sem dizer para onde vai a saída dele,
+        # que tem de chegar ao mesmo sítio que a do pcbsim.
         neto = "import ctypes; j = ctypes.windll.kernel32.GetConsoleWindow(); print(int(bool(j and ctypes.windll.user32.IsWindowVisible(j))))"
         filho = (
             "import subprocess, sys\n"
@@ -376,11 +377,18 @@ if os.name == "nt":
             "plataforma.sem_janelas_de_consola()\n"
             "plataforma.sem_janelas_de_consola()\n"  # chamar duas vezes não muda nada
             f"r = subprocess.run([sys.executable, '-c', {neto!r}], capture_output=True, text=True)\n"
-            "print(r.stdout.strip() or r.stderr, int(getattr(subprocess.Popen, '_pcbsim_sem_janela', False)))\n"
+            "print(r.stdout.strip() or r.stderr, int(getattr(subprocess.Popen, '_pcbsim_sem_janela', False)), flush=True)\n"
+            "subprocess.run([sys.executable, '-c', 'print(\"herdada\")'])\n"
         )
         r = subprocess.run([sys.executable, "-c", filho], capture_output=True, text=True, timeout=60,
                            stdin=subprocess.DEVNULL, creationflags=subprocess.DETACHED_PROCESS)
-        assert r.stdout.split() == ["0", "1"], r.stdout + r.stderr
+        assert r.stdout.split() == ["0", "1", "herdada"], r.stdout + r.stderr
+
+    def test_no_windows_com_consola_nao_se_mexe_nos_programas():
+        # Os testes correm com consola (mesmo escondida): os programas herdam-na e não abrem janelas.
+        antes = subprocess.Popen.__init__
+        plataforma.sem_janelas_de_consola()
+        assert subprocess.Popen.__init__ is antes
 
     def test_no_windows_a_janela_precisa_do_webview2_e_de_caber_no_ecra():
         assert plataforma.tem_webview2() in (True, False)

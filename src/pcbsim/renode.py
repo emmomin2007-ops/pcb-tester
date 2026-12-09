@@ -17,7 +17,8 @@ num porto TCP (`renode -P <porto> --disable-gui`), como no teste do Mac
 - Entradas: `sysbus.gpioPortX OnGPIO <pino> true|false`. Um pino de entrada que o
   circuito não impõe segue o pull-up/pull-down configurado pelo firmware (PUPDR).
 - Série: cada USART/UART que existir na plataforma escreve para um ficheiro, lido por
-  um fio (`CreateFileBackend`).
+  um fio (`CreateFileBackend`). No Windows o Renode não deixa mais ninguém ler esse
+  ficheiro enquanto corre: a série vem por um terminal de rede do Renode, em 127.0.0.1.
 
 GPIO do pcbsim num STM32: porto·16 + pino (PA0 = 0, PB0 = 16, PC13 = 45); o nome
 `PC13` vem de `board.nome_gpio`.
@@ -283,6 +284,7 @@ class RenodeRunner:
         self.mon: Monitor | None = None
         self.stderr_tail: list[str] = []
         self.uarts: list[str] = []
+        self._series: list[socket.socket] = []  # Windows: uma ligação por UART (terminal de rede do Renode)
         self._impostos: dict[int, int] = {}  # GPIO -> nível que o circuito impõe
         self._enviados: dict[int, bool] = {}  # o que o Renode tem em cada entrada
         self._pull: dict[str, int] = {}  # porto -> PUPDR
@@ -342,7 +344,10 @@ class RenodeRunner:
             resp = self.mon.cmd(f"sysbus.{u} CreateFileBackend @{_c(ficheiro)} true")
             if not re.search(r"error|no such|could not|not found", resp, re.I):
                 self.uarts.append(u)
-                threading.Thread(target=self._ler_uart, args=(ficheiro,), daemon=True).start()
+                if os.name == "nt":
+                    self._serie_por_rede(u, ficheiro)
+                else:
+                    threading.Thread(target=self._ler_uart, args=(ficheiro,), daemon=True).start()
         self._ler_pull()
         self.set_inputs(self.niveis_iniciais)
         if self.adc and self.adc_inicial:
@@ -354,6 +359,37 @@ class RenodeRunner:
         d = DOIS_NUCLEOS[self.familia]
         return [f"sysbus LoadELF @{_c(self.elf_m4)} false true cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
                 f"sysbus.nvic2 Frequency {d['relogio_m4_hz']}"]
+
+    def _serie_por_rede(self, u: str, ficheiro: Path) -> None:
+        """Windows: o Renode abre o ficheiro da série só para ele, e mais ninguém o consegue
+        ler enquanto ele corre. A série desta UART passa a vir por um terminal de rede do
+        Renode, a que o pcbsim se liga aqui, antes de o firmware correr (nada se perde)."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            porto = s.getsockname()[1]
+        self.mon.lote([f"sysbus.{u} CloseFileBackend @{_c(ficheiro)}",
+                       f'emulation CreateServerSocketTerminal {porto} "pcbsim_{u}" false',
+                       f"connector Connect sysbus.{u} pcbsim_{u}"])
+        try:
+            lig = socket.create_connection(("127.0.0.1", porto), timeout=0.5)
+        except OSError:
+            return  # sem o terminal, a placa simula-se na mesma, sem a série desta UART
+        lig.settimeout(None)
+        self._series.append(lig)
+        threading.Thread(target=self._ler_serie, args=(lig,), daemon=True).start()
+
+    def _ler_serie(self, lig: socket.socket) -> None:
+        resto = b""
+        while not self._parar:
+            try:
+                novo = lig.recv(4096)
+            except OSError:
+                break
+            if not novo:
+                break
+            *linhas, resto = (resto + novo).split(b"\n")
+            for linha in linhas:
+                self.on_serial(linha.decode("utf-8", "replace").rstrip("\r"))
 
     def _ler_saida(self) -> None:
         for linha in iter(self.proc.stdout.readline, b""):
@@ -546,6 +582,11 @@ class RenodeRunner:
                 pass
             self.mon.close()
             self.mon = None
+        for lig in self._series:
+            try:
+                lig.close()
+            except OSError:
+                pass
         if self.proc is not None:
             try:
                 self.proc.wait(timeout=5)

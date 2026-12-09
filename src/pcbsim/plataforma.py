@@ -6,7 +6,7 @@
   por um pipe com nome, porque lá o stderr é escrito carácter a carácter.
 - Processos (`vigiar`, `sem_janelas_de_consola`): no Windows, o QEMU morre com o pcbsim
   (job object), como faz o vigia em `sh` no macOS e no Linux, e os programas de linha de
-  comandos que o pcbsim lança não abrem janelas de consola quando ele não tem uma.
+  comandos que o pcbsim lança não abrem janelas de consola quando ele corre sem consola.
 - Texto (`saida_utf8`): UTF-8 também no Windows, quando a saída vai para outro programa.
 - Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`).
 - A janela (`tem_webview2`, `cabe_no_ecra`): o que o pywebview precisa no Windows.
@@ -173,10 +173,11 @@ class Registo:
             import _winapi
 
             nome = rf"\\.\pipe\pcbsim-registo-{os.getpid()}-{next(_NUMERO)}-{os.urandom(6).hex()}"
-            # Só de entrada, uma só ligação (a do QEMU), em bytes (PIPE_WAIT sozinho).
+            # Só de entrada, uma só ligação (a do QEMU), em bytes (PIPE_WAIT sozinho), com espaço
+            # para o QEMU não ficar à espera de quem lê em cada rajada de escritas.
             self._pipe = _winapi.CreateNamedPipe(
                 nome, _winapi.PIPE_ACCESS_INBOUND | _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE, _winapi.PIPE_WAIT,
-                1, 0, 1 << 16, 0, _winapi.NULL,
+                1, 0, 1 << 20, 0, _winapi.NULL,
             )
             self.nome = nome
 
@@ -299,24 +300,38 @@ def vigiar(pid: int) -> bool:
 
 
 def sem_janelas_de_consola() -> None:
-    """Windows, quando o pcbsim corre sem consola (a app com janela, ou arrancado por outro
-    programa, como o servidor MCP pelo Claude Desktop): os programas de linha de comandos
-    que o pcbsim lança (QEMU, kicad-cli, pio, gcc...) abriam cada um a sua janela preta.
-    Passam a arrancar sem janela; os que eles lançarem herdam isso. Com consola, e nos
-    outros sistemas, não muda nada."""
+    """Windows, quando o pcbsim corre sem consola nenhuma (a app com janela, arrancada com o
+    `pythonw.exe`): cada programa de linha de comandos que o pcbsim lança (QEMU, kicad-cli,
+    pio, gcc...) abria a sua janela preta. Passam a arrancar com uma consola sem janela, que
+    os programas que eles lançarem herdam. Com consola, mesmo escondida (um terminal, outro
+    programa que arrancou o pcbsim), e nos outros sistemas, não muda nada."""
     if os.name != "nt":
         return
     import ctypes
     import subprocess
 
-    if ctypes.windll.kernel32.GetConsoleWindow() or getattr(subprocess.Popen, "_pcbsim_sem_janela", False):
-        return
+    if ctypes.windll.kernel32.GetConsoleCP() or getattr(subprocess.Popen, "_pcbsim_sem_janela", False):
+        return  # há consola (GetConsoleCP só dá 0 sem ela), ou já foi feito
     original = subprocess.Popen.__init__
+
+    def com_descritor(fluxo):
+        try:
+            fluxo.fileno()
+            return fluxo
+        except (AttributeError, OSError, ValueError):
+            return subprocess.DEVNULL
 
     def __init__(self, *args, **kwargs):
         pedido = kwargs.get("creationflags", 0)
         if not pedido & (subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS):
             kwargs["creationflags"] = pedido | subprocess.CREATE_NO_WINDOW
+            # Com outra consola, a saída só chega ao sítio da do pcbsim se lhe for dada: quem
+            # não disse para onde vai a saída do programa fica com a deste processo (ou nenhuma).
+            if len(args) <= 3 and kwargs.get("stdin") is None:
+                kwargs["stdin"] = subprocess.DEVNULL
+            for posicao, nome, fluxo in ((4, "stdout", sys.__stdout__), (5, "stderr", sys.__stderr__)):
+                if len(args) <= posicao and kwargs.get(nome) is None:
+                    kwargs[nome] = com_descritor(fluxo)
         original(self, *args, **kwargs)
 
     subprocess.Popen.__init__ = __init__

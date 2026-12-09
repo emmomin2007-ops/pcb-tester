@@ -485,6 +485,15 @@ class Api(inicio.Api):
         """Um .pcb_sim aberto no Finder com a janela aberta (app_mac): abre-o no Preparar."""
         url = self._app.abrir(caminho)
         if self._win is not None:
+            # Com outro projeto já aberto o endereço é o mesmo, e o WebView2 (Windows) não volta a
+            # carregar um endereço igual ao que já mostra: nesse caso leva um número que o faz diferente.
+            try:
+                atual = self._win.get_current_url() or ""
+            except Exception:  # noqa: BLE001 — sem endereço atual, carrega-se o do projeto tal e qual
+                atual = ""
+            if atual.split("?", 1)[0].split("#", 1)[0] == url:
+                self._abertos = getattr(self, "_abertos", 0) + 1
+                url = f"{url}?aberto={self._abertos}"
             self._win.load_url(url)
 
     def _mostrar_erro(self, texto: str) -> None:
