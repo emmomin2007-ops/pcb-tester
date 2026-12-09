@@ -17,6 +17,7 @@ O que é diferente de um sistema para outro está num só módulo,
 | Um vigia em `sh` mata o QEMU se o pcbsim morrer | Um job object do Windows faz o mesmo (também ao Renode) | `plataforma.vigiar` |
 | A série de um STM32 no Renode lê-se de um ficheiro | Vem por um terminal de rede do Renode, em 127.0.0.1 (no Windows o Renode não deixa ler o ficheiro enquanto corre) | `renode.py` |
 | Programas de linha de comandos lançados pela app | Arrancam sem janela de consola (senão cada um abria uma janela preta) | `plataforma.sem_janelas_de_consola` |
+| Os ficheiros vão para o QEMU e para o Renode pelo caminho deles | Um caminho com letras fora do ASCII (a pasta de um utilizador chamado José) vai por outro caminho para o mesmo ficheiro, só com ASCII: o nome curto do Windows ou uma junção em `%ProgramData%\pcbsim\atalhos`. O QEMU para Windows não abre os outros | `plataforma.caminho_ascii` |
 | Janela: pywebview sobre o WebKit | pywebview sobre o WebView2 (o motor do Edge) | `janela.py` |
 | `PCBSim.app` (`app_mac.py`) | `app_win.py`: o ficheiro do Explorador, uma só janela, registo, caixas de mensagem | `app_win.py` |
 | Projetos em `~/Documents/pcbsim-placas` | Na pasta Documentos que o Windows indicar (pode estar no OneDrive ou noutro disco) | `plataforma.documentos` |
@@ -101,8 +102,9 @@ Os resultados ficam nas Releases `windows-qemu-latest` e `windows-tests-latest`.
 - Ainda não há instalador: instala-se como acima. O `app_win.py` já usa as ferramentas
   de uma pasta `ferramentas` ao lado do Python (QEMU, pio, arduino-cli, ngspice), que é
   como o instalador as vai trazer.
-- O QEMU para Windows recebe os caminhos na página de códigos do sistema: uma imagem
-  de flash numa pasta com letras que essa página não tem não abre.
+- A compilação do firmware é a do PlatformIO e a do arduino-cli, com os limites que
+  eles têm no Windows (caminhos muito compridos ou com letras fora do ASCII na pasta do
+  utilizador podem falhar nas toolchains).
 - Sem compilador de C (o GCC do MinGW-w64), a ponte em C do ngspice não se compila e
   o osciloscópio analógico usa o caminho em Python, mais lento; o instalador vai
   trazê-la já compilada.
