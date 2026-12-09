@@ -205,9 +205,106 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  windows-firmware:
+    name: Firmware build on Windows (PlatformIO through PCBSim)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - name: Keep LF line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+        with:
+          path: pcbsim
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Reuse the PlatformIO toolchain from earlier runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-esp32-windows-${{ hashFiles('pcbsim/examples/blink/firmware/platformio.ini') }}-v1
+
+      - name: Install PCBSim with PlatformIO
+        shell: pwsh
+        working-directory: pcbsim
+        run: python -m pip install -q -e ".[firmware]"
+
+      - name: Get the facts of the Linux-built image to compare with
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "blink-esp32-flash.json" --dir linux-firmware
+
+      - name: Build examples/blink with PCBSim's own firmware code
+        shell: python
+        working-directory: pcbsim
+        run: |
+          import hashlib
+          import json
+          import os
+          import sys
+          import traceback
+          from pathlib import Path
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          out_dir = workspace / "firmware-windows"
+          out_dir.mkdir(exist_ok=True)
+          result = {"platform": sys.platform, "python": sys.version.split()[0]}
+          log_lines = []
+          try:
+              from pcbsim import firmware
+
+              result["pio"] = firmware.find_pio()
+              build = firmware.build(
+                  "examples/blink/firmware",
+                  saida=log_lines.append,
+                  pasta=Path(os.environ["RUNNER_TEMP"]) / "pio-blink",
+              )
+              image = firmware.merge_flash(build.images, out_dir / "blink-esp32-flash-windows.bin")
+              result.update(
+                  built=True,
+                  env=build.env,
+                  flash_bytes=image.stat().st_size,
+                  sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
+                  parts=[
+                      {"offset": hex(offset), "file": path.name, "bytes": path.stat().st_size}
+                      for offset, path in build.images
+                  ],
+              )
+          except Exception as error:
+              result.update(built=False, error=repr(error), traceback=traceback.format_exc()[-3000:])
+          linux_info = workspace / "linux-firmware" / "blink-esp32-flash.json"
+          if linux_info.is_file():
+              linux = json.loads(linux_info.read_text(encoding="utf-8"))
+              result["linux_sha256"] = linux.get("sha256")
+              result["linux_parts"] = linux.get("parts")
+              result["identical_to_linux_build"] = result.get("sha256") == linux.get("sha256")
+          (out_dir / "firmware-windows.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+          (out_dir / "firmware-windows-log.txt").write_text("\n".join(log_lines[-200:]), encoding="utf-8", errors="replace")
+          print(json.dumps({key: value for key, value in result.items() if key != "traceback"}, indent=2))
+          print(result.get("traceback", ""))
+          sys.exit(0 if result.get("built") else 1)
+
+      - name: Keep the Windows firmware result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-windows
+          path: firmware-windows/
+          if-no-files-found: warn
+          retention-days: 30
+
   summary:
     name: Compare Linux and Windows, publish the result
-    needs: [linux, windows]
+    needs: [linux, windows, windows-firmware]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -236,7 +333,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p publish
-          find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' \) -exec cp -n {} publish/ \;
+          find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' \
+            -o -name 'firmware-windows*' -o -name '*.bin' \) -exec cp -n {} publish/ \;
           echo "linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
           ls -la publish
           {
