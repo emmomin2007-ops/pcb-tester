@@ -2,9 +2,14 @@
 
 - Ligações ao QEMU (`Ponto`): socket unix no macOS e no Linux, como sempre. O Python do
   Windows não tem `socket.AF_UNIX`; lá usa-se TCP em 127.0.0.1.
-- Processos (`vigiar`): no Windows, o QEMU morre com o pcbsim (job object), como faz o
-  vigia em `sh` no macOS e no Linux.
-- Nomes e pastas (`exe`, `pasta_curta`).
+- Registo do QEMU (`Registo`): o rasto das escritas chega pelo stderr do QEMU; no Windows
+  por um pipe com nome, porque lá o stderr é escrito carácter a carácter.
+- Processos (`vigiar`, `sem_janelas_de_consola`): no Windows, o QEMU morre com o pcbsim
+  (job object), como faz o vigia em `sh` no macOS e no Linux, e os programas de linha de
+  comandos que o pcbsim lança não abrem janelas de consola quando ele não tem uma.
+- Texto (`saida_utf8`): UTF-8 também no Windows, quando a saída vai para outro programa.
+- Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`).
+- A janela (`tem_webview2`, `cabe_no_ecra`): o que o pywebview precisa no Windows.
 
 O resto do pcbsim não dá pela diferença: os mesmos bytes, pela mesma ordem.
 `PCBSIM_LIGACAO=tcp` usa o TCP também no macOS e no Linux (para os testes).
@@ -12,10 +17,14 @@ O resto do pcbsim não dá pela diferença: os mesmos bytes, pela mesma ordem.
 
 from __future__ import annotations
 
+import itertools
 import os
+import re
 import socket
+import sys
 import tempfile
 import time
+from pathlib import Path
 
 
 def exe(nome: str) -> str:
@@ -137,6 +146,77 @@ class Ponto:
 
 
 # ---------------------------------------------------------------------------
+# O registo do QEMU: rasto das escritas nos registos e paragens do relógio
+
+_NUMERO = itertools.count(1)
+
+
+class Registo:
+    """Por onde chega ao pcbsim o registo do QEMU (o rasto `memory_region_ops_write` e as
+    linhas `pcbsim-passo` do relógio).
+
+    macOS e Linux: o stderr do QEMU, como sempre.
+
+    Windows: o stderr não tem buffer e o QEMU (compilado com o MinGW) escreve nele carácter
+    a carácter, com um pedido ao sistema por cada um; com o rasto ligado, o firmware corria
+    várias vezes mais devagar do que no macOS e no Linux. Lá pede-se ao QEMU que escreva o
+    registo num ficheiro (`-D`), que ele escreve linha a linha, e esse ficheiro é um pipe
+    com nome criado aqui antes de o QEMU arrancar. As linhas são as mesmas, pela mesma
+    ordem; o stderr fica só com as mensagens de erro do QEMU.
+    `PCBSIM_REGISTO=stderr` volta ao stderr (para comparar).
+    """
+
+    def __init__(self):
+        self.nome: str | None = None  # \\.\pipe\... no Windows
+        self._pipe = None  # o lado do pcbsim, até passar para o ficheiro de `linhas`
+        if os.name == "nt" and os.environ.get("PCBSIM_REGISTO", "").lower() != "stderr":
+            import _winapi
+
+            nome = rf"\\.\pipe\pcbsim-registo-{os.getpid()}-{next(_NUMERO)}-{os.urandom(6).hex()}"
+            # Só de entrada, uma só ligação (a do QEMU), em bytes (PIPE_WAIT sozinho).
+            self._pipe = _winapi.CreateNamedPipe(
+                nome, _winapi.PIPE_ACCESS_INBOUND | _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE, _winapi.PIPE_WAIT,
+                1, 0, 1 << 16, 0, _winapi.NULL,
+            )
+            self.nome = nome
+
+    @property
+    def separado(self) -> bool:
+        """O registo vem por um canal só dele (e o stderr do QEMU tem de ser lido à parte)?"""
+        return self.nome is not None
+
+    def args(self) -> list[str]:
+        """O que acrescentar à linha de comandos do QEMU."""
+        return ["-D", self.nome] if self.nome else []
+
+    def linhas(self, proc):
+        """O ficheiro de texto de onde se leem as linhas do registo; acaba quando o QEMU
+        termina. Chama-se uma vez, no fio que as lê."""
+        if self._pipe is None:
+            return proc.stderr
+        import _winapi
+        import msvcrt
+
+        pipe, self._pipe = self._pipe, None  # passa a ser do ficheiro, que o fecha
+        try:
+            _winapi.ConnectNamedPipe(pipe)
+        except OSError:
+            pass  # o QEMU abre o registo logo ao arrancar: já estava ligado (ou até já fechou)
+        return open(msvcrt.open_osfhandle(pipe, os.O_RDONLY), "r", encoding="utf-8", errors="replace")
+
+    def fechar(self) -> None:
+        """Fecha o pipe se ninguém o chegou a ler (o ficheiro de `linhas` fecha-o quem o lê)."""
+        if self._pipe is not None:
+            import _winapi
+
+            pipe, self._pipe = self._pipe, None
+            try:
+                _winapi.CloseHandle(pipe)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
 # Processos: o QEMU não fica órfão
 
 _TRABALHO = None  # (kernel32, job object) do Windows, criado na primeira vez
@@ -216,3 +296,189 @@ def vigiar(pid: int) -> bool:
             k32.CloseHandle(processo)
     except (OSError, AttributeError):
         return False
+
+
+def sem_janelas_de_consola() -> None:
+    """Windows, quando o pcbsim corre sem consola (a app com janela, ou arrancado por outro
+    programa, como o servidor MCP pelo Claude Desktop): os programas de linha de comandos
+    que o pcbsim lança (QEMU, kicad-cli, pio, gcc...) abriam cada um a sua janela preta.
+    Passam a arrancar sem janela; os que eles lançarem herdam isso. Com consola, e nos
+    outros sistemas, não muda nada."""
+    if os.name != "nt":
+        return
+    import ctypes
+    import subprocess
+
+    if ctypes.windll.kernel32.GetConsoleWindow() or getattr(subprocess.Popen, "_pcbsim_sem_janela", False):
+        return
+    original = subprocess.Popen.__init__
+
+    def __init__(self, *args, **kwargs):
+        pedido = kwargs.get("creationflags", 0)
+        if not pedido & (subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS):
+            kwargs["creationflags"] = pedido | subprocess.CREATE_NO_WINDOW
+        original(self, *args, **kwargs)
+
+    subprocess.Popen.__init__ = __init__
+    subprocess.Popen._pcbsim_sem_janela = True
+
+
+# ---------------------------------------------------------------------------
+# Texto
+
+
+def saida_utf8() -> None:
+    """Windows: o que o pcbsim escreve para um ficheiro ou para outro programa vai em UTF-8,
+    como no macOS e no Linux. Por omissão ia na página de códigos do sistema, que nem tem
+    todos os caracteres que o pcbsim escreve (Ω, µ, →): a escrita falhava. Na consola o
+    Python já escreve bem; quem escolheu outra codificação (PYTHONIOENCODING) fica com ela."""
+    if os.name != "nt" or os.environ.get("PYTHONIOENCODING"):
+        return
+    for f in (sys.stdout, sys.stderr):
+        try:
+            if f is not None and not f.isatty() and (f.encoding or "").lower().replace("-", "") != "utf8":
+                f.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError, ValueError):
+            pass  # saída trocada por outro objeto (testes, a app): fica como está
+
+
+# ---------------------------------------------------------------------------
+# Programas instalados e pastas do utilizador
+
+
+def python_de_consola() -> str:
+    """O Python que está a correr, para o arrancar de fora com entrada e saída (o servidor
+    MCP). No Windows a app corre com o `pythonw.exe`, sem consola: usa-se o `python.exe`
+    que está ao lado."""
+    exe_atual = Path(sys.executable)
+    if os.name == "nt" and exe_atual.name.lower() == "pythonw.exe" and exe_atual.with_name("python.exe").exists():
+        return str(exe_atual.with_name("python.exe"))
+    return sys.executable
+
+
+def pastas_de_programas() -> list[Path]:
+    """Windows: onde os instaladores põem os programas (para todos os utilizadores e só
+    para este). Noutro sistema: nenhuma."""
+    if os.name != "nt":
+        return []
+    pastas: list[Path] = []
+    for var in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            pastas.append(Path(os.environ[var]))
+    if os.environ.get("LOCALAPPDATA"):
+        pastas.append(Path(os.environ["LOCALAPPDATA"]) / "Programs")
+    return list(dict.fromkeys(pastas))
+
+
+def procurar(*padroes: str) -> list[str]:
+    """Windows: o que existe nas pastas de programas com um destes padrões (ex.:
+    "KiCad/*/bin/kicad-cli.exe"), por ordem dos padrões e, em cada um, a versão mais nova
+    primeiro (10.0 antes de 9.0). Noutro sistema: nada."""
+    achados: list[str] = []
+    for padrao in padroes:
+        deste: list[tuple[list[int], str]] = []
+        for raiz in pastas_de_programas():
+            try:
+                for p in raiz.glob(padrao):
+                    deste.append(([int(n) for n in re.findall(r"\d+", p.relative_to(raiz).as_posix())], str(p)))
+            except OSError:
+                continue
+        achados += [c for _, c in sorted(deste, key=lambda par: par[0], reverse=True)]
+    return list(dict.fromkeys(achados))
+
+
+def documentos() -> Path:
+    """A pasta Documentos do utilizador. No Windows pergunta-se ao sistema: pode estar no
+    OneDrive ou noutro disco, e então `~/Documents` não é ela."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _Guid(ctypes.Structure):
+                _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+            # FOLDERID_Documents: {FDD39AD0-238F-46AF-ADB4-6C85480369C7}
+            pasta = _Guid(0xFDD39AD0, 0x238F, 0x46AF, (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+            shell32, ole32 = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+            shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+            shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(_Guid), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+            ole32.CoTaskMemFree.restype = None
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            texto = ctypes.c_void_p()
+            if shell32.SHGetKnownFolderPath(ctypes.byref(pasta), 0, None, ctypes.byref(texto)) == 0 and texto.value:
+                try:
+                    caminho = ctypes.wstring_at(texto.value)
+                finally:
+                    ole32.CoTaskMemFree(texto)
+                if caminho:
+                    return Path(caminho)
+        except (OSError, AttributeError):
+            pass
+    return Path.home() / "Documents"
+
+
+def mostrar_no_gestor(caminho: str | os.PathLike) -> bool:
+    """Mostra o ficheiro, selecionado, no gestor de ficheiros: o Finder no macOS, o
+    Explorador no Windows. False se este sistema não tem essa maneira."""
+    import subprocess
+
+    caminho = os.fspath(caminho)
+    if sys.platform == "darwin":
+        subprocess.run(["open", "-R", caminho], check=False)
+        return True
+    if os.name == "nt":
+        # O Explorador quer as aspas só à volta do caminho (não do argumento todo) e devolve
+        # sempre 1; um caminho do Windows não pode ter aspas.
+        subprocess.run(f'explorer.exe /select,"{os.path.normpath(caminho)}"', check=False)
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# A janela (pywebview)
+
+
+def tem_webview2() -> bool:
+    """Windows: está instalado o WebView2 (o motor do Edge, com que o pywebview mostra a
+    janela)? Vem com o Windows 11 e com o Edge. Sem ele o pywebview usaria o motor do
+    Internet Explorer, que não mostra as páginas do pcbsim. Noutro sistema: True."""
+    if os.name != "nt":
+        return True
+    import winreg
+
+    cliente = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for raiz, chave in ((winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\" + cliente),
+                        (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + cliente),
+                        (winreg.HKEY_CURRENT_USER, "SOFTWARE\\" + cliente)):
+        try:
+            with winreg.OpenKey(raiz, chave) as k:
+                versao = str(winreg.QueryValueEx(k, "pv")[0])
+        except OSError:
+            continue
+        if versao and versao != "0.0.0.0":
+            return True
+    return False
+
+
+def cabe_no_ecra(largura: int, altura: int) -> bool:
+    """Windows: uma janela deste tamanho cabe na área de trabalho do ecrã principal? O macOS
+    encolhe sozinho uma janela maior do que o ecrã; o Windows deixa-a sair para fora, e
+    então abre-se maximizada. Noutro sistema: True."""
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        area = wintypes.RECT()
+        if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+            return True
+        # O pywebview multiplica o tamanho pedido pela escala do ecrã (125 %, 150 %...).
+        dc = user32.GetDC(None)
+        escala = (ctypes.windll.gdi32.GetDeviceCaps(dc, 88) or 96) / 96  # LOGPIXELSX
+        user32.ReleaseDC(None, dc)
+        return largura * escala <= area.right - area.left and altura * escala <= area.bottom - area.top
+    except (AttributeError, OSError):
+        return True

@@ -560,6 +560,8 @@ class QemuRunner:
         self._sock: socket.socket | None = None
         self.qmp_socket = plataforma.Ponto(self._tmp, "qmp")
         self._qmp: Qmp | None = None
+        # Por onde vem o rasto das escritas: o stderr do QEMU ou, no Windows, um pipe com nome.
+        self._registo = plataforma.Registo()
         self._gpio_path: str | None = None
         self.entradas = False  # True se este QEMU recebe entradas (patch do pcbsim)
         self.adc = False  # True se este QEMU tem o ADC do pcbsim (analogRead)
@@ -599,6 +601,7 @@ class QemuRunner:
             *self._efuse_args(),
             "-global", f"driver={MAQUINAS[self.familia][2]},property=wdt_disable,value=true",
             "-trace", "memory_region_ops_write",
+            *self._registo.args(),
             # Com -icount o relógio virtual anda com as instruções: duas corridas iguais dão o
             # mesmo resultado (shift=2: 4 ns por instrução, ~240 MHz; sleep=off: sem esperas).
             *(["-icount", "shift=2,sleep=off"] if self.icount and tem_relogio(self.qemu) else []),
@@ -648,7 +651,8 @@ class QemuRunner:
             self._i2c_paths = {}
             for tipo, nome in (("ecra", "pcbsim-ecra"), ("sensor", "pcbsim-sensor")):
                 caminho = f"{self._gpio_path.rsplit('/', 1)[0]}/{nome}" if self._gpio_path else ""
-                if caminho and self._qmp.has_property(caminho, "pcbsim-ativo"):
+                # Com o QEMU oficial o caminho não existe (e o `qom-list` de um caminho que não existe é um erro).
+                if caminho and self._qom_existe(caminho) and self._qmp.has_property(caminho, "pcbsim-ativo"):
                     self._i2c_paths[tipo] = caminho
             self.i2c = len(self._i2c_paths) == 2
             for tipo, cfg in self.i2c_inicial.items():
@@ -675,6 +679,8 @@ class QemuRunner:
         self._threads = [t1, t2]
         if self._usb_sock is not None:
             self._threads.append(threading.Thread(target=self._read_serial, args=(self._usb_sock,), daemon=True))
+        if self._registo.separado:  # Windows: o stderr só traz as mensagens de erro do QEMU, lidas à parte
+            self._threads.append(threading.Thread(target=self._read_trace, args=(self.proc.stderr,), daemon=True))
         for t in self._threads:
             t.start()
 
@@ -892,9 +898,11 @@ class QemuRunner:
         if self._sock:
             self._sock.sendall(data)
 
-    def _read_trace(self) -> None:
+    def _read_trace(self, linhas=None) -> None:
         assert self.proc and self.proc.stderr
-        for line in self.proc.stderr:
+        if linhas is None:
+            linhas = self._registo.linhas(self.proc)
+        for line in linhas:
             if line.startswith("memory_region_ops_write"):
                 self.escritas_mmio += 1
                 if line.endswith("'esp32.gpio'\n"):  # filtro rápido antes da regex
@@ -912,6 +920,8 @@ class QemuRunner:
                     pass
             else:
                 self.stderr_tail = (self.stderr_tail + [line.rstrip()])[-20:]
+        if linhas is not self.proc.stderr:
+            linhas.close()  # o pipe do registo (Windows)
         with self._cond_passo:
             self._cond_passo.notify_all()
 
@@ -944,6 +954,7 @@ class QemuRunner:
                 pass
         for ponto in (self.serial_socket, self.usb_socket, self.qmp_socket):
             ponto.fechar()
+        self._registo.fechar()
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def elapsed(self) -> float:
