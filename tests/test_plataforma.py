@@ -1,4 +1,8 @@
-"""Ligações ao QEMU, vigia dos processos e nomes por sistema operativo (plataforma.py)."""
+"""Ligações ao QEMU, vigia dos processos e nomes por sistema operativo (plataforma.py).
+
+Os testes dos sockets unix só existem onde os há, e o do job object só no Windows: cada
+sistema corre os que lhe dizem respeito, sem testes saltados.
+"""
 
 import os
 import socket
@@ -72,59 +76,58 @@ def test_ponto_tcp_sem_ligacao_da_erro(monkeypatch, tmp_path):
         p.fechar()
 
 
-@pytest.mark.skipif(not TEM_UNIX, reason="este sistema não tem sockets unix")
-def test_ponto_unix_o_qemu_e_o_servidor(monkeypatch):
-    monkeypatch.delenv("PCBSIM_LIGACAO", raising=False)
-    pasta = plataforma.pasta_curta("pcbtst")
-    p = plataforma.Ponto(pasta, "qmp")
-    srv = socket.socket(socket.AF_UNIX)
-    try:
-        assert not p.tcp and p.porta is None and p.caminho == os.path.join(pasta, "qmp.sock")
-        assert p.serie() == f"unix:{p.caminho},server=on,wait=off"
-        assert p.serie(esperar=True) == f"unix:{p.caminho},server=on,wait=on"
-        assert p.chardev("pcbsim-usb") == f"socket,id=pcbsim-usb,path={p.caminho},server=on,wait=off"
-        assert p.tentar(0.01) is None  # o QEMU ainda não criou o socket
-        srv.bind(p.caminho)  # faz de QEMU
-        srv.listen(1)
-        s = p.ligar(5)
-        c, _ = srv.accept()
-        try:
-            c.sendall(b"ola\n")
-            assert s.recv(10) == b"ola\n"
-        finally:
-            s.close()
-            c.close()
-        # um caminho já conhecido (o que o Qmp recebia antes) dá o mesmo ponto
-        q = plataforma.Ponto.de_caminho(p.caminho)
-        assert not q.tcp and q.serie() == p.serie()
-    finally:
-        srv.close()
-        p.fechar()
-        os.unlink(p.caminho)
-        os.rmdir(pasta)
+if TEM_UNIX:  # macOS e Linux
 
-
-@pytest.mark.skipif(not TEM_UNIX, reason="este sistema não tem sockets unix")
-def test_ponto_unix_a_escuta_para_o_qtest(monkeypatch):
-    monkeypatch.delenv("PCBSIM_LIGACAO", raising=False)
-    pasta = plataforma.pasta_curta("pcbtst")
-    p = plataforma.Ponto(pasta, "qt", escuta=True)
-    try:
-        assert p.serie() == f"unix:{p.caminho}"  # o QEMU liga-se a nós
-        assert p.chardev("x") == f"socket,id=x,path={p.caminho}"
-        qemu = socket.socket(socket.AF_UNIX)  # faz de QEMU
-        qemu.connect(p.caminho)
-        s = p.ligar(5)
+    def test_ponto_unix_o_qemu_e_o_servidor(monkeypatch):
+        monkeypatch.delenv("PCBSIM_LIGACAO", raising=False)
+        pasta = plataforma.pasta_curta("pcbtst")
+        p = plataforma.Ponto(pasta, "qmp")
+        srv = socket.socket(socket.AF_UNIX)
         try:
-            qemu.sendall(b"OK\n")
-            assert s.recv(10) == b"OK\n"
+            assert not p.tcp and p.porta is None and p.caminho == os.path.join(pasta, "qmp.sock")
+            assert p.serie() == f"unix:{p.caminho},server=on,wait=off"
+            assert p.serie(esperar=True) == f"unix:{p.caminho},server=on,wait=on"
+            assert p.chardev("pcbsim-usb") == f"socket,id=pcbsim-usb,path={p.caminho},server=on,wait=off"
+            assert p.tentar(0.01) is None  # o QEMU ainda não criou o socket
+            srv.bind(p.caminho)  # faz de QEMU
+            srv.listen(1)
+            s = p.ligar(5)
+            c, _ = srv.accept()
+            try:
+                c.sendall(b"ola\n")
+                assert s.recv(10) == b"ola\n"
+            finally:
+                s.close()
+                c.close()
+            # um caminho já conhecido (o que o Qmp recebia antes) dá o mesmo ponto
+            q = plataforma.Ponto.de_caminho(p.caminho)
+            assert not q.tcp and q.serie() == p.serie()
         finally:
-            s.close()
-            qemu.close()
-    finally:
-        p.fechar()
-        os.unlink(p.caminho)
-        os.rmdir(pasta)
+            srv.close()
+            p.fechar()
+            os.unlink(p.caminho)
+            os.rmdir(pasta)
+
+    def test_ponto_unix_a_escuta_para_o_qtest(monkeypatch):
+        monkeypatch.delenv("PCBSIM_LIGACAO", raising=False)
+        pasta = plataforma.pasta_curta("pcbtst")
+        p = plataforma.Ponto(pasta, "qt", escuta=True)
+        try:
+            assert p.serie() == f"unix:{p.caminho}"  # o QEMU liga-se a nós
+            assert p.chardev("x") == f"socket,id=x,path={p.caminho}"
+            qemu = socket.socket(socket.AF_UNIX)  # faz de QEMU
+            qemu.connect(p.caminho)
+            s = p.ligar(5)
+            try:
+                qemu.sendall(b"OK\n")
+                assert s.recv(10) == b"OK\n"
+            finally:
+                s.close()
+                qemu.close()
+        finally:
+            p.fechar()
+            os.unlink(p.caminho)
+            os.rmdir(pasta)
 
 
 def _vivo(pid: int) -> bool:
@@ -138,29 +141,31 @@ def _vivo(pid: int) -> bool:
         return False
 
 
-@pytest.mark.skipif(os.name == "nt", reason="fora do Windows o vigia é o do QemuRunner (em sh)")
-def test_vigiar_fora_do_windows_nao_faz_nada():
-    assert plataforma.vigiar(os.getpid()) is False
+if os.name == "nt":
 
+    def test_vigiar_no_windows_o_filho_morre_com_o_pai():
+        # Um processo "pcbsim" arranca um filho que fica a dormir, vigia-o e morre sem arrumar:
+        # o filho tem de morrer também.
+        pai = (
+            "import os, subprocess, sys\n"
+            "from pcbsim import plataforma\n"
+            "filho = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "print(filho.pid, plataforma.vigiar(filho.pid), flush=True)\n"
+            "os._exit(0)\n"
+        )
+        r = subprocess.run([sys.executable, "-c", pai], capture_output=True, text=True, timeout=60)
+        pid, vigiado = r.stdout.split()
+        assert vigiado == "True", r.stderr
+        fim = time.monotonic() + 10
+        while _vivo(int(pid)) and time.monotonic() < fim:
+            time.sleep(0.1)
+        assert not _vivo(int(pid))
 
-@pytest.mark.skipif(os.name != "nt", reason="job object do Windows")
-def test_vigiar_no_windows_o_filho_morre_com_o_pai():
-    # Um processo "pcbsim" arranca um filho que fica a dormir, vigia-o e morre sem arrumar:
-    # o filho tem de morrer também.
-    pai = (
-        "import os, subprocess, sys\n"
-        "from pcbsim import plataforma\n"
-        "filho = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-        "print(filho.pid, plataforma.vigiar(filho.pid), flush=True)\n"
-        "os._exit(0)\n"
-    )
-    r = subprocess.run([sys.executable, "-c", pai], capture_output=True, text=True, timeout=60)
-    pid, vigiado = r.stdout.split()
-    assert vigiado == "True", r.stderr
-    fim = time.monotonic() + 10
-    while _vivo(int(pid)) and time.monotonic() < fim:
-        time.sleep(0.1)
-    assert not _vivo(int(pid))
+else:
+
+    def test_vigiar_fora_do_windows_nao_faz_nada():
+        # No macOS e no Linux o vigia é o do QemuRunner (em sh).
+        assert plataforma.vigiar(os.getpid()) is False
 
 
 def test_vigiar_um_processo_que_nao_existe_nao_levanta_erro():

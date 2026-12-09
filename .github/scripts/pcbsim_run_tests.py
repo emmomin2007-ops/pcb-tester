@@ -63,10 +63,12 @@ def leftover_qemu(kill=True):
             if count and kill:
                 subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
         else:
-            listing = subprocess.run(["pgrep", "-c", "-f", "qemu-system-xtensa"], capture_output=True, text=True)
+            # By process name, not by command line: this runner's own command line contains the
+            # path of the official QEMU. Linux keeps 15 characters of the name.
+            listing = subprocess.run(["pgrep", "-c", "-x", "qemu-system-xte"], capture_output=True, text=True)
             count = int(listing.stdout.strip() or 0)
             if count and kill:
-                subprocess.run(["pkill", "-9", "-f", "qemu-system-xtensa"], capture_output=True)
+                subprocess.run(["pkill", "-9", "-x", "qemu-system-xte"], capture_output=True)
     except (OSError, ValueError):
         pass
     return count

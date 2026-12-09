@@ -99,11 +99,13 @@ jobs:
 
       - name: Run PCBSim's tests
         run: |
+          set -o pipefail
+          mkdir -p report-linux
           export PCBSIM_QEMU_ENTRADAS="$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa"
           pcbsim instalar-qemu || echo "the official QEMU could not be installed, one test stays skipped"
           export PCBSIM_LIGACAO="${{ matrix.ligacao }}"
           python .github/scripts/pcbsim_run_tests.py --label "${{ matrix.label }}" --report-dir report-linux \
-            --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa"
+            --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa" 2>&1 | tee "report-linux/tests-${{ matrix.label }}-runner.txt"
 
       - name: Keep the Linux results
         if: always()
@@ -215,7 +217,8 @@ jobs:
             "--report-dir", "$env:GITHUB_WORKSPACE\report-windows",
             "--official-qemu", "$env:USERPROFILE\.pcbsim\qemu\qemu\bin\qemu-system-xtensa.exe"
           )
-          python @arguments
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\report-windows" | Out-Null
+          python @arguments 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-windows\tests-windows-runner.txt"
           exit $LASTEXITCODE
 
       - name: Keep the Windows results
@@ -362,16 +365,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p publish
-          find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' \
+          find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' -o -name 'tests-*-runner.txt' \
             -o -name 'firmware-windows*' -o -name '*.bin' \) -exec cp -n {} publish/ \;
           echo "linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
           ls -la publish
           {
-            echo "PCBSim's own tests, unchanged, on native Windows and on a Linux reference with the same tools."
+            echo "PCBSim's own tests on native Windows and on a Linux reference with the same tools."
             echo
-            echo "Jobs: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }}. Commit ${GITHUB_SHA::7}."
-            echo "Start with tests-comparison.md. A test that fails on Windows here is expected: no code was changed yet."
+            echo "Jobs: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
+            echo "Start with tests-comparison.md. tests-comparison-linux-tcp.md compares the two links on Linux."
           } > notes.md
           gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
           gh release create "$RELEASE_TAG" publish/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "PCBSim tests on Windows, baseline (linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }})" --notes-file notes.md
+            --title "PCBSim tests on Windows (${GITHUB_REF_NAME}: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }})" --notes-file notes.md
