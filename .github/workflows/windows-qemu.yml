@@ -14,7 +14,8 @@ on:
   push:
     paths:
       - ".github/workflows/windows-qemu.yml"
-      - ".github/scripts/**"
+      - ".github/scripts/pcbsim_qemu_check.py"
+      - ".github/scripts/pcbsim_compare_reports.py"
       - "src/pcbsim/qemu_patches/**"
       - "src/pcbsim/qemu.py"
 

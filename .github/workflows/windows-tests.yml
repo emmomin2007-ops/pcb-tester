@@ -1,0 +1,250 @@
+# Phase 2: run PCBSim's own tests, unchanged, on native Windows and on a Linux reference, then compare.
+#
+# Everything runs on GitHub machines and no PCBSim code or test is changed. Both machines get the same
+# tools (the patched QEMU from the windows-qemu workflow, KiCad 9 for kicad-cli, ngspice) and PCBSim is
+# pointed at them with its own documented variables. The list of tests that pass on Linux and not on
+# Windows is the work of the port. Published as the pre-release "windows-tests-latest".
+name: windows-tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/windows-tests.yml"
+      - ".github/scripts/pcbsim_run_tests.py"
+      - ".github/scripts/pcbsim_ci_plugin.py"
+      - ".github/scripts/pcbsim_compare_tests.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RECIPE: "1"  # same number as in windows-qemu.yml, so the QEMU builds saved there are reused
+  RELEASE_TAG: windows-tests-latest
+  KICAD_VERSION: "9.0.9"
+
+jobs:
+  linux:
+    name: Linux reference (all tools)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Tools (ngspice, QEMU libraries, KiCad 9)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential git wget ninja-build pkg-config \
+            zlib1g-dev libglib2.0-dev libpixman-1-dev libgcrypt20-dev libslirp-dev libsdl2-dev libsdl2-2.0-0 libslirp0 libngspice0
+          sudo add-apt-repository --yes ppa:kicad/kicad-9.0-releases || true
+          sudo apt-get update -q || true
+          sudo apt-get install -y -q --no-install-recommends kicad || echo "KiCad could not be installed, its tests will be skipped"
+          kicad-cli version || true
+
+      - name: Read the pinned QEMU tag and the patch hash
+        id: pin
+        run: |
+          TAG="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' src/pcbsim/qemu.py)"
+          SHA="$(sha256sum src/pcbsim/qemu_patches/entradas-gpio.patch | cut -d' ' -f1)"
+          test -n "$TAG"
+          test -n "$SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the patched QEMU built by the windows-qemu workflow
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.pcbsim/qemu-pcbsim
+          key: pcbsim-qemu-linux-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+
+      - name: Install PCBSim and pytest
+        run: python -m pip install -q -e . pytest
+
+      - name: Build the patched QEMU when it was not saved yet
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: pcbsim instalar-qemu --compilar > build-linux-full.log 2>&1 || { tail -n 80 build-linux-full.log; exit 1; }
+
+      - name: Save the Linux build for later runs
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.pcbsim/qemu-pcbsim
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Run PCBSim's tests, unchanged
+        run: |
+          export PCBSIM_QEMU_ENTRADAS="$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa"
+          python .github/scripts/pcbsim_run_tests.py --label linux --report-dir report-linux
+
+      - name: Keep the Linux results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-linux
+          path: report-linux/
+          if-no-files-found: warn
+          retention-days: 30
+
+  windows:
+    name: Native Windows (all tools)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Keep LF line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+        with:
+          path: pcbsim
+
+      - name: Read the pinned QEMU tag and the patch hash
+        id: pin
+        shell: bash
+        run: |
+          TAG="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' pcbsim/src/pcbsim/qemu.py)"
+          SHA="$(sha256sum pcbsim/src/pcbsim/qemu_patches/entradas-gpio.patch | cut -d' ' -f1)"
+          test -n "$TAG"
+          test -n "$SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the patched QEMU built by the windows-qemu workflow
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/qemu
+          key: pcbsim-qemu-win-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+
+      - name: Get the Windows QEMU from the phase 1 release when it was not saved
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "pcbsim-qemu-windows-x86_64.zip" --dir .
+          Expand-Archive -Path pcbsim-qemu-windows-x86_64.zip -DestinationPath out -Force
+          Get-ChildItem out\qemu\bin
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install KiCad 9 (kicad-cli and its ngspice library)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $url = "https://github.com/KiCad/kicad-source-mirror/releases/download/$env:KICAD_VERSION/kicad-$env:KICAD_VERSION-x86_64.exe"
+          $installer = "$env:RUNNER_TEMP\kicad-installer.exe"
+          curl.exe -L --fail --silent --show-error -o $installer $url
+          "downloaded {0:N0} MB" -f ((Get-Item $installer).Length / 1MB)
+          $process = Start-Process -FilePath $installer -ArgumentList "/S", "/allusers" -Wait -PassThru
+          "installer exit code: $($process.ExitCode)"
+          Get-ChildItem "C:\Program Files\KiCad" -Directory | Select-Object -ExpandProperty FullName
+
+      - name: Point PCBSim at the tools with its own documented variables
+        shell: pwsh
+        run: |
+          $qemu = "$env:GITHUB_WORKSPACE\out\qemu\bin\qemu-system-xtensa.exe"
+          if (-not (Test-Path $qemu)) { throw "the patched QEMU is missing: $qemu" }
+          "PCBSIM_QEMU=$qemu" >> $env:GITHUB_ENV
+          "PCBSIM_QEMU_ENTRADAS=$qemu" >> $env:GITHUB_ENV
+          $kicadBin = Get-ChildItem "C:\Program Files\KiCad" -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName "bin" }
+          if ($kicadBin -and (Test-Path "$kicadBin\kicad-cli.exe")) {
+            "PCBSIM_KICAD_CLI=$kicadBin\kicad-cli.exe" >> $env:GITHUB_ENV
+            & "$kicadBin\kicad-cli.exe" version
+            $ngspice = Get-ChildItem $kicadBin -Filter "*ngspice*.dll" | Select-Object -First 1
+            if ($ngspice) {
+              "PCBSIM_NGSPICE=$($ngspice.FullName)" >> $env:GITHUB_ENV
+              "ngspice library: $($ngspice.FullName)"
+            }
+            Get-ChildItem (Join-Path (Split-Path $kicadBin) "lib\ngspice") -Filter "*.cm" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+          } else {
+            "KiCad is not installed, its tests and the ngspice tests will be skipped"
+          }
+          foreach ($candidate in "C:\mingw64\bin\gcc.exe", "C:\msys64\mingw64\bin\gcc.exe", "C:\msys64\ucrt64\bin\gcc.exe") {
+            if (Test-Path $candidate) {
+              "CC=$candidate" >> $env:GITHUB_ENV
+              "C compiler for the ngspice bridge: $candidate"
+              break
+            }
+          }
+          # Some tests ask for a folder named /tmp; on Windows that is \tmp on the current drive.
+          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
+          New-Item -ItemType Directory -Force -Path "${drive}:\tmp" | Out-Null
+          "created ${drive}:\tmp"
+
+      - name: Run PCBSim's tests, unchanged
+        shell: pwsh
+        working-directory: pcbsim
+        run: |
+          python -m pip install -q -e . pytest
+          python .github\scripts\pcbsim_run_tests.py --label windows --report-dir "$env:GITHUB_WORKSPACE\report-windows"
+          exit $LASTEXITCODE
+
+      - name: Keep the Windows results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-windows
+          path: report-windows/
+          if-no-files-found: warn
+          retention-days: 30
+
+  summary:
+    name: Compare Linux and Windows, publish the result
+    needs: [linux, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+
+      - name: Get the results of both machines
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Compare
+        run: |
+          LINUX_REPORT="$(find artifacts -maxdepth 2 -name 'tests-linux.json' | sed -n 1p)"
+          WINDOWS_REPORT="$(find artifacts -maxdepth 2 -name 'tests-windows.json' | sed -n 1p)"
+          python3 .github/scripts/pcbsim_compare_tests.py \
+            --linux "${LINUX_REPORT:-missing-linux-report}" \
+            --windows "${WINDOWS_REPORT:-missing-windows-report}" \
+            --out-dir publish
+          head -n 80 publish/tests-comparison.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish as the pre-release "windows-tests-latest"
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p publish
+          find artifacts -maxdepth 2 -type f \( -name 'tests-*.json' -o -name 'tests-*.md' -o -name 'tests-*-logs.txt' \) -exec cp -n {} publish/ \;
+          echo "linux: ${{ needs.linux.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
+          ls -la publish
+          {
+            echo "PCBSim's own tests, unchanged, on native Windows and on a Linux reference with the same tools."
+            echo
+            echo "Jobs: linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }}. Commit ${GITHUB_SHA::7}."
+            echo "Start with tests-comparison.md. A test that fails on Windows here is expected: no code was changed yet."
+          } > notes.md
+          gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$RELEASE_TAG" publish/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "PCBSim tests on Windows, baseline (linux ${{ needs.linux.result }}, windows ${{ needs.windows.result }})" --notes-file notes.md
