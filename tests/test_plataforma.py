@@ -429,17 +429,19 @@ if os.name == "nt":
         assert plataforma.tem_webview2() in (True, False)
         assert plataforma.cabe_no_ecra(1, 1) and not plataforma.cabe_no_ecra(100_000, 100_000)
 
-    def test_no_windows_a_vista_3d_desenhada_pelo_processador_nao_passa_a_frente_da_simulacao():
+    def test_no_windows_a_vista_3d_desenhada_pelo_processador_nao_passa_a_frente_da_simulacao(monkeypatch):
         # Dois processos que se põem acima do normal, como o processo do WebView2 que desenha a
         # janela: um ocupa vários núcleos (o processador a desenhar o 3D), o outro quase nada
-        # (há placa gráfica). O vigia só baixa o primeiro.
+        # (há placa gráfica). O vigia só mexe no primeiro, e põe a simulação à frente dele:
+        # este processo e os simuladores entregues a `vigiar`, antes e depois.
         codigo = (
             "import ctypes, hashlib, sys, threading, time\n"
             "from ctypes import wintypes\n"
             "k32 = ctypes.WinDLL('kernel32')\n"
             "k32.GetCurrentProcess.restype = wintypes.HANDLE\n"
             "k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]\n"
-            "k32.SetPriorityClass(k32.GetCurrentProcess(), 0x8000)\n"
+            "if sys.argv[1] != 'simulador':\n"
+            "    k32.SetPriorityClass(k32.GetCurrentProcess(), 0x8000)\n"
             "dados = bytes(4_000_000)\n"
             "def gastar():\n"
             "    while True:\n"
@@ -449,28 +451,43 @@ if os.name == "nt":
             "print('pronto', flush=True)\n"
             "time.sleep(60)\n"
         )
-        processos = [subprocess.Popen([sys.executable, "-c", codigo, modo, "--type=gpu-process"], stdout=subprocess.PIPE)
-                     for modo in ("gastar", "parado")]
+
+        def lancar(modo, marca="--type=gpu-process"):
+            processo = subprocess.Popen([sys.executable, "-c", codigo, modo, marca], stdout=subprocess.PIPE)
+            assert processo.stdout.readline().strip() == b"pronto"
+            return processo
+
         k32, ntdll = plataforma._sistema()
+        normal, acima = 0x20, 0x8000  # NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS
+
+        def prioridade(pid):
+            processo = k32.OpenProcess(0x1000, False, pid)
+            try:
+                return k32.GetPriorityClass(processo)
+            finally:
+                k32.CloseHandle(processo)
 
         def prioridades(modo):
-            encontradas = set()
-            for pid in plataforma._descendentes(k32, os.getpid(), Path(sys.executable).name):
-                if f" {modo} --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, pid):
-                    processo = k32.OpenProcess(0x1000, False, pid)
-                    encontradas.add(k32.GetPriorityClass(processo))
-                    k32.CloseHandle(processo)
-            return encontradas
+            return {prioridade(pid) for pid in plataforma._descendentes(k32, os.getpid(), Path(sys.executable).name)
+                    if f" {modo} --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, pid)}
 
+        monkeypatch.setattr(plataforma, "_SIMULADORES", [])
+        monkeypatch.setattr(plataforma, "_SIMULACAO_A_FRENTE", False)
+        processos = [lancar("gastar"), lancar("parado"), lancar("simulador", "qemu")]
         try:
-            for processo in processos:
-                assert processo.stdout.readline().strip() == b"pronto"
-            assert 0x8000 in prioridades("gastar") and 0x8000 in prioridades("parado")
+            plataforma.vigiar(processos[2].pid)
+            assert acima in prioridades("gastar") and acima in prioridades("parado")
+            assert prioridade(os.getpid()) == normal and prioridade(processos[2].pid) == normal
             baixados = plataforma._vigia_do_desenho(nome=Path(sys.executable).name, pausa=0.5, voltas=10)
             assert len(baixados) == 1 and " gastar --type=gpu-process" in plataforma._linha_de_comandos(k32, ntdll, baixados[0])
-            assert 0x8000 not in prioridades("gastar") and 0x20 in prioridades("gastar")  # 0x20: prioridade normal
-            assert 0x8000 in prioridades("parado")  # quem não gasta o processador fica como estava
+            assert acima not in prioridades("gastar") and normal in prioridades("gastar")
+            assert acima in prioridades("parado")  # quem não gasta o processador fica como estava
+            assert prioridade(os.getpid()) == acima and prioridade(processos[2].pid) == acima
+            processos.append(lancar("simulador", "qemu"))  # um QEMU lançado depois também passa à frente
+            plataforma.vigiar(processos[3].pid)
+            assert prioridade(processos[3].pid) == acima
         finally:
+            k32.SetPriorityClass(k32.GetCurrentProcess(), normal)
             for processo in processos:
                 processo.kill()
                 processo.wait(timeout=30)

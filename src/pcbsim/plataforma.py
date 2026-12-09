@@ -283,10 +283,16 @@ def _trabalho():
 
 
 def vigiar(pid: int) -> bool:
-    """Windows: o processo `pid` passa a morrer com o pcbsim. Devolve False se não deu
-    (ou noutro sistema, onde o `QemuRunner` tem o vigia em `sh`); nunca levanta erro."""
+    """Windows: o processo `pid` (o QEMU, o Renode) passa a morrer com o pcbsim. Devolve False
+    se não deu (ou noutro sistema, onde o `QemuRunner` tem o vigia em `sh`); nunca levanta
+    erro. Se o processador estiver a desenhar a vista 3D (`vigiar_o_desenho`), o processo
+    passa também à frente do desenho."""
     if os.name != "nt":
         return False
+    _SIMULADORES.append(pid)
+    del _SIMULADORES[:-16]  # os das simulações anteriores já acabaram
+    if _SIMULACAO_A_FRENTE:
+        _acima_do_normal(pid)
     try:
         k32, job = _trabalho()
         # PROCESS_SET_QUOTA | PROCESS_TERMINATE: o que o AssignProcessToJobObject pede
@@ -565,6 +571,9 @@ def cabe_no_ecra(largura: int, altura: int) -> bool:
 # A vista 3D não passa à frente da simulação (Windows sem placa gráfica)
 
 _VIGIA_DO_DESENHO = False  # já há um vigia a correr neste processo
+_SIMULADORES: list[int] = []  # os processos entregues a `vigiar` (QEMU, Renode)
+_SIMULACAO_A_FRENTE = False  # o processador desenha a vista 3D: a simulação corre à frente do desenho
+_SISTEMA = None  # (kernel32, ntdll), preparados na primeira vez
 
 
 def _desenha_com_o_processador(nucleos: float, processadores: int) -> bool:
@@ -575,6 +584,9 @@ def _desenha_com_o_processador(nucleos: float, processadores: int) -> bool:
 
 def _sistema():
     """kernel32 e ntdll com os tipos das funções que o vigia do desenho usa (Windows)."""
+    global _SISTEMA
+    if _SISTEMA is not None:
+        return _SISTEMA
     import ctypes
     from ctypes import wintypes
 
@@ -586,6 +598,7 @@ def _sistema():
     k32.Process32NextW.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
     k32.OpenProcess.restype = wintypes.HANDLE
     k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
     k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [wintypes.LPVOID] * 4
     k32.GetPriorityClass.restype = wintypes.DWORD
@@ -593,11 +606,41 @@ def _sistema():
     k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     ntdll.NtQueryInformationProcess.restype = ctypes.c_long
     ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.ULONG, wintypes.LPVOID]
-    return k32, ntdll
+    _SISTEMA = (k32, ntdll)
+    return _SISTEMA
 
 
-def _descendentes(k32, raiz: int, nome: str) -> list[int]:
-    """Os processos com este nome lançados pelo processo `raiz` ou pelos que ele lançou."""
+def _acima_do_normal(pid: int | None = None) -> bool:
+    """Põe um processo (sem `pid`, este) na prioridade "acima do normal", se estiver na normal."""
+    try:
+        k32, _ = _sistema()
+        processo = k32.GetCurrentProcess() if pid is None else k32.OpenProcess(0x1000 | 0x0200, False, pid)
+        if not processo:
+            return False
+        try:
+            # 0x20 = NORMAL_PRIORITY_CLASS, 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS
+            return k32.GetPriorityClass(processo) == 0x20 and bool(k32.SetPriorityClass(processo, 0x8000))
+        finally:
+            if pid is not None:
+                k32.CloseHandle(processo)
+    except (OSError, AttributeError):
+        return False
+
+
+def _simulacao_a_frente() -> None:
+    """O pcbsim e os simuladores que lançou (e os que lançar) passam à frente do desenho."""
+    global _SIMULACAO_A_FRENTE
+    _SIMULACAO_A_FRENTE = True
+    _acima_do_normal()
+    k32, _ = _sistema()
+    meus = set(_descendentes(k32, os.getpid()))  # um pid antigo pode já ser de outro programa
+    for pid in list(_SIMULADORES):
+        if pid in meus:
+            _acima_do_normal(pid)
+
+
+def _descendentes(k32, raiz: int, nome: str | None = None) -> list[int]:
+    """Os processos lançados pelo processo `raiz` ou pelos que ele lançou (só os com este nome)."""
     import ctypes
     from ctypes import wintypes
 
@@ -630,7 +673,7 @@ def _descendentes(k32, raiz: int, nome: str) -> list[int]:
             if pai in familia and pid not in familia:
                 familia.add(pid)
                 cresceu = True
-    return [pid for pid, _, exe_ in todos if pid in familia and pid != raiz and exe_.lower() == nome.lower()]
+    return [pid for pid, _, exe_ in todos if pid in familia and pid != raiz and (nome is None or exe_.lower() == nome.lower())]
 
 
 def _linha_de_comandos(k32, ntdll, pid: int) -> str:
@@ -660,8 +703,9 @@ def _linha_de_comandos(k32, ntdll, pid: int) -> str:
 
 def _vigia_do_desenho(nome: str = "msedgewebview2.exe", marca: str = "--type=gpu-process", pausa: float = 2.0,
                       voltas: int | None = None) -> list[int]:
-    """Baixa para a prioridade normal o processo que desenha a janela quando é o processador
-    que desenha (duas medições seguidas). Devolve os processos a que o fez (com `voltas`)."""
+    """Mede o processo que desenha a janela. Quando é o processador que desenha (duas medições
+    seguidas), passa-o à prioridade normal e põe a simulação à frente dele. Devolve os
+    processos de desenho a que o fez (com `voltas`)."""
     import ctypes
     from ctypes import wintypes
 
@@ -698,11 +742,15 @@ def _vigia_do_desenho(nome: str = "msedgewebview2.exe", marca: str = "--type=gpu
                     continue
                 nucleos = (gasto - antes[1]) / max(agora - antes[0], 1e-3)
                 seguidas[pid] = seguidas.get(pid, 0) + 1 if _desenha_com_o_processador(nucleos, os.cpu_count() or 1) else 0
+                if seguidas[pid] < 2:
+                    continue
                 # 0x8000 = ABOVE_NORMAL_PRIORITY_CLASS, 0x80 = HIGH_PRIORITY_CLASS, 0x20 = NORMAL_PRIORITY_CLASS
-                if seguidas[pid] >= 2 and k32.GetPriorityClass(processo) in (0x8000, 0x80) and k32.SetPriorityClass(processo, 0x20):
-                    baixados.append(pid)
-                    print(f"Vista 3D: o processo que a desenha ocupa {nucleos:.1f} núcleos do processador (não há placa "
-                          "gráfica a desenhar?); passa à prioridade normal, para não atrasar a simulação.")
+                if k32.GetPriorityClass(processo) in (0x8000, 0x80):
+                    k32.SetPriorityClass(processo, 0x20)
+                baixados.append(pid)
+                _simulacao_a_frente()
+                print(f"Vista 3D: o processo que a desenha ocupa {nucleos:.1f} núcleos do processador (não há placa "
+                      "gráfica a desenhar?); a simulação passa à frente dele, para não se atrasar.")
             finally:
                 k32.CloseHandle(processo)
     return baixados
@@ -713,12 +761,15 @@ def vigiar_o_desenho() -> bool:
     (prioridade "acima do normal"; é assim no Chromium). Com placa gráfica não se nota. Sem ela
     (máquina virtual, ambiente de trabalho remoto, falta do driver) é o processador que desenha
     a vista 3D, com os núcleos todos, e o QEMU e o pcbsim, de prioridade normal, só correm de
-    longe a longe: o firmware demora dez vezes mais a arrancar e o LED pisca aos soluços.
+    longe a longe. Como o relógio da simulação anda com o do computador, o firmware demora
+    então dez vezes mais a arrancar e o LED pisca aos soluços.
 
     Um vigia (uma thread) mede esse processo de dois em dois segundos. Quando ocupa mais de um
-    núcleo em duas medições seguidas, é o processador a desenhar: passa-o à prioridade normal,
-    e a vista 3D e a simulação repartem os núcleos. Com placa gráfica nunca chega a isso e nada
-    muda. `PCBSIM_VIGIA_DESENHO=0` desliga-o (testes e comparação). True se o vigia arrancou."""
+    núcleo em duas medições seguidas, é o processador a desenhar: troca as prioridades. O
+    processo que desenha passa à normal; o pcbsim e os simuladores (QEMU, Renode) passam para
+    acima do normal. A vista 3D fica com os núcleos que a simulação não usa. Com placa gráfica
+    nunca chega a isso e nada muda. `PCBSIM_VIGIA_DESENHO=0` desliga-o (testes e comparação).
+    True se o vigia arrancou."""
     global _VIGIA_DO_DESENHO
     if os.name != "nt" or _VIGIA_DO_DESENHO or os.environ.get("PCBSIM_VIGIA_DESENHO") == "0":
         return False

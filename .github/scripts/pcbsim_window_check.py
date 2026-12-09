@@ -267,6 +267,49 @@ def cpu_use(label, root_pid, seconds=5.0):
     note(f"{label}: logical processors of this machine", os.cpu_count())
 
 
+class ThreadEntry(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+        ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", ctypes.c_long), ("tpDeltaPri", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def thread_times(pid):
+    """{thread id: (base priority, CPU seconds used so far)} for the threads of one process."""
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.OpenThread.restype = wintypes.HANDLE
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x4, 0)  # TH32CS_SNAPTHREAD
+    entry = ThreadEntry()
+    entry.dwSize = ctypes.sizeof(ThreadEntry)
+    found = {}
+    more = kernel32.Thread32First(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+    while more:
+        if entry.th32OwnerProcessID == pid:
+            handle = kernel32.OpenThread(0x0800, False, entry.th32ThreadID)  # THREAD_QUERY_LIMITED_INFORMATION
+            if handle:
+                created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+                if kernel32.GetThreadTimes(wintypes.HANDLE(handle), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+                    ticks = sum((part.dwHighDateTime << 32) | part.dwLowDateTime for part in (kernel, user))
+                    found[entry.th32ThreadID] = (entry.tpBasePri, ticks / 1e7)
+                kernel32.CloseHandle(wintypes.HANDLE(handle))
+        more = kernel32.Thread32Next(wintypes.HANDLE(snapshot), ctypes.byref(entry))
+    kernel32.CloseHandle(wintypes.HANDLE(snapshot))
+    return found
+
+
+def thread_use(pid, seconds=3.0):
+    """The threads of one process by base priority: {priority: [how many threads, cores they keep busy]}."""
+    before = thread_times(pid)
+    time.sleep(seconds)
+    after = thread_times(pid)
+    table = {}
+    for thread, (priority, used) in after.items():
+        count, busy = table.get(priority, (0, 0.0))
+        table[priority] = (count + 1, busy + (used - before.get(thread, (priority, used))[1]) / seconds)
+    return {str(priority): [count, round(busy, 2)] for priority, (count, busy) in sorted(table.items())}
+
+
 def command_lines(name):
     """{pid: command line} of the processes with this program name (Windows tells, through PowerShell)."""
     script = (f"Get-CimInstance Win32_Process -Filter \"Name='{name}'\" | "
@@ -312,9 +355,14 @@ def webview_use(label, root_pid, seconds=5.0):
     browser = next((commands[pid] for pid in family if webview_kind(commands.get(pid, "")) == "browser"), "")
     note(f"{label}: feature switches WebView2 was started with",
          [part for part in browser.split() if part.startswith(("--disable-features=", "--enable-features="))])
-    drawing = next((commands[pid] for pid in family if webview_kind(commands.get(pid, "")) == "gpu-process"), "")
+    drawing = next((pid for pid in family if webview_kind(commands.get(pid, "")) == "gpu-process"), None)
     note(f"{label}: how the process that draws was started",
-         [part for part in drawing.split() if part.startswith(("--use-", "--disable-gpu", "--enable-unsafe", "--gpu-preferences")) and len(part) < 60])
+         [part for part in commands.get(drawing, "").split()
+          if part.startswith(("--use-", "--disable-gpu", "--enable-unsafe", "--gpu-preferences")) and len(part) < 60])
+    if drawing is not None:
+        note(f"{label}: threads of the process that draws, base priority: [how many, cores busy]", thread_use(drawing))
+    simulators = [priorities.get(pid) for pid, name in descendants(root_pid).items() if name.lower().startswith("qemu-system")]
+    note(f"{label}: base priority of PCBSim and of its QEMU (8 normal, 10 above normal)", [priorities.get(root_pid), simulators])
     return rows
 
 
@@ -482,6 +530,15 @@ def drawing_ahead(rows):
     return [row for row in rows if (row[1] or 0) > 8 and row[2] > 1.2]
 
 
+def simulation_behind(label, rows):
+    """With the processors drawing the 3D view (more than a core busy), PCBSim and QEMU must be above normal."""
+    busy = [row for row in rows if row[2] > 1.2]
+    priorities = FACTS.get(f"{label}: base priority of PCBSim and of its QEMU (8 normal, 10 above normal)") or [None, []]
+    if busy and ((priorities[0] or 0) <= 8 or any((priority or 0) <= 8 for priority in priorities[1])):
+        return f"{label}: the processors draw the 3D view {busy}, yet PCBSim and QEMU are not ahead of it: {priorities}"
+    return None
+
+
 def scenario_a(flash):
     """PCBSim as it is, first start of the window on this machine."""
     environment = dict(os.environ)
@@ -506,6 +563,8 @@ def scenario_f(flash):
     rhythm, rows = window_run("F", flash, environment)
     if drawing_ahead(rows):
         problem(f"F: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
+    if simulation_behind("F", rows):
+        problem(simulation_behind("F", rows))
     control = FACTS.get("E: firmware start and LED rhythm (it blinks every 0.5 s)") or {}
     note("F against E (the control): LED changes, firmware start in simulated seconds, longest gap",
          {"with the watch": [rhythm["LED changes"], rhythm["firmware start (simulated s)"], rhythm["longest gap (s)"]],
@@ -600,6 +659,8 @@ def scenario_b(flash):
             rows = webview_use("B", first.pid)
             if drawing_ahead(rows):
                 problem(f"B: the process that draws the window still runs ahead of the simulation: {drawing_ahead(rows)}")
+            if simulation_behind("B", rows):
+                problem(simulation_behind("B", rows))
             # On a machine without a graphics card the processors draw the 3D view and share them with QEMU,
             # so the firmware may boot more slowly here: wait for the LED instead of expecting it at once.
             started = time.time()
@@ -619,7 +680,11 @@ def scenario_b(flash):
         if log_file.is_file():
             text = log_file.read_text(encoding="utf-8", errors="replace")
             (OUT_DIR / "window-b-pcbsim.log").write_text(text, encoding="utf-8")
-            note("B: LED rhythm, simulation started with the 3D view already on the screen", led_rhythm(text))
+            rhythm = led_rhythm(text)
+            note("B: LED rhythm, simulation started with the 3D view already on the screen", rhythm)
+            # Without PCBSim's watch this took 30 to 34 simulated seconds on the machine of the checks (2 s with no window).
+            if (rhythm["first LED change (simulated s)"] or 999) > 15:
+                problem(f"B: the firmware needed {rhythm['first LED change (simulated s)']} simulated seconds to start with the 3D view on the screen")
             note("B: what PCBSim said about the 3D view", [line for line in text.splitlines() if line.startswith("Vista 3D")])
             note("B: end of the application's log", text[-1500:])
 
