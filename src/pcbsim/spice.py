@@ -3,7 +3,8 @@
 Sem programa externo (decisão do dono): o PCBSim.app traz a libngspice em
 `Resources/ferramentas/ngspice/` e carrega-a com `ctypes`. Fora da app procura-se em
 `PCBSIM_NGSPICE` (caminho da biblioteca), `~/.pcbsim/ngspice/lib`, no Homebrew
-(`brew install libngspice`) e nas pastas do sistema.
+(`brew install libngspice`) e nas pastas do sistema. No Windows, a `ngspice.dll` que vem
+com o KiCad (`<programas>/KiCad/<versão>/bin`) ou a do pacote do ngspice (`C:/Spice64_dll`).
 
 Os modelos de código do XSPICE (`*.cm`) carregam-se de `PCBSIM_NGSPICE_CM` (pasta)
 ou da pasta `ngspice` ao lado da biblioteca, com o comando `codemodel`, para não
@@ -32,6 +33,8 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import plataforma
 
 
 class ErroSpice(RuntimeError):
@@ -85,6 +88,9 @@ def candidatos() -> list[Path]:
     pastas = [casa / "ngspice" / "lib", Path("/opt/homebrew/lib"), Path("/usr/local/lib"), Path("/usr/lib/x86_64-linux-gnu"),
               Path("/usr/lib/aarch64-linux-gnu"), Path("/usr/lib"), Path("/usr/lib64")]
     out += [p / n for p in pastas for n in NOMES]
+    if sys.platform == "win32":  # a do KiCad (a versão mais nova primeiro) e a do pacote do ngspice
+        out += [Path(p) for p in plataforma.procurar("KiCad/*/bin/ngspice.dll")]
+        out.append(Path(os.environ.get("SystemDrive", "C:") + "\\") / "Spice64_dll" / "dll-vs" / "ngspice.dll")
     achada = ctypes.util.find_library("ngspice")
     if achada:
         out.append(Path(achada))

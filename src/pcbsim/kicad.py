@@ -20,6 +20,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import plataforma
 from . import sexpr as sx
 from .netlist import Component, Netlist, Pin
 
@@ -67,7 +68,8 @@ def find_kicad_cli() -> str | None:
     found = shutil.which("kicad-cli")
     if found:
         return found
-    for c in KICAD_CLI_CANDIDATES:
+    # Windows: o instalador do KiCad não põe o kicad-cli no PATH; fica em <programas>\KiCad\<versão>\bin.
+    for c in KICAD_CLI_CANDIDATES + plataforma.procurar("KiCad/*/bin/kicad-cli.exe"):
         if Path(c).exists():
             return c
     return None
@@ -123,6 +125,10 @@ def parse_netlist_file(path: Path) -> Netlist:
             n = sx.value(f, "name")
             if n and len(f) >= 3 and isinstance(f[-1], str):
                 comp.fields[n] = f[-1]
+        # O kicad-cli do KiCad 7 só põe a datasheet fora dos (fields); o 8 e o 9 põem-na nos dois sítios.
+        ficha = sx.value(c, "datasheet")
+        if isinstance(ficha, str) and ficha and "Datasheet" not in comp.fields:
+            comp.fields["Datasheet"] = ficha
         for num, name in libpart_pins.get((lib, part), {}).items():
             comp.pins[num] = Pin(number=num, name=name)
         nl.components[ref] = comp

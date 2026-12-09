@@ -13,6 +13,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import plataforma
+
 FLASH_SIZE = 4 * 1024 * 1024
 
 
@@ -33,15 +35,26 @@ def find_pio() -> str:
     if env and Path(env).exists():
         return env
     # Primeiro o pio do mesmo ambiente Python (venv), depois o do PATH.
-    for name in ("pio", "platformio"):
-        local = Path(sys.executable).parent / name
-        if local.exists():
-            return str(local)
+    # No Windows os programas do Python ficam em Scripts\ (ao lado do python.exe, ou na pasta do utilizador).
+    pastas = [Path(sys.executable).parent]
+    if os.name == "nt":
+        import sysconfig
+
+        pastas.append(Path(sys.executable).parent / "Scripts")
+        try:
+            pastas.append(Path(sysconfig.get_path("scripts", "nt_user")))  # pip install --user
+        except (KeyError, TypeError):
+            pass
+    for pasta in pastas:
+        for name in ("pio", "platformio"):
+            local = pasta / plataforma.exe(name)
+            if local.exists():
+                return str(local)
     for name in ("pio", "platformio"):
         found = shutil.which(name)
         if found:
             return found
-    home = Path.home() / ".platformio" / "penv" / "bin" / "pio"
+    home = Path.home() / ".platformio" / "penv" / ("Scripts" if os.name == "nt" else "bin") / plataforma.exe("pio")
     if home.exists():
         return str(home)
     raise FirmwareError(
@@ -196,10 +209,13 @@ def find_arduino_cli() -> str:
     env = os.environ.get("PCBSIM_ARDUINO_CLI")
     if env and Path(env).exists():
         return env
-    for c in (shutil.which("arduino-cli"), "/opt/homebrew/bin/arduino-cli", "/usr/local/bin/arduino-cli"):
+    # Windows: o instalador do arduino-cli, ou o que vem dentro do Arduino IDE 2.
+    no_windows = plataforma.procurar("Arduino CLI/arduino-cli.exe", "Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe")
+    for c in (shutil.which("arduino-cli"), "/opt/homebrew/bin/arduino-cli", "/usr/local/bin/arduino-cli", *no_windows):
         if c and Path(c).exists():
             return c
-    raise FirmwareError("arduino-cli não encontrado. Instala com `brew install arduino-cli` e o core esp32 "
+    instalar = "winget install ArduinoSA.CLI" if os.name == "nt" else "brew install arduino-cli"
+    raise FirmwareError(f"arduino-cli não encontrado. Instala com `{instalar}` e o core esp32 "
                         "(`arduino-cli core install esp32:esp32`), ou define PCBSIM_ARDUINO_CLI.")
 
 

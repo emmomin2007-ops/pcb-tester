@@ -15,13 +15,11 @@ consegue enviar application/json para aqui sem CORS, que nunca damos).
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import __version__, espaco, estaticos
+from . import __version__, espaco, estaticos, plataforma
 
 ESTATICOS = {
     "/": "ui/inicio.html",
@@ -239,12 +237,11 @@ class Api:
         return (r if isinstance(r, str) else r[0]) if r else ""
 
     def mostrar(self, caminho: str) -> bool:
-        """Mostra o ficheiro no Finder (só caminhos de projetos da lista)."""
+        """Mostra o ficheiro no Finder ou, no Windows, no Explorador (só caminhos de projetos da lista)."""
         esp = espaco.Espaco.carregar()
-        if esp.por_ficheiro(Path(caminho)) is None or sys.platform != "darwin":
+        if esp.por_ficheiro(Path(caminho)) is None:
             return False
-        subprocess.run(["open", "-R", caminho], check=False)
-        return True
+        return plataforma.mostrar_no_gestor(caminho)
 
 
 def main() -> int:

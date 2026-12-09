@@ -29,7 +29,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import projeto_sim
+from . import plataforma, projeto_sim
 
 FORMATO = "pcbsim-espaco"
 VERSAO = 1
@@ -46,7 +46,7 @@ def casa() -> Path:
 
 def raiz() -> Path:
     """Pasta onde ficam os projetos importados do KiCad."""
-    return Path(os.environ.get("PCBSIM_ESPACO") or Path.home() / "Documents" / "pcbsim-placas").expanduser()
+    return Path(os.environ.get("PCBSIM_ESPACO") or plataforma.documentos() / "pcbsim-placas").expanduser()
 
 
 def _indice() -> Path:

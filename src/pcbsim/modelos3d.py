@@ -11,7 +11,7 @@ Depois, o modelo do footprint (ex.: `${KICAD8_3DMODEL_DIR}/Resistor_SMD.3dshapes
 R_0805_2012Metric.wrl`). Procura-se por esta ordem:
 
 1. no projeto (`${KIPRJMOD}`) ou numa variável de ambiente com o mesmo nome;
-2. na instalação do KiCad (macOS, Linux);
+2. na instalação do KiCad (macOS, Linux, Windows);
 3. na cache do pcbsim (`~/.pcbsim/modelos3d`);
 4. na biblioteca oficial do KiCad (só STEP), que é descarregada e fica na cache.
 
@@ -31,6 +31,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import plataforma
+
 OFICIAL = "https://gitlab.com/kicad/libraries/kicad-packages3D/-/raw/master/"
 CACHE = Path.home() / ".pcbsim" / "modelos3d"
 
@@ -40,6 +42,8 @@ SISTEMA = [
     Path("/usr/share/kicad/3dmodels"),
     Path("/usr/local/share/kicad/3dmodels"),
     Path("/usr/share/kicad-packages3D"),
+    # Windows: <programas>\KiCad\<versão>\share\kicad\3dmodels (a versão mais nova primeiro)
+    *(Path(p) for p in plataforma.procurar("KiCad/*/share/kicad/3dmodels")),
 ]
 
 _VAR = re.compile(r"^\$\{([A-Z0-9_]+)\}[/\\]?(.*)$")

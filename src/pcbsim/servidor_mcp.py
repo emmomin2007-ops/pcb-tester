@@ -19,7 +19,7 @@ import tomllib
 import traceback
 from pathlib import Path
 
-from . import __version__, kicad, projeto_sim
+from . import __version__, kicad, plataforma, projeto_sim
 
 VERSOES = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -1116,8 +1116,14 @@ def servir(entrada=None, saida=None) -> int:
         fd = os.dup(1)
         os.dup2(2, 1)  # nada de texto solto no canal do protocolo
         sys.stdout = sys.stderr
-        saida = os.fdopen(fd, "w", encoding="utf-8", buffering=1)
-    entrada = entrada or sys.stdin
+        # newline="\n": no Windows cada mensagem acabava em \r\n.
+        saida = os.fdopen(fd, "w", encoding="utf-8", buffering=1, newline="\n")
+    if entrada is None:
+        entrada = sys.stdin
+        try:  # o protocolo é UTF-8; no Windows o stdin vinha na página de códigos do sistema
+            entrada.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
     for linha in entrada:
         linha = linha.strip()
         if not linha:
@@ -1149,13 +1155,17 @@ def config_claude_desktop() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
     if os.name == "nt":
+        # O Claude Desktop instalado como pacote (MSIX) lê a configuração da pasta virtual do pacote, não de %APPDATA%.
+        pacote = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Claude_pzs8sxrjxfjjc" / "LocalCache" / "Roaming" / "Claude"
+        if os.environ.get("LOCALAPPDATA") and pacote.is_dir():
+            return pacote / "claude_desktop_config.json"
         return Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
     return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
 def comando() -> dict:
     """A entrada de mcpServers que arranca este pcbsim (o Python que está a correr: o do venv ou o da app)."""
-    return {"command": sys.executable, "args": ["-m", "pcbsim", "mcp"]}
+    return {"command": plataforma.python_de_consola(), "args": ["-m", "pcbsim", "mcp"]}
 
 
 def _translocada() -> bool:

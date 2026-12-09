@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, board, firmware, kicad, projeto_sim, qemu
+from . import __version__, board, firmware, kicad, plataforma, projeto_sim, qemu
 from .sexpr import SExprError
 
 
@@ -199,7 +199,7 @@ def cmd_verificar(args) -> int:
 
     rn = renode.encontrar()
     print(f"Renode (STM32): {' '.join(rn)}" if rn else "Renode (STM32): não encontrado; só é preciso para placas com STM32 "
-          "(renode-<versão>.osx-arm64-portable.dmg em https://github.com/renode/renode/releases)")
+          f"({renode.como_instalar()})")
     return 0 if ok else 1
 
 
@@ -1129,6 +1129,8 @@ def find_pcb(sch: Path) -> Path | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    plataforma.saida_utf8()  # Windows: o mesmo texto que no macOS quando a saída vai para outro programa
+    plataforma.sem_janelas_de_consola()  # Windows sem consola: o QEMU e os outros não abrem janelas pretas
     ap = argparse.ArgumentParser(prog="pcbsim", description="Simulador de PCBs com o firmware real do MCU")
     ap.add_argument("--version", action="version", version=f"pcbsim {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)

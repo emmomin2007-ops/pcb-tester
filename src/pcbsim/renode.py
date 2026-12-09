@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import plataforma
 from .qemu import GpioState, GpioTracker, QemuError
 
 # família -> (plataforma do Renode, endereço do GPIOA, distância entre portos, tipo de GPIO, relógio por omissão em Hz)
@@ -120,7 +121,8 @@ def e_stm32(familia: str | None) -> bool:
 
 def encontrar() -> list[str] | None:
     """Comando para correr o Renode: `PCBSIM_RENODE`/`RENODE`, o PATH, a app no Mac
-    (ou dentro do PCBSim.app, em `Resources/ferramentas/renode`)."""
+    (ou dentro do PCBSim.app, em `Resources/ferramentas/renode`) e, no Windows, onde o
+    instalador do Renode o põe."""
     for var in ("PCBSIM_RENODE", "RENODE"):
         if os.environ.get(var):
             c = os.environ[var]
@@ -138,10 +140,17 @@ def encontrar() -> list[str] | None:
     no_path = shutil.which("renode")
     if no_path:
         return [no_path]
-    for c in CANDIDATOS:
+    for c in CANDIDATOS + plataforma.procurar("Renode/bin/Renode.exe", "Renode/Renode.exe", "Renode/renode.exe"):
         if Path(c).exists():
             return ["sh", c] if c.endswith(".command") else [c]
     return None
+
+
+def como_instalar() -> str:
+    """Uma linha a dizer de onde vem o Renode neste sistema (para as mensagens)."""
+    if os.name == "nt":
+        return "renode-<versão>.setup.exe ou renode-<versão>.windows-portable.zip em https://github.com/renode/renode/releases"
+    return "renode-<versão>.osx-arm64-portable.dmg em https://github.com/renode/renode/releases"
 
 
 def porto_pino(g: int) -> tuple[str, int]:
@@ -248,6 +257,8 @@ class RenodeRunner:
         self.elf_m4 = m4 if familia in DOIS_NUCLEOS and m4.exists() and m4 != self.elf else None
         self.renode = renode or encontrar()
         if not self.renode:
+            if os.name == "nt":
+                raise QemuError(f"Renode não encontrado. No Windows: instala o {como_instalar()} (ou PCBSIM_RENODE=<caminho do Renode.exe>).")
             raise QemuError("Renode não encontrado. No Mac: descarrega o renode-<versão>.osx-arm64-portable.dmg em "
                             "https://github.com/renode/renode/releases e arrasta-o para Aplicações (ou PCBSIM_RENODE=<caminho>).")
         self.plataforma, self.base, self.passo_porto, self.tipo, relogio = FAMILIAS[familia]
