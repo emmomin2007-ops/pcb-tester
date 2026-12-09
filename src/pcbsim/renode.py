@@ -90,7 +90,8 @@ ADC_VREF_V = 3.3  # VDDA/VREF+ suposto
 ADC_STM32 = {
     "stm32f4": {
         "nome": "adc1",
-        "repl": "adc1: Analog.STM32_ADC @ sysbus 0x40012000\n    -> nvic@18\n",
+        # "IRQ ->": o STM32_ADC do Renode tem duas saídas (IRQ e DMARequest), e sem nome o Renode recusa a plataforma.
+        "repl": "adc1: Analog.STM32_ADC @ sysbus 0x40012000\n    IRQ -> nvic@18\n",
         "canais": {**{g: g for g in range(8)}, 16: 8, 17: 9, **{32 + i: 10 + i for i in range(6)}},
         "texto": "PA0-PA7, PB0, PB1, PC0-PC5",
     },
@@ -155,6 +156,13 @@ def como_instalar() -> str:
 
 def porto_pino(g: int) -> tuple[str, int]:
     return PORTOS[g // 16], g % 16
+
+
+def _c(caminho) -> str:
+    """Um caminho para um comando do monitor do Renode (`@caminho`): cada espaço leva uma
+    barra antes. No Windows a pasta do utilizador, onde ficam os ficheiros temporários,
+    tem muitas vezes espaços no nome."""
+    return str(caminho).replace(" ", "\\ ")
 
 
 class Monitor:
@@ -301,6 +309,7 @@ class RenodeRunner:
         sem_janela = "--disable-gui" if "--disable-gui" in ajuda else "--disable-xwt"
         self.proc = subprocess.Popen(self.renode + [sem_janela, "-P", str(porto)], stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        plataforma.vigiar(self.proc.pid)  # Windows: se o pcbsim morrer sem arrumar, o Renode não fica órfão
         threading.Thread(target=self._ler_saida, daemon=True).start()
         try:
             self.mon = Monitor(porto)
@@ -319,7 +328,7 @@ class RenodeRunner:
         elif self.adc:
             plataforma = self._dir / "com-adc.repl"
             plataforma.write_text(f'using "{self.plataforma}"\n\n' + ADC_STM32[self.familia]["repl"], encoding="utf-8")
-        r = self.mon.lote(["mach create", f"machine LoadPlatformDescription @{plataforma}", f"sysbus LoadELF @{self.elf}",
+        r = self.mon.lote(["mach create", f"machine LoadPlatformDescription @{_c(plataforma)}", f"sysbus LoadELF @{_c(self.elf)}",
                            f"sysbus.nvic Frequency {self.relogio_hz}"])
         for c, resp in zip(("plataforma", "firmware"), r[1:3]):
             if re.search(r"error|could not|no such", resp, re.I):
@@ -330,7 +339,7 @@ class RenodeRunner:
                 raise QemuError(f"firmware do Cortex-M4: {r[0][:300]}")
         for u in UARTS:
             ficheiro = self._dir / f"{u}.txt"
-            resp = self.mon.cmd(f"sysbus.{u} CreateFileBackend @{ficheiro} true")
+            resp = self.mon.cmd(f"sysbus.{u} CreateFileBackend @{_c(ficheiro)} true")
             if not re.search(r"error|no such|could not|not found", resp, re.I):
                 self.uarts.append(u)
                 threading.Thread(target=self._ler_uart, args=(ficheiro,), daemon=True).start()
@@ -343,7 +352,7 @@ class RenodeRunner:
         """Carrega o ELF do M4 no cpu2 (o PC e a pilha vêm da tabela de vetores no banco 2
         da flash) e põe o SysTick dele no relógio do M4."""
         d = DOIS_NUCLEOS[self.familia]
-        return [f"sysbus LoadELF @{self.elf_m4} false true cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
+        return [f"sysbus LoadELF @{_c(self.elf_m4)} false true cpu2", f"cpu2 VectorTableOffset {d['vtor_m4']:#x}",
                 f"sysbus.nvic2 Frequency {d['relogio_m4_hz']}"]
 
     def _ler_saida(self) -> None:
