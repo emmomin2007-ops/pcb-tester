@@ -8,6 +8,10 @@ Scenarios, done the way a user does them:
      first window and exits; the simulation is started through the window's own interface;
      no console window appears for QEMU; closing the window stops everything.
   C. Control for the console windows: what happens without and with PCBSim's fix.
+  D. No window: PCBSim without a console is as fast as with one.
+  E. Control for A: the same run with WebView2 as pywebview alone starts it, where the process that
+     draws the window runs above the other programs. PCBSim asks for normal priority, so that the 3D
+     view does not keep QEMU waiting on a machine whose processors do the drawing (no graphics card).
 
 Screenshots and a JSON report are written to --out-dir. Windows only.
 """
@@ -62,7 +66,7 @@ class ProcessEntry(ctypes.Structure):
 
 
 def processes():
-    """Every process as (pid, parent pid, name)."""
+    """Every process as (pid, parent pid, name, base priority: 8 normal, 10 above normal)."""
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)
     entry = ProcessEntry()
@@ -70,7 +74,7 @@ def processes():
     found = []
     more = kernel32.Process32FirstW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
     while more:
-        found.append((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile))
+        found.append((entry.th32ProcessID, entry.th32ParentProcessID, entry.szExeFile, entry.pcPriClassBase))
         more = kernel32.Process32NextW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
     kernel32.CloseHandle(wintypes.HANDLE(snapshot))
     return found
@@ -79,12 +83,12 @@ def processes():
 def descendants(root_pid):
     """The process and everything started from it: {pid: name}."""
     everything = processes()
-    names = {pid: name for pid, _, name in everything}
+    names = {pid: name for pid, _, name, _ in everything}
     family = {root_pid: names.get(root_pid, "?")}
     grew = True
     while grew:
         grew = False
-        for pid, parent, name in everything:
+        for pid, parent, name, _ in everything:
             if parent in family and pid not in family:
                 family[pid] = name
                 grew = True
@@ -92,7 +96,7 @@ def descendants(root_pid):
 
 
 def count_named(name):
-    return sum(1 for _, _, process_name in processes() if process_name.lower() == name.lower())
+    return sum(1 for _, _, process_name, _ in processes() if process_name.lower() == name.lower())
 
 
 def windows(pids=None, visible_only=True):
@@ -227,19 +231,27 @@ def brief_state(state):
             "ficheiro": state.get("ficheiro"), "tem_placa": state.get("tem_placa"), "perifericos": peripherals, "numbers": numbers}
 
 
-def cpu_seconds(pids):
-    """CPU time used so far by each program name among these processes."""
-    totals = {}
+def cpu_seconds_each(pids):
+    """CPU time used so far by each of these processes: {pid: seconds}."""
+    used = {}
     kernel32.OpenProcess.restype = wintypes.HANDLE
-    for pid, name in pids.items():
+    for pid in pids:
         handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             continue
         created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
         if kernel32.GetProcessTimes(wintypes.HANDLE(handle), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
-            ticks = sum((part.dwHighDateTime << 32) | part.dwLowDateTime for part in (kernel, user))
-            totals[name.lower()] = totals.get(name.lower(), 0.0) + ticks / 1e7
+            used[pid] = sum((part.dwHighDateTime << 32) | part.dwLowDateTime for part in (kernel, user)) / 1e7
         kernel32.CloseHandle(wintypes.HANDLE(handle))
+    return used
+
+
+def cpu_seconds(pids):
+    """CPU time used so far by each program name among these processes ({pid: name})."""
+    totals = {}
+    for pid, seconds in cpu_seconds_each(pids).items():
+        name = pids[pid].lower()
+        totals[name] = totals.get(name, 0.0) + seconds
     return totals
 
 
@@ -251,6 +263,82 @@ def cpu_use(label, root_pid, seconds=5.0):
     use = {name: round((after[name] - before.get(name, 0.0)) / seconds, 2) for name in after}
     note(f"{label}: processor cores busy, per program", {name: value for name, value in sorted(use.items()) if value >= 0.01})
     note(f"{label}: logical processors of this machine", os.cpu_count())
+
+
+def command_lines(name):
+    """{pid: command line} of the processes with this program name (Windows tells, through PowerShell)."""
+    script = (f"Get-CimInstance Win32_Process -Filter \"Name='{name}'\" | "
+              "ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }")
+    try:
+        listing = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                 capture_output=True, text=True, errors="replace", timeout=240, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    found = {}
+    for line in listing.splitlines():
+        pid, _, command = line.partition("\t")
+        if pid.strip().isdigit():
+            found[int(pid)] = command
+    return found
+
+
+def webview_kind(command):
+    """What a WebView2 process is, from its command line: browser, gpu-process, renderer, utility..."""
+    parts = command.split()
+    kind = next((part[len("--type="):] for part in parts if part.startswith("--type=")), "browser" if command else "?")
+    if kind == "utility":
+        detail = next((part.split("=", 1)[1] for part in parts if part.startswith("--utility-sub-type=")), "")
+        if detail:
+            kind = f"utility ({detail.rsplit('.', 1)[-1]})"
+    return kind
+
+
+def webview_use(label, root_pid, seconds=5.0):
+    """The WebView2 processes under the window, one by one: what each is, its priority, the cores it keeps busy."""
+    family = [pid for pid, name in descendants(root_pid).items() if name.lower() == "msedgewebview2.exe"]
+    commands = command_lines("msedgewebview2.exe")
+    priorities = {pid: priority for pid, _, _, priority in processes()}
+    before = cpu_seconds_each(family)
+    time.sleep(seconds)
+    after = cpu_seconds_each(family)
+    rows = []
+    for pid in family:
+        if pid in after:
+            rows.append([webview_kind(commands.get(pid, "")), priorities.get(pid), round((after[pid] - before.get(pid, 0.0)) / seconds, 2)])
+    rows.sort(key=lambda row: -row[2])
+    note(f"{label}: WebView2 processes (kind, base priority where 8 is normal and 10 above normal, cores busy)", rows)
+    browser = next((commands[pid] for pid in family if webview_kind(commands.get(pid, "")) == "browser"), "")
+    note(f"{label}: feature switches WebView2 was started with",
+         [part for part in browser.split() if part.startswith(("--disable-features=", "--enable-features="))])
+    return rows
+
+
+def led_rhythm(text, led="D1"):
+    """From the events PCBSim prints: when the firmware started and how evenly its LED blinks (every 0.5 s)."""
+    started = None
+    changes = []
+    for line in text.splitlines():
+        if not line.startswith("[") or "s] " not in line:
+            continue
+        try:
+            moment = float(line[1:line.index("s] ")])
+        except ValueError:
+            continue
+        what = line[line.index("s] ") + 3:]
+        if started is None and "blink: arranque" in what:
+            started = moment
+        if what.startswith(led + " "):
+            changes.append(moment)
+    gaps = sorted(round(later - earlier, 3) for earlier, later in zip(changes, changes[1:]))
+    return {
+        "firmware start (simulated s)": started,
+        "first LED change (simulated s)": changes[0] if changes else None,
+        "last LED change (simulated s)": changes[-1] if changes else None,
+        "LED changes": len(changes),
+        "median gap (s)": gaps[len(gaps) // 2] if gaps else None,
+        "longest gap (s)": gaps[-1] if gaps else None,
+        "gaps over 1 s": sum(1 for gap in gaps if gap > 1.0),
+    }
 
 
 def stop(process, label):
@@ -288,53 +376,81 @@ def project_copy(name, flash):
     return copy, project_file
 
 
-# --- A. pcbsim simular: the window on the project, simulating --------------------------------------
+# --- A and E. pcbsim simular: the window on the project, simulating ----------------------------------
+
+PYWEBVIEW_ALONE = "--disable-features=ElasticOverscroll"  # what pywebview by itself asks WebView2 for
 
 
-def scenario_a(flash):
+def window_run(label, flash, environment=None, picture=None):
+    """`pcbsim simular <project> --flash <image>` with its window; returns the LED's rhythm and the WebView2 processes."""
     port = free_port()
     blink, _ = project_copy("blink", flash)
-    log_path = OUT_DIR / "window-a-log.txt"
+    log_path = OUT_DIR / f"window-{label.lower()}-log.txt"
+    rows = []
     with open(log_path, "wb") as log:
         process = subprocess.Popen(
             [sys.executable, "-m", "pcbsim", "simular", str(blink), "--porta", str(port), "--flash", flash, "--serie"],
-            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment,
         )
         started = time.time()
         base = f"http://127.0.0.1:{port}"
-        if wait_for("A: the project's interface answers", lambda: get_json(base + "/estado"), 150, process):
-            note("A: seconds until the interface answered", round(time.time() - started, 1))
+        if wait_for(f"{label}: the project's interface answers", lambda: get_json(base + "/estado"), 150, process):
+            note(f"{label}: seconds until the interface answered", round(time.time() - started, 1))
             window = main_window(process.pid)
             if window is None:
-                problem("A: no window appeared")
+                problem(f"{label}: no window appeared")
             else:
-                note("A: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
-            state = wait_for("A: the simulation is running", lambda: get_json(base + "/estado").get("fase") == "simular" and get_json(base + "/estado"), 180, process, pause=2)
+                note(f"{label}: window", {key: window[key] for key in ("title", "class", "rect", "maximized")})
+            state = wait_for(f"{label}: the simulation is running",
+                             lambda: get_json(base + "/estado").get("fase") == "simular" and get_json(base + "/estado"), 180, process, pause=2)
             time.sleep(15)  # let the 3D view draw and the LED blink a few times
             family = descendants(process.pid)
             webviews = sum(1 for name in family.values() if name.lower() == "msedgewebview2.exe")
-            note("A: WebView2 processes of the window", webviews)
+            note(f"{label}: WebView2 processes of the window", webviews)
             if not webviews:
-                problem("A: no WebView2 process, so the window is not the Edge (Chromium) one")
-            note("A: QEMU running under the window", sum(1 for name in family.values() if name.lower() == "qemu-system-xtensa.exe"))
-            colours = screenshot("window-a-simulating.png")
-            if 0 < colours < 12:
-                problem(f"A: the screenshot looks blank ({colours} colours)")
+                problem(f"{label}: no WebView2 process, so the window is not the Edge (Chromium) one")
+            note(f"{label}: QEMU running under the window", sum(1 for name in family.values() if name.lower() == "qemu-system-xtensa.exe"))
+            if picture:
+                colours = screenshot(picture)
+                if 0 < colours < 12:
+                    problem(f"{label}: the screenshot looks blank ({colours} colours)")
             if state:
-                note("A: state", brief_state(get_json(base + "/estado")))
-                cpu_use("A", process.pid)
-                note("A: state 5 s later", brief_state(get_json(base + "/estado")))
+                note(f"{label}: state", brief_state(get_json(base + "/estado")))
+                cpu_use(label, process.pid)
+                note(f"{label}: state 5 s later", brief_state(get_json(base + "/estado")))
+                rows = webview_use(label, process.pid)
             window = main_window(process.pid, wait=5)
             if window:
-                note("A: window title while simulating", window["title"])
-        stop(process, "A")
+                note(f"{label}: window title while simulating", window["title"])
+        stop(process, label)
     text = log_path.read_text(encoding="utf-8", errors="replace")
     events = [line for line in text.splitlines() if line.startswith("[") and "s] " in line]
-    note("A: events printed while the window simulated", len(events))
-    note("A: first events", events[:6])
+    note(f"{label}: events printed while the window simulated", len(events))
+    note(f"{label}: first events", events[:6])
     if len([line for line in events if "s\u00e9rie" not in line]) < 3:
-        problem("A: fewer than 3 LED changes while simulating in the window")
-    note("A: end of the log", text[-1200:])
+        problem(f"{label}: fewer than 3 LED changes while simulating in the window")
+    rhythm = led_rhythm(text)
+    note(f"{label}: firmware start and LED rhythm (it blinks every 0.5 s)", rhythm)
+    note(f"{label}: end of the log", text[-1200:])
+    return rhythm, rows
+
+
+def scenario_a(flash):
+    """PCBSim as it is: it asks WebView2 for normal priority for the process that draws."""
+    environment = dict(os.environ)
+    environment.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+    _, rows = window_run("A", flash, environment, picture="window-a-simulating.png")
+    above = [row for row in rows if (row[1] or 0) > 8]
+    if above:
+        problem(f"A: PCBSim asked WebView2 for normal priority, yet these processes run above it: {above}")
+
+
+def scenario_e(flash):
+    """The control for A: WebView2 as pywebview alone starts it (PCBSim leaves a variable the user set alone)."""
+    environment = dict(os.environ)
+    environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = PYWEBVIEW_ALONE
+    _, rows = window_run("E", flash, environment)
+    note("E: WebView2 processes above normal priority in the control", [row for row in rows if (row[1] or 0) > 8])
 
 
 # --- B. the launcher without a console, one single window ------------------------------------------
@@ -421,6 +537,7 @@ def scenario_b(flash):
             note("B: state while simulating", brief_state(get_json(base + "/estado")))
             cpu_use("B", first.pid)
             note("B: state 5 s later", brief_state(get_json(base + "/estado")))
+            webview_use("B", first.pid)
             # On a machine without a graphics card the 3D view is drawn by the processors and leaves little for
             # QEMU, so the firmware boots slowly here: wait for the LED instead of expecting it at once.
             started = time.time()
@@ -440,6 +557,7 @@ def scenario_b(flash):
         if log_file.is_file():
             text = log_file.read_text(encoding="utf-8", errors="replace")
             (OUT_DIR / "window-b-pcbsim.log").write_text(text, encoding="utf-8")
+            note("B: LED rhythm, simulation started with the 3D view already on the screen", led_rhythm(text))
             note("B: end of the application's log", text[-1500:])
 
 
@@ -482,12 +600,35 @@ def scenario_d(flash):
             problem(f"D: {label}: PCBSim said QEMU ended with an error after stopping it itself")
 
 
+def versions():
+    """Which pywebview and which WebView2 runtime drew the window."""
+    try:
+        from importlib import metadata
+
+        note("pywebview", metadata.version("pywebview"))
+    except Exception as error:  # a fact for the report, not a requirement of the run
+        note("pywebview", f"unknown: {error!r}")
+    import winreg
+
+    client = "Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\" + client),
+                      (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + client), (winreg.HKEY_CURRENT_USER, "SOFTWARE\\" + client)):
+        try:
+            with winreg.OpenKey(root, key) as handle:
+                note("WebView2 runtime", str(winreg.QueryValueEx(handle, "pv")[0]))
+                return
+        except OSError:
+            continue
+    note("WebView2 runtime", "not found in the registry")
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     user32.SetProcessDPIAware()
     note("screen", [user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)])
     flash = str(Path(ARGS.flash).resolve())
-    for scenario, arguments in ((scenario_a, (flash,)), (scenario_b, (flash,)), (scenario_c, ()), (scenario_d, (flash,))):
+    versions()
+    for scenario, arguments in ((scenario_a, (flash,)), (scenario_e, (flash,)), (scenario_b, (flash,)), (scenario_c, ()), (scenario_d, (flash,))):
         try:
             scenario(*arguments)
         except Exception as error:  # one scenario must not hide the others

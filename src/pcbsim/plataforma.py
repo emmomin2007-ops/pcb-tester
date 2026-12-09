@@ -10,7 +10,8 @@
 - Texto (`saida_utf8`): UTF-8 também no Windows, quando a saída vai para outro programa.
 - Programas e pastas (`exe`, `pasta_curta`, `procurar`, `documentos`, `mostrar_no_gestor`,
   `caminho_ascii`: o QEMU para Windows não abre caminhos com acentos).
-- A janela (`tem_webview2`, `cabe_no_ecra`): o que o pywebview precisa no Windows.
+- A janela (`tem_webview2`, `cabe_no_ecra`, `prioridade_normal_no_desenho`): o que o
+  pywebview precisa no Windows.
 
 O resto do pcbsim não dá pela diferença: os mesmos bytes, pela mesma ordem.
 `PCBSIM_LIGACAO=tcp` usa o TCP também no macOS e no Linux (para os testes).
@@ -558,3 +559,22 @@ def cabe_no_ecra(largura: int, altura: int) -> bool:
         return largura * escala <= area.right - area.left and altura * escala <= area.bottom - area.top
     except (AttributeError, OSError):
         return True
+
+
+ARGUMENTOS_WEBVIEW2 = "--disable-features=ElasticOverscroll,GpuProcessHighPriorityWin"
+
+
+def prioridade_normal_no_desenho() -> None:
+    """Windows: o processo do WebView2 que desenha a janela corre, por omissão, à frente dos
+    outros programas (prioridade "acima do normal"). Com placa gráfica não se nota. Sem ela
+    (máquina virtual, ambiente de trabalho remoto, falta do driver) é o processador que
+    desenha a vista 3D, com os núcleos todos, e o QEMU e o pcbsim, de prioridade normal,
+    ficam à espera de vez: o firmware arranca muito mais devagar e o LED pisca aos soluços.
+    Pede-se ao WebView2 a prioridade normal para esse processo: a vista 3D e a simulação
+    repartem os núcleos.
+
+    Vai pela variável que o WebView2 lê ao arrancar. O pywebview já desliga o
+    `ElasticOverscroll` com a mesma opção e só a última vale, por isso repete-se aqui. Quem
+    definir a variável fica com o que definiu. Noutro sistema: nada."""
+    if os.name == "nt":
+        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ARGUMENTOS_WEBVIEW2)

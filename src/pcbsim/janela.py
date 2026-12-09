@@ -510,6 +510,7 @@ def abrir_janela(url: str, api: Api, projeto: bool) -> bool:
         return False
     if not plataforma.tem_webview2():
         return False
+    plataforma.prioridade_normal_no_desenho()  # Windows: a vista 3D não passa à frente do QEMU
     claro = estaticos.tema() == "claro"
     if projeto:  # fundo da vista 3D do OrcaSlicer
         fundo = "#E7E7E7" if claro else "#54545A"

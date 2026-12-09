@@ -421,12 +421,28 @@ if os.name == "nt":
         assert plataforma.tem_webview2() in (True, False)
         assert plataforma.cabe_no_ecra(1, 1) and not plataforma.cabe_no_ecra(100_000, 100_000)
 
+    def test_no_windows_a_vista_3d_nao_passa_a_frente_do_qemu(monkeypatch):
+        variavel = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+        monkeypatch.setenv(variavel, "")  # para o monkeypatch repor no fim o que havia antes do teste
+        monkeypatch.delenv(variavel)
+        plataforma.prioridade_normal_no_desenho()
+        opcoes = os.environ[variavel].split()
+        assert len(opcoes) == 1 and opcoes[0].startswith("--disable-features=")
+        # O que o pywebview já desligava continua desligado: só vale o último --disable-features.
+        assert set(opcoes[0].split("=", 1)[1].split(",")) == {"ElasticOverscroll", "GpuProcessHighPriorityWin"}
+        monkeypatch.setenv(variavel, "--disable-gpu")  # quem a definiu fica com o que definiu
+        plataforma.prioridade_normal_no_desenho()
+        assert os.environ[variavel] == "--disable-gpu"
+
 else:
 
     def test_fora_do_windows_nao_ha_pastas_de_programas_nem_janelas_a_esconder(monkeypatch):
         assert plataforma.pastas_de_programas() == [] and plataforma.procurar("KiCad/*/bin/kicad-cli.exe") == []
         assert plataforma.python_de_consola() == sys.executable
         assert plataforma.tem_webview2() and plataforma.cabe_no_ecra(100_000, 100_000)
+        monkeypatch.delenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", raising=False)
+        plataforma.prioridade_normal_no_desenho()
+        assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" not in os.environ  # só o Windows tem WebView2
         assert plataforma.caminho_ascii("/tmp/José Silva/flash.bin") == "/tmp/José Silva/flash.bin"  # só o Windows precisa
         antes = subprocess.Popen.__init__
         plataforma.sem_janelas_de_consola()
