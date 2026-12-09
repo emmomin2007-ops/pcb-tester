@@ -1,9 +1,11 @@
-# Phase 2: run PCBSim's own tests, unchanged, on native Windows and on a Linux reference, then compare.
+# Run PCBSim's own tests on native Windows and on a Linux reference, then compare.
 #
-# Everything runs on GitHub machines and no PCBSim code or test is changed. Both machines get the same
-# tools (the patched QEMU from the windows-qemu workflow, KiCad 9 for kicad-cli, ngspice) and PCBSim is
-# pointed at them with its own documented variables. The list of tests that pass on Linux and not on
-# Windows is the work of the port. Published as the pre-release "windows-tests-latest".
+# Everything runs on GitHub machines. Both machines get the same tools (the patched QEMU from the
+# windows-qemu workflow, Espressif's official QEMU, KiCad 9 for kicad-cli, ngspice) and PCBSim is pointed
+# at them with its own documented variables. Linux runs twice: with UNIX sockets, as upstream does, and
+# with the TCP link that Windows needs, so both links are checked on the reference machine too.
+# A test that passes on Linux and not on Windows is work the port still has to do.
+# Published as the pre-release "windows-tests-latest".
 name: windows-tests
 
 on:
@@ -14,6 +16,9 @@ on:
       - ".github/scripts/pcbsim_run_tests.py"
       - ".github/scripts/pcbsim_ci_plugin.py"
       - ".github/scripts/pcbsim_compare_tests.py"
+      - "src/**"
+      - "tests/**"
+      - "pyproject.toml"
 
 permissions:
   contents: write
@@ -29,9 +34,19 @@ env:
 
 jobs:
   linux:
-    name: Linux reference (all tools)
+    name: Linux reference (${{ matrix.sockets }} sockets)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sockets: unix
+            label: linux
+            ligacao: ""
+          - sockets: tcp
+            label: linux-tcp
+            ligacao: tcp
     steps:
       - name: Check out PCBSim
         uses: actions/checkout@v4
@@ -82,16 +97,19 @@ jobs:
           path: ~/.pcbsim/qemu-pcbsim
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: Run PCBSim's tests, unchanged
+      - name: Run PCBSim's tests
         run: |
           export PCBSIM_QEMU_ENTRADAS="$HOME/.pcbsim/qemu-pcbsim/bin/qemu-system-xtensa"
-          python .github/scripts/pcbsim_run_tests.py --label linux --report-dir report-linux
+          pcbsim instalar-qemu || echo "the official QEMU could not be installed, one test stays skipped"
+          export PCBSIM_LIGACAO="${{ matrix.ligacao }}"
+          python .github/scripts/pcbsim_run_tests.py --label "${{ matrix.label }}" --report-dir report-linux \
+            --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa"
 
       - name: Keep the Linux results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tests-linux
+          name: tests-${{ matrix.label }}
           path: report-linux/
           if-no-files-found: warn
           retention-days: 30
@@ -183,17 +201,21 @@ jobs:
               break
             }
           }
-          # Some tests ask for a folder named /tmp; on Windows that is \tmp on the current drive.
-          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
-          New-Item -ItemType Directory -Force -Path "${drive}:\tmp" | Out-Null
-          "created ${drive}:\tmp"
 
-      - name: Run PCBSim's tests, unchanged
+      - name: Run PCBSim's tests
         shell: pwsh
         working-directory: pcbsim
         run: |
           python -m pip install -q -e . pytest
-          python .github\scripts\pcbsim_run_tests.py --label windows --report-dir "$env:GITHUB_WORKSPACE\report-windows"
+          python -m pcbsim instalar-qemu
+          if ($LASTEXITCODE -ne 0) { "the official QEMU could not be installed, one test stays skipped" }
+          $arguments = @(
+            ".github\scripts\pcbsim_run_tests.py",
+            "--label", "windows",
+            "--report-dir", "$env:GITHUB_WORKSPACE\report-windows",
+            "--official-qemu", "$env:USERPROFILE\.pcbsim\qemu\qemu\bin\qemu-system-xtensa.exe"
+          )
+          python @arguments
           exit $LASTEXITCODE
 
       - name: Keep the Windows results
@@ -320,12 +342,19 @@ jobs:
       - name: Compare
         run: |
           LINUX_REPORT="$(find artifacts -maxdepth 2 -name 'tests-linux.json' | sed -n 1p)"
+          LINUX_TCP_REPORT="$(find artifacts -maxdepth 2 -name 'tests-linux-tcp.json' | sed -n 1p)"
           WINDOWS_REPORT="$(find artifacts -maxdepth 2 -name 'tests-windows.json' | sed -n 1p)"
           python3 .github/scripts/pcbsim_compare_tests.py \
             --linux "${LINUX_REPORT:-missing-linux-report}" \
             --windows "${WINDOWS_REPORT:-missing-windows-report}" \
             --out-dir publish
+          python3 .github/scripts/pcbsim_compare_tests.py \
+            --linux "${LINUX_REPORT:-missing-linux-report}" \
+            --windows "${LINUX_TCP_REPORT:-missing-linux-tcp-report}" \
+            --left-name "Linux with UNIX sockets" --right-name "Linux with the TCP link" \
+            --out-name tests-comparison-linux-tcp --out-dir publish > /dev/null
           head -n 80 publish/tests-comparison.md >> "$GITHUB_STEP_SUMMARY"
+          head -n 12 publish/tests-comparison-linux-tcp.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish as the pre-release "windows-tests-latest"
         if: always()

@@ -14,7 +14,11 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--linux", required=True)
 parser.add_argument("--windows", required=True)
 parser.add_argument("--out-dir", required=True)
+parser.add_argument("--left-name", default="Linux", help="name of the reference platform in the report")
+parser.add_argument("--right-name", default="Windows", help="name of the platform being compared")
+parser.add_argument("--out-name", default="tests-comparison")
 ARGS = parser.parse_args()
+LEFT, RIGHT = ARGS.left_name, ARGS.right_name
 
 # First match wins. Each cause is something concrete the port has to deal with.
 CAUSES = [
@@ -129,14 +133,14 @@ def short(counter):
 
 
 lines = [
-    "# PCBSim tests: Linux reference versus native Windows (no code changed)",
+    f"# PCBSim tests: {LEFT} (reference) versus {RIGHT}",
     "",
-    f"- Linux: {(linux or {}).get('test_count')} tests: {totals_text(linux)}",
-    f"- Windows: {(windows or {}).get('test_count')} tests: {totals_text(windows)}",
-    f"- Pass on Linux but not on Windows: **{len(to_port)}** (the work of the port)",
-    f"- Do not pass on either: {len(broken_both)}. Skipped on both: {len(skipped_both)}. Pass only on Windows: {len(windows_only_pass)}.",
+    f"- {LEFT}: {(linux or {}).get('test_count')} tests: {totals_text(linux)}",
+    f"- {RIGHT}: {(windows or {}).get('test_count')} tests: {totals_text(windows)}",
+    f"- Pass on {LEFT} but not on {RIGHT}: **{len(to_port)}**",
+    f"- Do not pass on either: {len(broken_both)}. Skipped on both: {len(skipped_both)}. Pass only on {RIGHT}: {len(windows_only_pass)}.",
     "",
-    "## Why the Windows-only failures happen",
+    f"## Why the {RIGHT}-only failures happen",
     "",
     "| Cause | Tests |",
     "|---|---|",
@@ -144,11 +148,11 @@ lines = [
 for cause, tests in sorted(by_cause.items(), key=lambda item: -len(item[1])):
     lines.append(f"| {cause} | {len(tests)} |")
 
-lines += ["", "## Per test file", "", "| File | Linux | Windows |", "|---|---|---|"]
+lines += ["", "## Per test file", "", f"| File | {LEFT} | {RIGHT} |", "|---|---|---|"]
 for file_name in sorted(per_file):
     lines.append(f"| {file_name} | {short(per_file[file_name]['linux'])} | {short(per_file[file_name]['windows'])} |")
 
-lines += ["", "## Tests that pass on Linux and not on Windows", ""]
+lines += ["", f"## Tests that pass on {LEFT} and not on {RIGHT}", ""]
 for cause, tests in sorted(by_cause.items(), key=lambda item: -len(item[1])):
     lines += [f"### {cause} ({len(tests)})", ""]
     for test in tests:
@@ -157,7 +161,11 @@ for cause, tests in sorted(by_cause.items(), key=lambda item: -len(item[1])):
 
 lines += ["## Tests that do not pass on either platform", ""]
 for on_linux, on_windows in broken_both:
-    lines.append(f"- `{on_linux['nodeid']}` Linux {on_linux['outcome']}: {first_line(on_linux, 140)} / Windows {on_windows['outcome']}: {first_line(on_windows, 140)}")
+    lines.append(f"- `{on_linux['nodeid']}` {LEFT} {on_linux['outcome']}: {first_line(on_linux, 140)} / {RIGHT} {on_windows['outcome']}: {first_line(on_windows, 140)}")
+if windows_only_pass:
+    lines += ["", f"## Tests that pass only on {RIGHT}", ""]
+    for on_linux, on_windows in windows_only_pass:
+        lines.append(f"- `{on_linux['nodeid']}` {LEFT} {on_linux['outcome']}: {first_line(on_linux, 200)}")
 lines += ["", "## Skipped on both platforms (not covered by this run)", ""]
 reasons = Counter(first_line(on_linux, 160) for on_linux, _ in skipped_both)
 for reason, count in reasons.most_common():
@@ -165,16 +173,16 @@ for reason, count in reasons.most_common():
 if only_one_side:
     lines += ["", "## Collected on one platform only", ""]
     for nodeid, linux_outcome, windows_outcome in only_one_side:
-        lines.append(f"- `{nodeid}` Linux {linux_outcome}, Windows {windows_outcome}")
+        lines.append(f"- `{nodeid}` {LEFT} {linux_outcome}, {RIGHT} {windows_outcome}")
 lines += ["", "## File-level notes", ""]
-for label, report in (("Linux", linux), ("Windows", windows)):
+for label, report in ((LEFT, linux), (RIGHT, windows)):
     for entry in (report or {}).get("files", []):
         for note in entry.get("notes", []):
             lines.append(f"- {label} {entry['file']}: {note['kind']}: {(note.get('message') or '').strip().splitlines()[0][:200] if note.get('message') else ''}")
         if entry.get("leftover_qemu_processes"):
             lines.append(f"- {label} {entry['file']}: {entry['leftover_qemu_processes']} QEMU process(es) were still running after the file finished")
 lines += ["", "## Tools used", ""]
-for label, report in (("Linux", linux), ("Windows", windows)):
+for label, report in ((LEFT, linux), (RIGHT, windows)):
     tools = (report or {}).get("tools", {})
     lines.append(f"- {label}: Python {(report or {}).get('python')}, QEMU {tools.get('qemu_version')}, kicad-cli {tools.get('kicad_cli_version')!r}, ngspice {tools.get('ngspice')!r}")
     lines.append(f"  - variables: {tools.get('environment')}")
@@ -182,8 +190,8 @@ markdown = "\n".join(lines) + "\n"
 
 out_dir = Path(ARGS.out_dir)
 out_dir.mkdir(parents=True, exist_ok=True)
-(out_dir / "tests-comparison.md").write_text(markdown, encoding="utf-8")
-(out_dir / "tests-comparison.json").write_text(
+(out_dir / f"{ARGS.out_name}.md").write_text(markdown, encoding="utf-8")
+(out_dir / f"{ARGS.out_name}.json").write_text(
     json.dumps(
         {
             "linux_totals": (linux or {}).get("totals"),

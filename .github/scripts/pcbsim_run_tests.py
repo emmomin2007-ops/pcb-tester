@@ -27,6 +27,7 @@ parser.add_argument("--tests-dir", default="tests")
 parser.add_argument("--per-test-timeout", type=float, default=180.0)
 parser.add_argument("--per-file-timeout", type=float, default=1500.0)
 parser.add_argument("--max-reruns", type=int, default=12)
+parser.add_argument("--official-qemu", default="", help="Espressif's unpatched QEMU, for the tests that only run with it")
 parser.add_argument("--pytest-command", default="", help="JSON list replacing [python, -m, pytest]; for dry runs only")
 ARGS = parser.parse_args()
 
@@ -35,6 +36,7 @@ REPORT_DIR = Path(ARGS.report_dir).resolve()
 WORK_DIR = REPORT_DIR / "work"
 PYTEST = json.loads(ARGS.pytest_command) if ARGS.pytest_command else [sys.executable, "-m", "pytest"]
 QEMU_NAMES = ("qemu-system-xtensa.exe", "qemu-system-xtensa")
+POPEN_OPTIONS = {"start_new_session": True} if os.name != "nt" else {}
 
 
 def kill_tree(process):
@@ -143,9 +145,8 @@ def run_file(test_file):
         environment["PCBSIM_CI_PROGRESS"] = str(progress)
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        popen_options = {"start_new_session": True} if os.name != "nt" else {}
         with open(log_path, "wb") as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment, **popen_options)
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment, **POPEN_OPTIONS)
             last_size, last_change, stopped = -1, time.time(), None
             while process.poll() is None:
                 time.sleep(1.0)
@@ -205,6 +206,35 @@ def run_file(test_file):
     }
 
 
+def rerun_with_official_qemu(files):
+    """One upstream test checks that PCBSim still works with Espressif's unpatched QEMU, and skips
+    itself when the QEMU it finds has the patch. Run it again with PCBSIM_QEMU pointing to the official one."""
+    official = ARGS.official_qemu
+    if not official or not Path(official).is_file():
+        return
+    for entry in files:
+        for result in entry["results"]:
+            if result["outcome"] != "skipped" or "tem o patch" not in (result.get("message") or ""):
+                continue
+            stem = f"official-qemu-{len(list(WORK_DIR.glob('official-qemu-*.jsonl')))}"
+            progress = WORK_DIR / f"{stem}.jsonl"
+            environment = dict(os.environ, PCBSIM_QEMU=official, PCBSIM_CI_PROGRESS=str(progress), PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1")
+            environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(SCRIPTS_DIR), os.environ.get("PYTHONPATH", "")]))
+            command = [*PYTEST, result["nodeid"], "-p", "pcbsim_ci_plugin", "-p", "no:cacheprovider", "-q", "--tb=short"]
+            with open(WORK_DIR / f"{stem}.log", "wb") as log:
+                process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=environment, **POPEN_OPTIONS)
+                try:
+                    process.wait(timeout=ARGS.per_test_timeout)
+                except subprocess.TimeoutExpired:
+                    kill_tree(process)
+            finished, _ = outcomes_from(read_progress(progress))
+            again = finished.get(result["nodeid"])
+            if again:
+                note = "(run again with Espressif's official QEMU) "
+                result.update(outcome=again["outcome"], duration=again["duration"], message=(note + (again["message"] or "")).strip())
+            entry["leftover_qemu_processes"] += leftover_qemu()
+
+
 def capture(command, timeout=120):
     try:
         completed = subprocess.run(command, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -238,6 +268,7 @@ def main():
         print(f"[{index:>2}/{len(test_files)}] {outcome['file']:<44} {dict(counts)} {outcome['seconds']} s"
               f"{' notes: ' + str([note['kind'] for note in outcome['notes']]) if outcome['notes'] else ''}", flush=True)
         files.append(outcome)
+    rerun_with_official_qemu(files)
 
     tests = [dict(result, file=entry["file"]) for entry in files for result in entry["results"]]
     totals = Counter(test["outcome"] for test in tests)
