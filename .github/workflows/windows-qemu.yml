@@ -1,0 +1,703 @@
+# Phase 1 gate: does Espressif's QEMU with the PCBSim patch build and work on native Windows?
+#
+# Runs entirely on a GitHub Windows machine. It follows Espressif's own Windows recipe
+# (.github/workflows/build.yml and scripts in espressif/qemu at the pinned tag) and adds
+# one step: applying src/pcbsim/qemu_patches/entradas-gpio.patch.
+# It changes no PCBSim code. The result is published as the pre-release "windows-qemu-latest"
+# (QEMU zip plus a report), so it can be read and downloaded without signing in.
+name: windows-qemu
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/windows-qemu.yml"
+      - "src/pcbsim/qemu_patches/**"
+      - "src/pcbsim/qemu.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-qemu-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RECIPE: "1"  # raise this number to force a rebuild when the build steps below change
+  RELEASE_TAG: windows-qemu-latest
+  # Same MSYS2 environment as Espressif's build
+  MSYSTEM: MINGW64
+  CHERE_INVOKING: "yes"
+  MSYS: "winsymlinks:native"
+
+jobs:
+  gate:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Keep LF line endings (the patch hash must match the Mac build)
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+        with:
+          path: pcbsim
+
+      - name: Read the pinned QEMU tag and the patch hash
+        id: pin
+        shell: bash
+        run: |
+          TAG="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' pcbsim/src/pcbsim/qemu.py)"
+          SHA="$(sha256sum pcbsim/src/pcbsim/qemu_patches/entradas-gpio.patch | cut -d' ' -f1)"
+          test -n "$TAG"
+          test -n "$SHA"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=${SHA:0:12}" >> "$GITHUB_OUTPUT"
+          echo "QEMU $TAG with patch $SHA"
+
+      - name: Restore a previous build of the same QEMU and patch
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/qemu
+          key: pcbsim-qemu-win-${{ env.RECIPE }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+
+      - name: Set up MSYS2 with Espressif's package list
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          cache: true
+          msystem: MINGW64
+          install: >-
+            diffutils
+            git
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-glib2
+            mingw-w64-x86_64-libgcrypt
+            mingw-w64-x86_64-libiconv
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pixman
+            mingw-w64-x86_64-pkg-config
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-SDL2
+
+      - name: Fetch Espressif QEMU and apply the PCBSim patch
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          git clone -c core.autocrlf=false --depth 1 --branch "${{ steps.pin.outputs.tag }}" https://github.com/espressif/qemu qemu
+          git -C qemu apply --verbose "$(pwd)/pcbsim/src/pcbsim/qemu_patches/entradas-gpio.patch"
+          git -C qemu status --short
+
+      - name: Configure (Espressif's Windows recipe, without -Werror like PCBSim's own build)
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        working-directory: qemu
+        env:
+          TARGET: xtensa-softmmu
+          VERSION: pcbsim-${{ steps.pin.outputs.short }}
+        run: |
+          sed -i '/--extra-cflags=-Werror/d' .github/workflows/scripts/configure-win.sh
+          ./.github/workflows/scripts/configure-win.sh > ../log-configure.txt 2>&1 || { tail -n 120 ../log-configure.txt; exit 1; }
+          tail -n 40 ../log-configure.txt
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        working-directory: qemu
+        run: |
+          ninja -C build install > ../log-build.txt 2>&1 || { tail -n 200 ../log-build.txt; exit 1; }
+          tail -n 20 ../log-build.txt
+          grep -c "warning:" ../log-build.txt || true
+
+      - name: Bundle DLLs, stamp the patch hash, record what was built
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          ./qemu/.github/workflows/scripts/bundle-win-dlls.sh qemu/install/qemu/bin
+          find qemu/install/qemu/share/qemu/ -maxdepth 1 -mindepth 1 -not -name 'esp*.bin' -exec rm -rf {} \;
+          mkdir -p out
+          cp -r qemu/install/qemu out/qemu
+          mkdir -p out/qemu/share
+          printf '%s\n' "${{ steps.pin.outputs.sha }}" > out/qemu/share/pcbsim-patch.sha256
+          INFO=out/qemu/share/pcbsim-windows-build.txt
+          {
+            echo "QEMU tag: ${{ steps.pin.outputs.tag }}"
+            echo "PCBSim patch sha256: ${{ steps.pin.outputs.sha }}"
+            echo "PCBSim commit: ${{ github.sha }}"
+            echo
+            echo "== compiler"
+            gcc --version | sed -n 1p
+            echo
+            echo "== DLLs imported by qemu-system-xtensa.exe"
+            objdump -p out/qemu/bin/qemu-system-xtensa.exe | grep "DLL Name" | sort -u
+            echo
+            echo "== files in bin"
+            ls -la out/qemu/bin
+            echo
+            echo "== MSYS2 packages used"
+            pacman -Q | grep -E "mingw-w64-x86_64-(gcc|glib2|libgcrypt|libiconv|gettext|pixman|SDL2|libslirp|zlib|pcre2|libffi|libgpg-error|crt|headers|winpthreads)" || true
+          } > "$INFO"
+          cat "$INFO"
+
+      - name: Save the build for later runs (kept even if a check below fails)
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: out/qemu
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Zip the Windows QEMU
+        shell: pwsh
+        run: Compress-Archive -Path out/qemu -DestinationPath pcbsim-qemu-windows-x86_64.zip -Force
+
+      - name: Set up Python for the checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Gate checks on native Windows
+        shell: python
+        env:
+          QEMU_EXE: ${{ github.workspace }}\out\qemu\bin\qemu-system-xtensa.exe
+          PCBSIM_SRC: ${{ github.workspace }}\pcbsim\src
+          REPORT_DIR: ${{ github.workspace }}\report
+          PATCH_SHA: ${{ steps.pin.outputs.sha }}
+        run: |
+          """PCBSim Windows gate: does the patched Espressif QEMU work on native Windows?
+
+          Runs PCBSim's own probes, then drives one QEMU session per chip over TCP
+          loopback (PCBSim uses UNIX sockets on macOS). PCBSim itself is not modified.
+          """
+          import hashlib
+          import json
+          import os
+          import re
+          import select
+          import socket
+          import subprocess
+          import sys
+          import threading
+          import time
+          import traceback
+          from pathlib import Path
+
+          sys.dont_write_bytecode = True
+          for stream in (sys.stdout, sys.stderr):
+              stream.reconfigure(encoding="utf-8", errors="replace")
+
+          QEMU_EXE = Path(os.environ["QEMU_EXE"])
+          REPORT_DIR = Path(os.environ["REPORT_DIR"])
+          WORK_DIR = Path(os.environ.get("RUNNER_TEMP", ".")) / "pcbsim-gate"
+          STEP_NS = 1_000_000
+          STEPS = 200
+          PATCH_TYPES = [
+              "pcbsim-relogio",
+              "pcbsim-ssd1306",
+              "pcbsim-sht3x",
+              "pcbsim-esp32s3-i2c",
+              "pcbsim-spi2-amc",
+              "pcbsim-can-no",
+              "pcbsim-usbjtag",
+          ]
+          GPIO_IN_ADDRESS = {"esp32": "0x3ff4403c", "esp32s3": "0x6000403c"}
+          TRACE_PATTERN = re.compile(
+              r"memory_region_ops_write .*?addr (0x[0-9a-f]+) value (0x[0-9a-f]+) size \d+ name '([^']+)'"
+          )
+
+          # A clean PATH: the binary must start without MSYS2, Git or Perl DLLs nearby.
+          system_root = os.environ.get("SystemRoot", r"C:\Windows")
+          os.environ["PATH"] = system_root + r"\System32;" + system_root
+
+          sys.path.insert(0, os.environ["PCBSIM_SRC"])
+          from pcbsim import qemu as pcbsim_qemu  # noqa: E402  PCBSim's own constants and probes
+
+          checks = []
+
+
+          def record(name, passed, detail="", required=True):
+              passed = bool(passed)
+              checks.append({"check": name, "passed": passed, "required": required, "detail": str(detail)[:600]})
+              status = "PASS" if passed else ("FAIL" if required else "WARN")
+              print(f"[{status}] {name}: {str(detail)[:300]}", flush=True)
+              return passed
+
+
+          def run_qemu(arguments, timeout=120):
+              return subprocess.run(
+                  [str(QEMU_EXE), *arguments],
+                  capture_output=True,
+                  text=True,
+                  errors="replace",
+                  timeout=timeout,
+              )
+
+
+          def static_probes():
+              if not record("binary exists", QEMU_EXE.is_file(), QEMU_EXE):
+                  return False
+              version = run_qemu(["--version"])
+              first_line = (version.stdout.splitlines() or ["?"])[0]
+              detail = f"exit {version.returncode}: {first_line} {version.stderr.strip()[:200]}"
+              if not record("starts on a clean PATH (--version)", version.returncode == 0, detail):
+                  return False
+              machine_names = {line.split()[0] for line in run_qemu(["-machine", "help"]).stdout.splitlines() if line.strip()}
+              record(
+                  "machines esp32 and esp32s3 present",
+                  {"esp32", "esp32s3"} <= machine_names,
+                  sorted(name for name in machine_names if name.startswith("esp")),
+              )
+              record("PCBSim probe: step clock compiled in (tem_relogio)", pcbsim_qemu.tem_relogio(str(QEMU_EXE)))
+              record("PCBSim probe: USB-Serial-JTAG device (tem_usbjtag)", pcbsim_qemu.tem_usbjtag(str(QEMU_EXE)))
+              stamp = pcbsim_qemu.marca_patch(str(QEMU_EXE))
+              stamp_value = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else None
+              expected = pcbsim_qemu.hash_patch()
+              record("patch stamp matches this PCBSim version", stamp_value == expected, f"stamp {stamp_value}, expected {expected}")
+              return True
+
+
+          class Qmp:
+              """Minimal QMP client over TCP, with the same call sequence PCBSim uses."""
+
+              def __init__(self, port, process, timeout=30.0):
+                  self.sock = connect_with_retry(port, process, timeout)
+                  self.sock.settimeout(None)
+                  self.buffer = b""
+                  self.events = []
+                  self._message(30.0)  # greeting
+                  self.command("qmp_capabilities")
+
+              def _line(self, timeout):
+                  deadline = time.monotonic() + timeout
+                  while b"\n" not in self.buffer:
+                      remaining = deadline - time.monotonic()
+                      if remaining <= 0 or not select.select([self.sock], [], [], remaining)[0]:
+                          return None
+                      chunk = self.sock.recv(65536)
+                      if not chunk:
+                          raise RuntimeError("QMP closed the connection")
+                      self.buffer += chunk
+                  line, self.buffer = self.buffer.split(b"\n", 1)
+                  return line
+
+              def _message(self, timeout):
+                  while True:
+                      line = self._line(timeout)
+                      if line is None:
+                          raise RuntimeError("QMP did not answer in time")
+                      message = json.loads(line)
+                      if "event" in message:
+                          self.events.append(message["event"])
+                          continue
+                      return message
+
+              def command(self, execute, **arguments):
+                  request = {"execute": execute}
+                  if arguments:
+                      request["arguments"] = arguments
+                  self.sock.sendall(json.dumps(request).encode() + b"\n")
+                  reply = self._message(60.0)
+                  if "error" in reply:
+                      raise RuntimeError(f"{execute}: {reply['error'].get('desc', reply['error'])}")
+                  return reply.get("return")
+
+              def forget_event(self, name):
+                  self.events = [event for event in self.events if event != name]
+
+              def wait_event(self, name, timeout):
+                  deadline = time.monotonic() + timeout
+                  while name not in self.events:
+                      remaining = deadline - time.monotonic()
+                      line = self._line(remaining) if remaining > 0 else None
+                      if line is None:
+                          return False
+                      message = json.loads(line)
+                      if "event" in message:
+                          self.events.append(message["event"])
+                  self.events.remove(name)
+                  return True
+
+              def close(self):
+                  try:
+                      self.sock.close()
+                  except OSError:
+                      pass
+
+
+          def free_ports(count):
+              probes = []
+              try:
+                  for _ in range(count):
+                      probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                      probe.bind(("127.0.0.1", 0))
+                      probes.append(probe)
+                  return [probe.getsockname()[1] for probe in probes]
+              finally:
+                  for probe in probes:
+                      probe.close()
+
+
+          def connect_with_retry(port, process, timeout=30.0):
+              deadline = time.monotonic() + timeout
+              while True:
+                  if process.poll() is not None:
+                      raise RuntimeError(f"QEMU exited early with code {process.returncode}")
+                  try:
+                      return socket.create_connection(("127.0.0.1", port), timeout=2)
+                  except OSError:
+                      if time.monotonic() > deadline:
+                          raise RuntimeError(f"no connection on port {port}")
+                      time.sleep(0.05)
+
+
+          def run_session(family, icount):
+              """Start QEMU the way PCBSim does (TCP instead of UNIX sockets) and step its clock."""
+              label = f"{family} {'deterministic' if icount else 'default'} mode"
+              machine, gpio_type, timer_type = pcbsim_qemu.MAQUINAS[family]
+              folder = WORK_DIR / f"{family}-{'icount' if icount else 'default'}-{time.monotonic_ns()}"
+              folder.mkdir(parents=True)
+              flash = folder / "flash.bin"
+              flash.write_bytes(b"\xff" * ((8 if family == "esp32s3" else 4) * 1024 * 1024))
+              efuse_arguments = []
+              if family == "esp32s3":
+                  efuse = pcbsim_qemu.efuse_s3(folder / "efuse.bin")
+                  efuse_arguments = [
+                      "-drive", f"file={efuse.as_posix()},if=none,format=raw,id=efuse",
+                      "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
+                  ]
+              serial_port, qmp_port = free_ports(2)
+              command = [
+                  str(QEMU_EXE),
+                  "-machine", machine,
+                  "-display", "none",
+                  "-monitor", "none",
+                  "-serial", f"tcp:127.0.0.1:{serial_port},server=on,wait=on",
+                  "-nic", "none",
+                  "-drive", f"file={flash.as_posix()},if=mtd,format=raw",
+                  *efuse_arguments,
+                  "-global", f"driver={timer_type},property=wdt_disable,value=true",
+                  "-trace", "memory_region_ops_write",
+                  *(["-icount", "shift=2,sleep=off"] if icount else []),
+                  "-S",
+                  "-qmp", f"tcp:127.0.0.1:{qmp_port},server=on,wait=off",
+              ]
+
+              state = {"trace_lines": 0, "steps": [], "other": [], "serial_bytes": 0}
+              trace_hash = hashlib.sha256()
+              serial_hash = hashlib.sha256()
+              snapshots = {}
+              serial_preview = bytearray()
+              condition = threading.Condition()
+              result = {"family": family, "icount": icount, "completed_steps": 0}
+
+              process = subprocess.Popen(
+                  command,
+                  stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.PIPE,
+                  bufsize=1,
+                  text=True,
+                  errors="replace",
+              )
+
+              def read_stderr():
+                  for line in process.stderr:
+                      if line.startswith("memory_region_ops_write"):
+                          state["trace_lines"] += 1
+                          match = TRACE_PATTERN.search(line)
+                          if match:
+                              trace_hash.update("|".join(match.groups()).encode() + b"\n")
+                      elif line.startswith("pcbsim-passo "):
+                          parts = line.split()
+                          try:
+                              number, nanoseconds = int(parts[1]), int(parts[2])
+                          except (IndexError, ValueError):
+                              continue
+                          with condition:
+                              state["steps"].append((number, nanoseconds))
+                              snapshots[number] = (trace_hash.hexdigest(), state["trace_lines"])
+                              condition.notify_all()
+                      else:
+                          state["other"] = (state["other"] + [line.rstrip()])[-30:]
+                  with condition:
+                      condition.notify_all()
+
+              def read_serial(serial_socket):
+                  while True:
+                      try:
+                          chunk = serial_socket.recv(4096)
+                      except OSError:
+                          break
+                      if not chunk:
+                          break
+                      serial_hash.update(chunk)
+                      state["serial_bytes"] += len(chunk)
+                      if len(serial_preview) < 2000:
+                          serial_preview.extend(chunk[: 2000 - len(serial_preview)])
+
+              threading.Thread(target=read_stderr, daemon=True).start()
+              serial_socket = None
+              qmp = None
+              try:
+                  serial_socket = connect_with_retry(serial_port, process)
+                  serial_socket.settimeout(None)
+                  threading.Thread(target=read_serial, args=(serial_socket,), daemon=True).start()
+                  qmp = Qmp(qmp_port, process)
+
+                  def properties(path):
+                      try:
+                          return {entry["name"] for entry in qmp.command("qom-list", path=path) or []}
+                      except RuntimeError:
+                          return set()
+
+                  def find_child(type_name, root="/machine", depth=4):
+                      try:
+                          entries = qmp.command("qom-list", path=root) or []
+                      except RuntimeError:
+                          return None
+                      for entry in entries:
+                          if entry.get("type") == f"child<{type_name}>":
+                              return f"{root}/{entry['name']}"
+                      if depth:
+                          for entry in entries:
+                              if entry.get("type", "").startswith("child<"):
+                                  found = find_child(type_name, f"{root}/{entry['name']}", depth - 1)
+                                  if found:
+                                      return found
+                      return None
+
+                  registered = {entry["name"] for entry in qmp.command("qom-list-types")}
+                  missing = [name for name in PATCH_TYPES if name not in registered]
+                  record(f"{label}: all 7 PCBSim device types registered", not missing, f"missing {missing}" if missing else "all present")
+
+                  gpio_path = find_child(gpio_type)
+                  gpio_properties = properties(gpio_path) if gpio_path else set()
+                  record(
+                      f"{label}: GPIO block has the input and ADC properties",
+                      {"pcbsim-in", "pcbsim-mask", "pcbsim-adc"} <= gpio_properties,
+                      gpio_path,
+                  )
+                  parent = gpio_path.rsplit("/", 1)[0] if gpio_path else ""
+                  i2c_present = bool(parent) and all(
+                      "pcbsim-ativo" in properties(f"{parent}/{name}") for name in ("pcbsim-ecra", "pcbsim-sensor")
+                  )
+                  record(f"{label}: I2C display and sensor models present", i2c_present, parent)
+                  if family == "esp32s3":
+                      record(f"{label}: ADC region present", "esp32.gpio.sens-s3[0]" in gpio_properties)
+                      s3_present = all(
+                          "pcbsim-ativo" in properties(path) for path in ("/machine/soc/pcbsim-amc", "/machine/soc/pcbsim-can")
+                      )
+                      record(f"{label}: SPI ADC and CAN node models present", s3_present)
+                  record(f"{label}: step clock object present", "passo-ns" in properties(pcbsim_qemu.RELOGIO), pcbsim_qemu.RELOGIO)
+
+                  if gpio_path:
+                      # Same probe as PCBSim's _s3_le_entradas: force GPIO4 high and read GPIO_IN.
+                      try:
+                          for name, value in (("pcbsim-in", 1 << 4), ("pcbsim-mask", 1 << 4)):
+                              qmp.command("qom-set", path=gpio_path, property=name, value=value)
+                          text = qmp.command("human-monitor-command", **{"command-line": f"xp /1wx {GPIO_IN_ADDRESS[family]}"})
+                          level_seen = int(text.split()[-1], 16) & (1 << 4) != 0
+                      except (RuntimeError, ValueError, IndexError) as error:
+                          text, level_seen = repr(error), False
+                      for name in ("pcbsim-in", "pcbsim-mask"):
+                          qmp.command("qom-set", path=gpio_path, property=name, value=0)
+                      record(
+                          f"{label}: a forced input level reaches GPIO_IN",
+                          level_seen,
+                          str(text).strip(),
+                          required=(family == "esp32s3"),
+                      )
+
+                  # Same sequence as PCBSim's avancar(): continue, wait for STOP, wait for the log line.
+                  qmp.command("qom-set", path=pcbsim_qemu.RELOGIO, property="passo-ns", value=STEP_NS)
+                  started = time.perf_counter()
+                  for step in range(1, STEPS + 1):
+                      qmp.forget_event("STOP")
+                      qmp.command("cont")
+                      if not qmp.wait_event("STOP", 180):
+                          break
+                      with condition:
+                          condition.wait_for(lambda: len(state["steps"]) >= step or process.poll() is not None, 60)
+                      if len(state["steps"]) < step:
+                          break
+                  elapsed = time.perf_counter() - started
+
+                  quiet_since, seen, waited_from = time.monotonic(), state["serial_bytes"], time.monotonic()
+                  while time.monotonic() - quiet_since < 0.5 and time.monotonic() - waited_from < 5:
+                      time.sleep(0.05)
+                      if state["serial_bytes"] != seen:
+                          seen, quiet_since = state["serial_bytes"], time.monotonic()
+
+                  steps = list(state["steps"])
+                  times = [nanoseconds for _, nanoseconds in steps]
+                  increasing = all(later > earlier for earlier, later in zip(times, times[1:]))
+                  final_snapshot = snapshots.get(steps[-1][0], ("", 0)) if steps else ("", 0)
+                  result.update(
+                      completed_steps=len(steps),
+                      wall_seconds=round(elapsed, 3),
+                      virtual_ms_per_wall_second=round(len(steps) * STEP_NS / 1e6 / elapsed, 1) if elapsed > 0 else None,
+                      exact_step_multiples=all(nanoseconds == (index + 1) * STEP_NS for index, nanoseconds in enumerate(times)),
+                      last_virtual_ns=times[-1] if times else None,
+                      stops_reported_by_qemu=qmp.command("qom-get", path=pcbsim_qemu.RELOGIO, property="paragens"),
+                      trace_lines=final_snapshot[1],
+                      trace_digest=final_snapshot[0],
+                      serial_bytes=state["serial_bytes"],
+                      serial_digest=serial_hash.hexdigest(),
+                      serial_preview=bytes(serial_preview[:400]).decode("utf-8", "replace"),
+                      times_digest=hashlib.sha256(json.dumps(times).encode()).hexdigest(),
+                  )
+                  record(
+                      f"{label}: step clock stopped and resumed {STEPS} times",
+                      len(steps) >= STEPS and increasing,
+                      f"{len(steps)} stops in {elapsed:.1f} s, exact multiples: {result['exact_step_multiples']}",
+                  )
+                  record(f"{label}: register-write trace arrives on stderr", final_snapshot[1] > 0, f"{final_snapshot[1]} lines")
+                  record(
+                      f"{label}: UART0 output arrives over TCP",
+                      state["serial_bytes"] > 0,
+                      f"{state['serial_bytes']} bytes: {result['serial_preview'][:120]!r}",
+                      required=False,
+                  )
+              except Exception as error:
+                  record(f"{label}: session completed", False, f"{error!r}; QEMU said: {state['other'][-6:]}")
+                  traceback.print_exc()
+              finally:
+                  result["qemu_messages"] = state["other"][-10:]
+                  if qmp is not None:
+                      qmp.close()
+                  if process.poll() is None:
+                      process.terminate()
+                      try:
+                          process.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          process.kill()
+                  if serial_socket is not None:
+                      try:
+                          serial_socket.close()
+                      except OSError:
+                          pass
+              return result
+
+
+          def write_report(sessions):
+              failed = [check for check in checks if not check["passed"] and check["required"]]
+              warned = [check for check in checks if not check["passed"] and not check["required"]]
+              verdict = "PASS" if checks and not failed else "FAIL"
+              REPORT_DIR.mkdir(parents=True, exist_ok=True)
+              report = {
+                  "verdict": verdict,
+                  "qemu": str(QEMU_EXE),
+                  "patch_sha256": os.environ.get("PATCH_SHA", ""),
+                  "qemu_tag": pcbsim_qemu.QEMU_TAG,
+                  "steps_per_session": STEPS,
+                  "step_ns": STEP_NS,
+                  "failed": len(failed),
+                  "warnings": len(warned),
+                  "checks": checks,
+                  "sessions": sessions,
+              }
+              (REPORT_DIR / "qemu-gate-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+              lines = [
+                  f"# PCBSim patched QEMU on native Windows: {verdict}",
+                  "",
+                  f"QEMU tag `{pcbsim_qemu.QEMU_TAG}`, {len(checks)} checks, {len(failed)} failed, {len(warned)} warnings.",
+                  "",
+                  "| Result | Check | Detail |",
+                  "|---|---|---|",
+              ]
+              for check in checks:
+                  status = "PASS" if check["passed"] else ("FAIL" if check["required"] else "WARN")
+                  detail = check["detail"].replace("|", "/").replace("\n", " ")[:200]
+                  lines.append(f"| {status} | {check['check']} | {detail} |")
+              lines += ["", "| Session | Steps | Wall s | Virtual ms per wall s | Trace lines | Serial bytes |", "|---|---|---|---|---|---|"]
+              for session in sessions:
+                  name = f"{session['family']} {'deterministic' if session['icount'] else 'default'}"
+                  lines.append(
+                      f"| {name} | {session.get('completed_steps')} | {session.get('wall_seconds')} | "
+                      f"{session.get('virtual_ms_per_wall_second')} | {session.get('trace_lines')} | {session.get('serial_bytes')} |"
+                  )
+              markdown = "\n".join(lines) + "\n"
+              (REPORT_DIR / "qemu-gate-report.md").write_text(markdown, encoding="utf-8")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as handle:
+                      handle.write(markdown)
+              return verdict
+
+
+          def main():
+              sessions = []
+              try:
+                  if static_probes():
+                      for family in ("esp32", "esp32s3"):
+                          sessions.append(run_session(family, icount=False))
+                          first = run_session(family, icount=True)
+                          second = run_session(family, icount=True)
+                          sessions += [first, second]
+                          keys = ("completed_steps", "times_digest", "trace_digest", "trace_lines", "serial_digest")
+                          identical = first.get("completed_steps", 0) >= STEPS and all(first.get(key) == second.get(key) for key in keys)
+                          differing = [key for key in keys if first.get(key) != second.get(key)]
+                          record(
+                              f"{family}: two deterministic runs are identical",
+                              identical,
+                              "identical" if identical else f"differs in {differing}",
+                              required=False,
+                          )
+              except Exception as error:
+                  record("gate script completed", False, repr(error))
+                  traceback.print_exc()
+              verdict = write_report(sessions)
+              print(f"VERDICT: {verdict}", flush=True)
+              return 0 if verdict == "PASS" else 1
+
+
+          sys.exit(main())
+
+      - name: Collect logs for the report
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p report
+          for name in log-configure.txt log-build.txt; do
+            if [ -f "$name" ]; then tail -n 400 "$name" > "report/tail-$name"; fi
+          done
+          if [ -f qemu/build/meson-logs/meson-log.txt ]; then tail -n 400 qemu/build/meson-logs/meson-log.txt > report/tail-meson-log.txt; fi
+          if [ -f out/qemu/share/pcbsim-windows-build.txt ]; then cp out/qemu/share/pcbsim-windows-build.txt report/; fi
+          echo "job status: ${{ job.status }}" > report/job-status.txt
+          ls -la report
+
+      - name: Keep the result with this run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-qemu-gate
+          path: |
+            pcbsim-qemu-windows-x86_64.zip
+            report/
+            log-configure.txt
+            log-build.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish as the pre-release "windows-qemu-latest"
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          FILES="$(ls report/* 2>/dev/null || true)"
+          if [ -f pcbsim-qemu-windows-x86_64.zip ]; then FILES="$FILES pcbsim-qemu-windows-x86_64.zip"; fi
+          {
+            echo "Automated test build: Espressif QEMU ${{ steps.pin.outputs.tag }} with the PCBSim patch, for native Windows (x86_64)."
+            echo
+            echo "Job status: ${{ job.status }}. Built from commit ${GITHUB_SHA::7}. See qemu-gate-report.md for the checks."
+            echo
+            echo "QEMU is licensed GPL-2.0-or-later. Source: https://github.com/espressif/qemu at tag ${{ steps.pin.outputs.tag }}"
+            echo "plus src/pcbsim/qemu_patches/entradas-gpio.patch from this repository. Build recipe: .github/workflows/windows-qemu.yml."
+          } > notes.md
+          gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$RELEASE_TAG" $FILES --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Windows QEMU gate (${{ job.status }})" --notes-file notes.md
