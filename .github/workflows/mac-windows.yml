@@ -21,6 +21,7 @@ on:
       - ".github/workflows/mac-windows.yml"
       - ".github/scripts/pcbsim_examples_run.py"
       - ".github/scripts/pcbsim_compare_examples.py"
+      - ".github/scripts/pcbsim_events.py"
       - ".github/scripts/pcbsim_mac_app_check.py"
       - ".github/scripts/pcbsim_run_tests.py"
       - ".github/scripts/pcbsim_ci_plugin.py"
@@ -111,7 +112,7 @@ jobs:
           retention-days: 30
 
   macos:
-    name: macOS (${{ matrix.chip }})
+    name: ${{ matrix.system }} (${{ matrix.chip }})
     needs: firmware
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.runner }}
@@ -120,13 +121,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # What PCBSim was written on and what its PCBSim.app is built for.
+          # What PCBSim was written on and what its PCBSim.app is built for: a Mac with Apple Silicon.
+          # GitHub's machines of this kind are sometimes all taken, and a job that gets none in
+          # 15 minutes is cancelled; so two system versions are asked for, and either one is enough.
           - chip: Apple Silicon
+            system: macOS 15
             runner: macos-15
             label: macos
-          # A second Mac, with the processor family of the Windows machine. GitHub's Apple Silicon
-          # machines are sometimes all taken; a job that gets none in 15 minutes is cancelled.
+          - chip: Apple Silicon
+            system: macOS 26
+            runner: macos-26
+            label: macos-26
+          # A Mac with the processor family of the Windows machine.
           - chip: Intel
+            system: macOS 15
             runner: macos-15-intel
             label: macos-intel
     env:
@@ -217,7 +225,7 @@ jobs:
 
       - name: Renode from its disk image (a copy in /Applications, where PCBSim looks)
         # Renode publishes its Mac application for Apple Silicon only.
-        if: matrix.label == 'macos'
+        if: matrix.chip == 'Apple Silicon'
         continue-on-error: true
         run: |
           curl -L --fail --silent --show-error --retry 3 -o "$RUNNER_TEMP/renode.dmg" \
@@ -289,7 +297,7 @@ jobs:
 
       - name: Build PCBSim.app the way upstream builds it (empacotar/mac/construir.sh)
         # Upstream builds its application for Apple Silicon.
-        if: ${{ !cancelled() && matrix.label == 'macos' }}
+        if: ${{ !cancelled() && matrix.chip == 'Apple Silicon' }}
         id: app
         continue-on-error: true
         run: |
@@ -299,7 +307,7 @@ jobs:
           ls -l "$RUNNER_TEMP/saida"
 
       - name: Open PCBSim.app like a person does (Prepare, Simulate, screenshots)
-        if: ${{ !cancelled() && matrix.label == 'macos' && steps.app.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.chip == 'Apple Silicon' && steps.app.outcome == 'success' }}
         continue-on-error: true
         run: |
           set -o pipefail
@@ -513,18 +521,19 @@ jobs:
         run: |
           WIN="artifacts/results-windows"
           LABELS="windows"
-          for LABEL in macos-intel macos; do
+          SILICON=""
+          for LABEL in macos-intel macos-26 macos; do
             MAC="artifacts/results-$LABEL"
             if [ ! -f "$MAC/tests-$LABEL.json" ] && [ ! -f "$MAC/examples-$LABEL.json" ]; then
               echo "No results from the job $LABEL (it got no machine, or stopped before its tests)." | tee -a "$GITHUB_STEP_SUMMARY"
               continue
             fi
             LABELS="$LABEL,$LABELS"
-            if [ "$LABEL" = macos ]; then
-              NAME="macOS (Apple Silicon)"
-            else
-              NAME="macOS (Intel)"
-            fi
+            case "$LABEL" in
+              macos) NAME="macOS 15 (Apple Silicon)"; SILICON="$LABEL" ;;
+              macos-26) NAME="macOS 26 (Apple Silicon)"; SILICON="$LABEL" ;;
+              *) NAME="macOS 15 (Intel)" ;;
+            esac
             python3 .github/scripts/pcbsim_compare_tests.py \
               --linux "$MAC/tests-$LABEL.json" --windows "$WIN/tests-windows.json" \
               --left-name "$NAME" --right-name "Windows" \
@@ -540,13 +549,13 @@ jobs:
               sed -n '1,/^## File by file/p' "publish/examples-comparison-$LABEL-windows.md"
             } | tee -a "$GITHUB_STEP_SUMMARY"
           done
-          if [ -f artifacts/results-macos/examples-macos.json ] && [ -f artifacts/results-macos-intel/examples-macos-intel.json ]; then
-            # The two Macs against each other: what the processor alone changes.
+          if [ -n "$SILICON" ] && [ -f artifacts/results-macos-intel/examples-macos-intel.json ]; then
+            # A Mac with Apple Silicon against the Intel Mac: what the processor alone changes.
             python3 .github/scripts/pcbsim_compare_examples.py \
-              --left-report artifacts/results-macos/examples-macos.json --right-report artifacts/results-macos-intel/examples-macos-intel.json \
-              --left-dir artifacts/results-macos/examples-macos --right-dir artifacts/results-macos-intel/examples-macos-intel \
+              --left-report "artifacts/results-$SILICON/examples-$SILICON.json" --right-report artifacts/results-macos-intel/examples-macos-intel.json \
+              --left-dir "artifacts/results-$SILICON/examples-$SILICON" --right-dir artifacts/results-macos-intel/examples-macos-intel \
               --left-name "macOS (Apple Silicon)" --right-name "macOS (Intel)" \
-              --out-name examples-comparison-macos-macos-intel --out-dir publish > /dev/null
+              --out-name examples-comparison-apple-silicon-intel --out-dir publish > /dev/null
           fi
           python3 .github/scripts/pcbsim_compare_end_to_end.py --artifacts artifacts --labels "$LABELS" --no-window \
             --out-name end-to-end-comparison-macos-windows --out-dir publish > /dev/null
@@ -558,7 +567,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p publish
-          for MACHINE in macos macos-intel windows; do
+          for MACHINE in macos macos-26 macos-intel windows; do
             DIR="artifacts/results-$MACHINE"
             if [ ! -d "$DIR" ]; then
               continue
@@ -574,10 +583,11 @@ jobs:
           ls -la publish
           {
             echo "PCBSim on macOS (Apple Silicon and Intel) and on native Windows: the same commit, the same Python, the same KiCad, the same firmware images."
+            echo "The files with macos in their name are of macOS 15 on Apple Silicon, macos-26 of macOS 26 on Apple Silicon, macos-intel of the Intel Mac."
             echo
             echo "Jobs: macos ${{ needs.macos.result }}, windows ${{ needs.windows.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
             echo "Start with examples-comparison-macos-windows.md, tests-comparison-macos-windows.md and end-to-end-comparison-macos-windows.md"
-            echo "(the files with macos-intel in their name are the same for the Intel Mac)."
+            echo "(and the same files for each of the other Macs)."
             echo "The mac-app-*.png files are screenshots of PCBSim.app built from this branch; mac-app-check.json says what was seen."
           } > notes.md
           gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2> /dev/null || true

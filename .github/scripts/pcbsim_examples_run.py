@@ -10,7 +10,9 @@ For each project in examples/:
      uses, the netlist with its operating point, the temperatures, the multimeter;
   4. deterministic simulations with a firmware image built once for all machines (the board without a
      microcontroller is simulated as it is): as the project is, and with inputs changed on the way (a button,
-     the voltage of a potentiometer, the temperature of an I2C sensor, the reset button). Each one twice.
+     the voltage of a potentiometer, the temperature of an I2C sensor, the reset button). Each one twice:
+     the two runs are compared as pcbsim_events.py explains (the events of the board with their instants,
+     the serial lines in their order).
 
 Everything PCBSim answered is kept in examples-<label>/, with this machine's folders taken out and no number
 rounded: two machines are compared on those files (pcbsim_compare_examples.py).
@@ -28,6 +30,9 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pcbsim_events  # noqa: E402  (beside this script)
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--label", required=True)
@@ -231,55 +236,64 @@ def mcp_answers(example, calls):
 # --- 4. Simulations -------------------------------------------------------------------------------------------
 
 
-def events_until(lines, until):
-    """The events (LED changes, serial lines...) up to an instant, as PCBSim printed them."""
-    events = []
+def one_run(arguments, until):
+    """One run: its events up to "until", and what came after (later events, the summary of the end)."""
+    code, seconds, text, errors = pcbsim(arguments, timeout=1500)
+    lines = [line.rstrip() for line in text.splitlines()]
+    events, later = [], []
     for line in lines:
         match = EVENT.match(line)
-        if match and float(f"{match.group(1)}.{match.group(2)}") <= until + 1e-9:
-            events.append(line.rstrip())
-    return events
-
-
-def one_run(arguments, until):
-    code, seconds, text, errors = pcbsim(arguments, timeout=1500)
-    lines = text.splitlines()
-    others = [line.rstrip() for line in lines if not EVENT.match(line)]
+        if match:
+            (events if float(f"{match.group(1)}.{match.group(2)}") <= until + 1e-9 else later).append(line)
+    others = [line for line in lines if not EVENT.match(line)]
     pace = next((line for line in others if line.startswith("Ritmo:")), "")
     others = [line for line in others if not line.startswith("Ritmo:")]  # wall-clock time of this machine
     end = next((index for index, line in enumerate(others) if line.startswith("Resumo")), len(others))
-    return {"code": code, "seconds": seconds, "events": events_until(lines, until), "start": others[:end], "end": others[end:],
+    return {"code": code, "seconds": seconds, "events": events, "start": others[:end], "after": later + others[end:],
             "pace": pace, "errors": errors}
 
 
+def digest_lines(lines):
+    return hashlib.sha256("\n".join(str(line) for line in lines).encode("utf-8")).hexdigest()
+
+
 def simulate(example, name, project_file, options):
-    """A deterministic simulation, twice: the events up to --seconds, what was printed before and at the end."""
+    """A deterministic simulation, twice: the events up to --seconds, what was printed before, what came after."""
     until = ARGS.seconds
     arguments = ["simular", str(project_file), "--sem-interface", "--serie", *options, "--deterministico", "--duracao", f"{until + MARGIN:g}"]
     first, second = one_run(arguments, until), one_run(arguments, until)
     events = first["events"]
+    parsed = pcbsim_events.parse(events)
+    again = pcbsim_events.compare(events, second["events"], until)
     result = {
         "options": [without_folders(option) for option in options],
         "exit_code": first["code"],
         "wall_seconds": first["seconds"],
         "simulated seconds compared": until,
         "events": len(events),
-        "serial lines": sum(1 for line in events if "s\u00e9rie:" in line),
+        "board events": len(pcbsim_events.board(parsed)),
+        "serial lines": len(pcbsim_events.serial(parsed)),
+        "events file": f"{name}-events.txt",
         "digest": keep(example, f"{name}-events", "\n".join(events), text=True),
-        "digest by instant": hashlib.sha256("\n".join(sorted(events)).encode("utf-8")).hexdigest(),
-        "second run identical": second["events"] == events,
-        "second run identical by instant": sorted(second["events"]) == sorted(events),
+        "digest of the board events": digest_lines(pcbsim_events.board(parsed)),
+        "digest of the serial lines": digest_lines(text for _, text in pcbsim_events.serial(parsed)),
+        "second run": pcbsim_events.verdict(again),
+        "second run, largest shift of a serial line (s)": again["largest shift of a serial line (s)"],
+        "second run, first difference": again["first difference"],
         "printed before the events": keep(example, f"{name}-start", "\n".join(first["start"]), text=True),
-        "printed at the end": keep(example, f"{name}-end", "\n".join(first["end"]), text=True),
-        "end identical in the second run": second["end"] == first["end"],
+        # Informative: a run does not stop at an exact instant, so what comes after the compared instant
+        # (later events, the counts of the summary, the last reading of the power) depends on where it stopped.
+        "printed after the compared instant": keep(example, f"{name}-after", "\n".join(first["after"]), text=True),
         "pace": first["pace"],
         "last events": events[-3:],
         "stderr": first["errors"][-600:] if first["code"] != 0 else "",
     }
-    if not result["second run identical"]:
+    if not again["identical"]:
         keep(example, f"{name}-events-second-run", "\n".join(second["events"]), text=True)
-    if first["code"] != 0 or not events:
-        PROBLEMS.append(f"{example}: simulation {name!r} ended with {first['code']} and {len(events)} events")
+    if first["code"] != 0 or second["code"] != 0 or not events:
+        PROBLEMS.append(f"{example}: simulation {name!r} ended with {first['code']} and {second['code']}, {len(events)} events")
+    if again["first difference"]:
+        PROBLEMS.append(f"{example}: simulation {name!r} is not the same in a second run on this machine: {again['first difference']}")
     return result
 
 
@@ -353,7 +367,7 @@ def one_example(folder):
 
 def brief(entry):
     simulations = entry.get("simulations", {})
-    runs = {name: f"{run['events']} events {run['digest'][:10]}{'' if run['second run identical'] else ' (second run differs)'}"
+    runs = {name: f"{run['board events']} board events, {run['serial lines']} serial lines, second run: {run['second run']}"
             for name, run in simulations.items() if isinstance(run, dict)}
     return json.dumps({"prepare": entry["prepare"].get("facts") or entry["prepare"], "simulations": runs or simulations}, ensure_ascii=False)
 

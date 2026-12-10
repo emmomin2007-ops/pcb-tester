@@ -31,6 +31,13 @@ def load(name):
     return None
 
 
+def same_simulation(one, other):
+    """The same events of the board at the same instants and the same serial lines in the same order, when the
+    two lists are not the same line for line (a serial line gets the instant at which it was read)."""
+    keys = ("board_events_sha256", "serial_text_sha256")
+    return bool(one) and bool(other) and all(one.get(key) and one.get(key) == other.get(key) for key in keys)
+
+
 def main():
     out_dir = Path(ARGS.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -46,9 +53,19 @@ def main():
     usable = {label: digest for label, digest in digests.items() if digest and counts.get(label)}
     same_everywhere = len(usable) == len(LABELS) and len(set(usable.values())) == 1
     verdicts["deterministic_events_identical_on_all_machines"] = same_everywhere
+    first = reports[present[0]]["runs"].get("deterministic", {}) if present else {}
+    same_simulation_everywhere = len(usable) == len(LABELS) and all(
+        same_simulation(first, reports[label]["runs"].get("deterministic", {})) for label in present[1:])
+    verdicts["deterministic_same_simulation_on_all_machines"] = same_everywhere or same_simulation_everywhere
     lines.append(f"- Machines with a report: {', '.join(present) or 'none'}.")
-    lines.append("- Same firmware image, deterministic mode, event list (LED changes and serial lines with their times): "
-                 + (f"**identical on all {len(LABELS)} machines**" if same_everywhere else "NOT the same on all machines (see the table)") + ".")
+    if same_everywhere:
+        outcome = f"**identical on all {len(LABELS)} machines**"
+    elif same_simulation_everywhere:
+        outcome = (f"**the same LED changes at the same instants and the same serial lines on all {len(LABELS)} machines** "
+                   "(a serial line was read at another moment: see the table)")
+    else:
+        outcome = "NOT the same on all machines (see the table)"
+    lines.append("- Same firmware image, deterministic mode, event list (LED changes and serial lines with their times): " + outcome + ".")
     repeat = {label: reports[label]["runs"].get("deterministic-again", {}).get("events_sha256") == digests.get(label) for label in present}
     verdicts["second_run_identical"] = repeat
     lines.append("- A second run on the same machine gives the same events: " + ", ".join(f"{label} {'yes' if ok else 'NO'}" for label, ok in repeat.items()) + ".")
@@ -77,8 +94,15 @@ def main():
         reference = reports[label]["runs"].get("deterministic", {})
         same = run.get("events_sha256") == reference.get("events_sha256")
         verdicts[f"{label}_built_here_same_events_as_reference_image"] = same
+        verdicts[f"{label}_built_here_same_simulation_as_reference_image"] = same or same_simulation(run, reference)
+        if same:
+            outcome = "events identical to the reference image's"
+        elif same_simulation(run, reference):
+            outcome = "the same LED changes at the same instants and the same serial lines as the reference image (a serial line was read at another moment)"
+        else:
+            outcome = "events different from the reference image's"
         lines.append(f"- {label}: firmware compiled on that machine by PCBSim, exit code {run['exit_code']}, {run['peripheral_events']} LED changes, "
-                     f"events {'identical to' if same else 'different from'} the reference image's.")
+                     f"{outcome}.")
 
     lines += ["", "## Runs", "", "| Run | " + " | ".join(LABELS) + " |", "|---|" + "---|" * len(LABELS)]
     for run_name in RUNS:

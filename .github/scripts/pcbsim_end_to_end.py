@@ -98,6 +98,10 @@ def simulate(name, options, timeout=900, extra_env=None, project=None):
         "peripheral_events": len(led_events),
         "serial_lines": len(serial_events),
         "events_sha256": hashlib.sha256("\n".join(events).encode("utf-8")).hexdigest(),
+        # The same list in two parts: the events of the board with their instants, and the serial lines in their
+        # order, without the instant at which each one was read (see pcbsim_events.py).
+        "board_events_sha256": hashlib.sha256("\n".join(led_events).encode("utf-8")).hexdigest(),
+        "serial_text_sha256": hashlib.sha256("\n".join(line.split("s\u00e9rie:", 1)[1].strip() for line in serial_events).encode("utf-8")).hexdigest(),
         "first_events": events[:12],
         "last_events": events[-4:],
         "clock": next((line for line in lines if line.startswith("Rel\u00f3gio:")), ""),
