@@ -1,16 +1,16 @@
 # PCBSim on macOS (the system it was written for) and on native Windows, side by side.
 #
-# Everything runs on GitHub machines: a Mac with Apple Silicon and a Windows machine, with the same
-# commit, the same Python, the same KiCad version, the same firmware images (built once, on Linux)
-# and, on each one, the patched QEMU built for it.
-#   1. PCBSim's own tests on both, test by test.
+# Everything runs on GitHub machines: a Mac with Apple Silicon, a Mac with an Intel processor and a
+# Windows machine, with the same commit, the same Python, the same KiCad version, the same firmware
+# images (built once, on Linux) and, on each one, the patched QEMU built for it.
+#   1. PCBSim's own tests on each machine, test by test.
 #   2. PCBSim end to end through its command line: the same firmware image has to give the same
-#      list of events on both.
+#      list of events everywhere.
 #   3. Every example board analysed and simulated: what the window shows in Prepare, what the
 #      command line and the MCP server answer, deterministic simulations with inputs changed on the
-#      way. The answers of the two machines are compared file by file.
-#   4. On the Mac, PCBSim.app is built from this branch the way upstream builds it and opened like a
-#      person opens it (the Windows installer has its own workflow, windows-installer).
+#      way. The answers of each Mac are compared with those of Windows file by file.
+#   4. On the Mac with Apple Silicon, PCBSim.app is built from this branch the way upstream builds it
+#      and opened like a person opens it (the Windows installer has its own workflow, windows-installer).
 # Published as the pre-release "mac-windows-latest".
 name: mac-windows
 
@@ -111,14 +111,28 @@ jobs:
           retention-days: 30
 
   macos:
-    name: macOS (Apple Silicon), the system PCBSim was written for
+    name: macOS (${{ matrix.chip }})
     needs: firmware
     if: ${{ !cancelled() }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What PCBSim was written on and what its PCBSim.app is built for.
+          - chip: Apple Silicon
+            runner: macos-15
+            label: macos
+          # A second Mac, with the processor family of the Windows machine. GitHub's Apple Silicon
+          # machines are sometimes all taken; a job that gets none in 15 minutes is cancelled.
+          - chip: Intel
+            runner: macos-15-intel
+            label: macos-intel
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      LABEL: ${{ matrix.label }}
     steps:
       - name: Check out PCBSim
         uses: actions/checkout@v4
@@ -144,8 +158,12 @@ jobs:
           PATCH="$(shasum -a 256 src/pcbsim/qemu_patches/entradas-gpio.patch | cut -c1-16)"
           test -n "$TAG"
           test -n "$PATCH"
-          # The same key as upstream's dmg workflow, so the two share one build.
-          echo "key=qemu-pcbsim-$ImageOS-$ImageVersion-$TAG-$PATCH" >> "$GITHUB_OUTPUT"
+          # On Apple Silicon the same key as upstream's dmg workflow, so the two share one build.
+          KEY="qemu-pcbsim-$ImageOS-$ImageVersion-$TAG-$PATCH"
+          if [ "$(uname -m)" != arm64 ]; then
+            KEY="$KEY-$(uname -m)"
+          fi
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
 
       - name: Restore the patched QEMU built for this Mac image
         id: cache
@@ -167,8 +185,8 @@ jobs:
             echo "built=no" >> "$GITHUB_OUTPUT"
           else
             rm -rf "$HOME/.pcbsim/qemu-pcbsim"
-            pcbsim instalar-qemu --compilar > report-macos/qemu-build-macos.log 2>&1 || { tail -n 150 report-macos/qemu-build-macos.log; exit 1; }
-            tail -n 6 report-macos/qemu-build-macos.log
+            pcbsim instalar-qemu --compilar > "report-macos/qemu-build-$LABEL.log" 2>&1 || { tail -n 150 "report-macos/qemu-build-$LABEL.log"; exit 1; }
+            tail -n 6 "report-macos/qemu-build-$LABEL.log"
             echo "built=yes" >> "$GITHUB_OUTPUT"
           fi
           "$QEMU" --version | sed -n 1p
@@ -198,6 +216,8 @@ jobs:
           ls /Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels | sed -n '1,5p' || echo "no 3D models inside the application"
 
       - name: Renode from its disk image (a copy in /Applications, where PCBSim looks)
+        # Renode publishes its Mac application for Apple Silicon only.
+        if: matrix.label == 'macos'
         continue-on-error: true
         run: |
           curl -L --fail --silent --show-error --retry 3 -o "$RUNNER_TEMP/renode.dmg" \
@@ -230,8 +250,8 @@ jobs:
           else
             echo "the STM32 test firmware is missing, the real Renode test stays skipped"
           fi
-          python .github/scripts/pcbsim_run_tests.py --label macos --report-dir report-macos \
-            --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa" 2>&1 | tee report-macos/tests-macos-runner.txt
+          python .github/scripts/pcbsim_run_tests.py --label "$LABEL" --report-dir report-macos \
+            --official-qemu "$HOME/.pcbsim/qemu/qemu/bin/qemu-system-xtensa" 2>&1 | tee "report-macos/tests-$LABEL-runner.txt"
 
       - name: Reuse the PlatformIO toolchain from earlier runs
         if: ${{ !cancelled() }}
@@ -239,7 +259,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.platformio
-          key: platformio-esp32-macos-${{ hashFiles('examples/blink/firmware/platformio.ini') }}-v1
+          key: platformio-esp32-${{ matrix.label }}-${{ hashFiles('examples/blink/firmware/platformio.ini') }}-v1
 
       - name: PCBSim end to end, through its command line
         if: ${{ !cancelled() }}
@@ -248,8 +268,8 @@ jobs:
           mkdir -p report-macos
           # PlatformIO only now, after the tests, as on the other machines.
           python -m pip install -q platformio
-          python .github/scripts/pcbsim_end_to_end.py --label macos --out-dir report-macos \
-            --flash test-firmware/blink-flash.bin --build 2>&1 | tee report-macos/end-to-end-macos-runner.txt
+          python .github/scripts/pcbsim_end_to_end.py --label "$LABEL" --out-dir report-macos \
+            --flash test-firmware/blink-flash.bin --build 2>&1 | tee "report-macos/end-to-end-$LABEL-runner.txt"
 
       - name: Save the PlatformIO toolchain for later runs
         if: ${{ !cancelled() && steps.platformio.outputs.cache-hit != 'true' }}
@@ -264,11 +284,12 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p report-macos
-          python .github/scripts/pcbsim_examples_run.py --label macos --out-dir report-macos \
-            --firmware-dir test-firmware 2>&1 | tee report-macos/examples-macos-runner.txt
+          python .github/scripts/pcbsim_examples_run.py --label "$LABEL" --out-dir report-macos \
+            --firmware-dir test-firmware 2>&1 | tee "report-macos/examples-$LABEL-runner.txt"
 
       - name: Build PCBSim.app the way upstream builds it (empacotar/mac/construir.sh)
-        if: ${{ !cancelled() }}
+        # Upstream builds its application for Apple Silicon.
+        if: ${{ !cancelled() && matrix.label == 'macos' }}
         id: app
         continue-on-error: true
         run: |
@@ -278,7 +299,7 @@ jobs:
           ls -l "$RUNNER_TEMP/saida"
 
       - name: Open PCBSim.app like a person does (Prepare, Simulate, screenshots)
-        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.label == 'macos' && steps.app.outcome == 'success' }}
         continue-on-error: true
         run: |
           set -o pipefail
@@ -290,7 +311,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: results-macos
+          name: results-${{ matrix.label }}
           path: report-macos/
           if-no-files-found: warn
           retention-days: 30
@@ -490,25 +511,46 @@ jobs:
 
       - name: Compare
         run: |
-          MAC="artifacts/results-macos"
           WIN="artifacts/results-windows"
-          python3 .github/scripts/pcbsim_compare_tests.py \
-            --linux "$MAC/tests-macos.json" --windows "$WIN/tests-windows.json" \
-            --left-name "macOS" --right-name "Windows" \
-            --out-name tests-comparison-macos-windows --out-dir publish > /dev/null
-          python3 .github/scripts/pcbsim_compare_end_to_end.py --artifacts artifacts --labels macos,windows --no-window \
+          LABELS="windows"
+          for LABEL in macos-intel macos; do
+            MAC="artifacts/results-$LABEL"
+            if [ ! -f "$MAC/tests-$LABEL.json" ] && [ ! -f "$MAC/examples-$LABEL.json" ]; then
+              echo "No results from the job $LABEL (it got no machine, or stopped before its tests)." | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            LABELS="$LABEL,$LABELS"
+            if [ "$LABEL" = macos ]; then
+              NAME="macOS (Apple Silicon)"
+            else
+              NAME="macOS (Intel)"
+            fi
+            python3 .github/scripts/pcbsim_compare_tests.py \
+              --linux "$MAC/tests-$LABEL.json" --windows "$WIN/tests-windows.json" \
+              --left-name "$NAME" --right-name "Windows" \
+              --out-name "tests-comparison-$LABEL-windows" --out-dir publish > /dev/null
+            python3 .github/scripts/pcbsim_compare_examples.py \
+              --left-report "$MAC/examples-$LABEL.json" --right-report "$WIN/examples-windows.json" \
+              --left-dir "$MAC/examples-$LABEL" --right-dir "$WIN/examples-windows" \
+              --left-name "$NAME" --right-name "Windows" \
+              --out-name "examples-comparison-$LABEL-windows" --out-dir publish > /dev/null
+            {
+              head -n 12 "publish/tests-comparison-$LABEL-windows.md"
+              echo
+              sed -n '1,/^## File by file/p' "publish/examples-comparison-$LABEL-windows.md"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -f artifacts/results-macos/examples-macos.json ] && [ -f artifacts/results-macos-intel/examples-macos-intel.json ]; then
+            # The two Macs against each other: what the processor alone changes.
+            python3 .github/scripts/pcbsim_compare_examples.py \
+              --left-report artifacts/results-macos/examples-macos.json --right-report artifacts/results-macos-intel/examples-macos-intel.json \
+              --left-dir artifacts/results-macos/examples-macos --right-dir artifacts/results-macos-intel/examples-macos-intel \
+              --left-name "macOS (Apple Silicon)" --right-name "macOS (Intel)" \
+              --out-name examples-comparison-macos-macos-intel --out-dir publish > /dev/null
+          fi
+          python3 .github/scripts/pcbsim_compare_end_to_end.py --artifacts artifacts --labels "$LABELS" --no-window \
             --out-name end-to-end-comparison-macos-windows --out-dir publish > /dev/null
-          python3 .github/scripts/pcbsim_compare_examples.py \
-            --left-report "$MAC/examples-macos.json" --right-report "$WIN/examples-windows.json" \
-            --left-dir "$MAC/examples-macos" --right-dir "$WIN/examples-windows" \
-            --left-name "macOS" --right-name "Windows" --out-dir publish > /dev/null
-          {
-            head -n 12 publish/tests-comparison-macos-windows.md
-            echo
-            head -n 12 publish/end-to-end-comparison-macos-windows.md
-            echo
-            sed -n '1,/^## File by file/p' publish/examples-comparison.md
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          head -n 14 publish/end-to-end-comparison-macos-windows.md | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Publish as the pre-release "mac-windows-latest"
         if: always()
@@ -516,7 +558,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p publish
-          for MACHINE in macos windows; do
+          for MACHINE in macos macos-intel windows; do
             DIR="artifacts/results-$MACHINE"
             if [ ! -d "$DIR" ]; then
               continue
@@ -528,13 +570,14 @@ jobs:
             fi
           done
           cp -n artifacts/test-firmware/firmware-images.json publish/ 2> /dev/null || true
-          echo "firmware: ${{ needs.firmware.result }}, macos: ${{ needs.macos.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
+          echo "firmware: ${{ needs.firmware.result }}, macos (both): ${{ needs.macos.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
           ls -la publish
           {
-            echo "PCBSim on macOS (Apple Silicon) and on native Windows: the same commit, the same Python, the same KiCad, the same firmware images."
+            echo "PCBSim on macOS (Apple Silicon and Intel) and on native Windows: the same commit, the same Python, the same KiCad, the same firmware images."
             echo
             echo "Jobs: macos ${{ needs.macos.result }}, windows ${{ needs.windows.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
-            echo "Start with examples-comparison.md, tests-comparison-macos-windows.md and end-to-end-comparison-macos-windows.md."
+            echo "Start with examples-comparison-macos-windows.md, tests-comparison-macos-windows.md and end-to-end-comparison-macos-windows.md"
+            echo "(the files with macos-intel in their name are the same for the Intel Mac)."
             echo "The mac-app-*.png files are screenshots of PCBSim.app built from this branch; mac-app-check.json says what was seen."
           } > notes.md
           gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2> /dev/null || true
