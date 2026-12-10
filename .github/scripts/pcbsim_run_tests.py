@@ -53,6 +53,21 @@ def kill_tree(process):
         process.kill()
 
 
+def named_processes(pattern, kill=True, ignore_case=False):
+    """How many processes have this text in their name (POSIX), ending them when asked.
+
+    By process name, not by command line: this runner's own command line contains the path of the
+    official QEMU. Linux keeps 15 characters of a name and macOS 16, so the text is the start of the
+    name and is not compared as a whole word.
+    """
+    options = ["-i"] if ignore_case else []
+    listing = subprocess.run(["pgrep", *options, pattern], capture_output=True, text=True)
+    count = sum(1 for line in listing.stdout.split() if line.isdigit())
+    if count and kill:
+        subprocess.run(["pkill", "-9", *options, pattern], capture_output=True)
+    return count
+
+
 def leftover_qemu(kill=True):
     """QEMU processes still alive after a test file finished (PCBSim should leave none)."""
     count = 0
@@ -63,12 +78,7 @@ def leftover_qemu(kill=True):
             if count and kill:
                 subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
         else:
-            # By process name, not by command line: this runner's own command line contains the
-            # path of the official QEMU. Linux keeps 15 characters of the name.
-            listing = subprocess.run(["pgrep", "-c", "-x", "qemu-system-xte"], capture_output=True, text=True)
-            count = int(listing.stdout.strip() or 0)
-            if count and kill:
-                subprocess.run(["pkill", "-9", "-x", "qemu-system-xte"], capture_output=True)
+            count = named_processes("qemu-system-xte", kill)
     except (OSError, ValueError):
         pass
     return count
@@ -84,10 +94,7 @@ def leftover_renode(kill=True):
             if count and kill:
                 subprocess.run(["taskkill", "/F", "/T", "/IM", "renode.exe"], capture_output=True)
         else:
-            listing = subprocess.run(["pgrep", "-c", "-x", "renode"], capture_output=True, text=True)
-            count = int(listing.stdout.strip() or 0)
-            if count and kill:
-                subprocess.run(["pkill", "-9", "-x", "renode"], capture_output=True)
+            count = named_processes("renode", kill, ignore_case=True)
     except (OSError, ValueError):
         pass
     return count

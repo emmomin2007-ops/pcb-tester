@@ -69,10 +69,11 @@ def leftover_qemu():
             if count:
                 subprocess.run(["taskkill", "/F", "/IM", "qemu-system-xtensa.exe"], capture_output=True)
             return count
-        listing = subprocess.run(["pgrep", "-c", "-x", "qemu-system-xte"], capture_output=True, text=True)
-        count = int(listing.stdout.strip() or 0)
+        # By the start of the process name: Linux keeps 15 characters of it and macOS 16.
+        listing = subprocess.run(["pgrep", "qemu-system-xte"], capture_output=True, text=True)
+        count = sum(1 for line in listing.stdout.split() if line.isdigit())
         if count:
-            subprocess.run(["pkill", "-9", "-x", "qemu-system-xte"], capture_output=True)
+            subprocess.run(["pkill", "-9", "qemu-system-xte"], capture_output=True)
         return count
     except (OSError, ValueError):
         return 0

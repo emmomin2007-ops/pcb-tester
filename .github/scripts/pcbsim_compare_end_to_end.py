@@ -11,9 +11,12 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--artifacts", required=True)
 parser.add_argument("--out-dir", required=True)
+parser.add_argument("--labels", default="linux,linux-tcp,windows,windows-kicad10", help="the machines to put side by side")
+parser.add_argument("--out-name", default="end-to-end-comparison")
+parser.add_argument("--no-window", action="store_true", help="leave out the section about the real window on Windows")
 ARGS = parser.parse_args()
 
-LABELS = ("linux", "linux-tcp", "windows", "windows-kicad10")
+LABELS = tuple(label for label in ARGS.labels.split(",") if label)
 RUNS = ("deterministic", "deterministic-again", "deterministic-stderr-trace", "default", "default-stderr-trace", "real-time",
         "path-with-accents", "path-with-greek", "user-with-accents", "user-with-accents-junctions", "built-here")
 SHORT_RUNS = ("path-with-accents", "path-with-greek", "user-with-accents", "user-with-accents-junctions")
@@ -32,7 +35,7 @@ def main():
     out_dir = Path(ARGS.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     reports = {label: load(f"end-to-end-{label}.json") for label in LABELS}
-    window = load("window-check.json")
+    window = None if ARGS.no_window else load("window-check.json")
     present = [label for label in LABELS if reports[label]]
     lines = ["# PCBSim end to end: the same steps on every machine", ""]
     verdicts = {}
@@ -45,7 +48,7 @@ def main():
     verdicts["deterministic_events_identical_on_all_machines"] = same_everywhere
     lines.append(f"- Machines with a report: {', '.join(present) or 'none'}.")
     lines.append("- Same firmware image, deterministic mode, event list (LED changes and serial lines with their times): "
-                 + ("**identical on all four machines**" if same_everywhere else "NOT the same on all machines (see the table)") + ".")
+                 + (f"**identical on all {len(LABELS)} machines**" if same_everywhere else "NOT the same on all machines (see the table)") + ".")
     repeat = {label: reports[label]["runs"].get("deterministic-again", {}).get("events_sha256") == digests.get(label) for label in present}
     verdicts["second_run_identical"] = repeat
     lines.append("- A second run on the same machine gives the same events: " + ", ".join(f"{label} {'yes' if ok else 'NO'}" for label, ok in repeat.items()) + ".")
@@ -104,24 +107,25 @@ def main():
     for label in present:
         lines += [f"**{label}** (exit code {reports[label]['verificar']['exit_code']})", "", "```", reports[label]["verificar"]["text"], "```", ""]
 
-    lines += ["## The real window on Windows", ""]
-    if window is None:
-        lines.append("No report from the window check.")
-        verdicts["window_check"] = None
-    else:
-        verdicts["window_check_problems"] = window["problems"]
-        lines.append("Problems: " + ("none." if not window["problems"] else ""))
-        lines += [f"- {problem}" for problem in window["problems"]]
+    if not ARGS.no_window:
+        lines += ["## The real window on Windows", ""]
+        if window is None:
+            lines.append("No report from the window check.")
+            verdicts["window_check"] = None
+        else:
+            verdicts["window_check_problems"] = window["problems"]
+            lines.append("Problems: " + ("none." if not window["problems"] else ""))
+            lines += [f"- {problem}" for problem in window["problems"]]
+            lines.append("")
+            for key, value in window["facts"].items():
+                text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+                if len(text) > 400:
+                    text = text[:400] + " ..."
+                lines.append(f"- {key}: {text}")
         lines.append("")
-        for key, value in window["facts"].items():
-            text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
-            if len(text) > 400:
-                text = text[:400] + " ..."
-            lines.append(f"- {key}: {text}")
-    lines.append("")
 
-    (out_dir / "end-to-end-comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    (out_dir / "end-to-end-comparison.json").write_text(json.dumps(verdicts, indent=1, ensure_ascii=False), encoding="utf-8")
+    (out_dir / f"{ARGS.out_name}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out_dir / f"{ARGS.out_name}.json").write_text(json.dumps(verdicts, indent=1, ensure_ascii=False), encoding="utf-8")
     print("\n".join(lines[:14]))
 
 
