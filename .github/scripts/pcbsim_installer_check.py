@@ -8,7 +8,8 @@ On a machine that has neither PCBSim's source nor its tools on the PATH:
   4. PCBSim.exe opens on its home page; with a project, it shows it in its window, compiles the firmware with
      the PlatformIO inside the application and simulates it; a .pcb_sim opened from Explorer goes to the window
      that is open;
-  5. the uninstaller removes the application and leaves the person's own files.
+  5. the uninstaller removes the application and leaves the person's own files;
+  6. the same once more with the application in a folder with spaces, accents and a Greek letter.
 
 Screenshots and a JSON report are written to --out-dir. Windows only.
 """
@@ -134,11 +135,15 @@ def copy_example(name):
 # --- 1 and 2. install ----------------------------------------------------------------------------------
 
 
-def install(installer):
+def install(installer, folder=None):
+    """Runs the installer without questions; with `folder`, into the folder a person chose instead of the usual one."""
     note("installer: MB", round(installer.stat().st_size / 1e6, 1))
-    log = OUT_DIR / "installer-setup-log.txt"
+    log = OUT_DIR / ("installer-setup-log.txt" if folder is None else "installer-setup-log-other-folder.txt")
+    command = [str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/LOG={log}"]
+    if folder is not None:
+        command.append(f"/DIR={folder}")
     started = time.time()
-    done = subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", f"/LOG={log}"], timeout=1800)
+    done = subprocess.run(command, timeout=1800)
     note("install: exit code and seconds", [done.returncode, round(time.time() - started, 1)])
     if done.returncode != 0:
         problem(f"the installer ended with code {done.returncode}")
@@ -150,9 +155,9 @@ def install(installer):
         problem("Windows does not list PCBSim for this user after the installer ran")
         return None
     app = Path(location)
-    expected = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PCBSim"
+    expected = Path(folder) if folder is not None else Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PCBSim"
     if os.path.normcase(str(app).rstrip("\\")) != os.path.normcase(str(expected)):
-        problem(f"the application is in {app}, not in the user's own {expected}")
+        problem(f"the application is in {app}, not in {expected}")
     for part in ("PCBSim.exe", "python\\python.exe", "python\\pythonw.exe", "ferramentas\\qemu\\bin\\qemu-system-xtensa.exe",
                  "ferramentas\\bin\\pio.exe", "ferramentas\\bin\\arduino-cli.exe", "ferramentas\\ngspice\\bin\\ngspice.dll",
                  "ferramentas\\ngspice\\share\\ngspice\\scripts\\spinit", "LICENSE.txt", "TERCEIROS.txt", "LEIA-ME.txt", "unins000.exe"):
@@ -265,7 +270,8 @@ def home(app, environment):
 # --- 4. the application, as a person uses it -----------------------------------------------------------------
 
 
-def use(app, environment):
+def use(app, environment, brief=False):
+    suffix = "-other-folder" if brief else ""
     blink_file, pot_file = copy_example("blink"), copy_example("potenciometro")
     if LOG_FILE.exists():
         LOG_FILE.unlink()
@@ -292,7 +298,7 @@ def use(app, environment):
                            240, process, pause=2)
         note("app: seconds from the start until the page showed the project", round(time.time() - started, 1) if drawn else None)
         time.sleep(10)
-        w.screenshot("installer-app-prepare.png")
+        w.screenshot(f"installer-app-prepare{suffix}.png")
 
         # Simulate: nothing is compiled yet, so the application compiles with the PlatformIO it brings.
         pressed = time.time()
@@ -321,7 +327,7 @@ def use(app, environment):
         note("app: programs it started", sorted(programs))
         note("app: programs it started from outside the application, PlatformIO's folder and Windows", outside)
         full = w.get_json(base + "/estado", timeout=30)
-        (OUT_DIR / "installer-app-compile-log.txt").write_text("\n".join(full.get("registo") or []), encoding="utf-8")
+        (OUT_DIR / f"installer-app-compile-log{suffix}.txt").write_text("\n".join(full.get("registo") or []), encoding="utf-8")
         if not running:
             problem(f"app: the simulation did not start: {state.get('erro') or state}")
         else:
@@ -341,11 +347,12 @@ def use(app, environment):
             if consoles:
                 problem(f"app: {len(consoles)} console window(s) appeared")
             note("app: state while simulating", w.state_of(base))
-            w.cpu_use("app", process.pid)
-            rows = w.webview_use("app", process.pid)
-            if w.simulation_behind("app", rows):
-                problem(w.simulation_behind("app", rows))
-            w.screenshot("installer-app-simulating.png")
+            if not brief:
+                w.cpu_use("app", process.pid)
+                rows = w.webview_use("app", process.pid)
+                if w.simulation_behind("app", rows):
+                    problem(w.simulation_behind("app", rows))
+            w.screenshot(f"installer-app-simulating{suffix}.png")
 
         # A .pcb_sim opened from Explorer (the association the installer made) goes to the window that is open.
         os.startfile(str(pot_file))
@@ -361,12 +368,12 @@ def use(app, environment):
         if len(copies) != 1:
             problem(f"app: {len(copies)} PCBSim.exe processes instead of 1 after opening a second file")
         time.sleep(8)
-        w.screenshot("installer-app-second-file.png")
+        w.screenshot(f"installer-app-second-file{suffix}.png")
     finally:
         w.stop(process, "app")
         if LOG_FILE.is_file():
             text = LOG_FILE.read_text(encoding="utf-8", errors="replace")
-            (OUT_DIR / "installer-app-pcbsim.log").write_text(text, encoding="utf-8")
+            (OUT_DIR / f"installer-app-pcbsim{suffix}.log").write_text(text, encoding="utf-8")
             note("app: firmware start and LED rhythm from the application's log", w.led_rhythm(text))
             note("app: what PCBSim said about the 3D view", [line for line in text.splitlines() if line.startswith("Vista 3D")])
         else:
@@ -400,13 +407,38 @@ def uninstall(app):
         problem(f"the uninstall removed files that are the person's: {kept}")
 
 
+# --- 6. once more, in a folder a person may choose ---------------------------------------------------------------
+
+
+def other_folder(installer, environment):
+    """Installs into a folder with spaces, accents and a Greek letter, uses the application there, uninstalls."""
+    global note
+    folder = OUT_DIR / "work" / "Programas do Jos\u00e9 \u03a9" / "PCBSim"
+    plain = w.note
+
+    def prefixed(key, value):
+        plain(f"other folder, {key}", value)
+
+    note = w.note = prefixed
+    try:
+        app = install(installer, folder)
+        if app is not None:
+            tools(app, environment)
+            use(app, environment, brief=True)
+            uninstall(app)
+    finally:
+        note = w.note = plain
+
+
 def main():
     w.user32.SetProcessDPIAware()
     note("screen", [w.user32.GetSystemMetrics(0), w.user32.GetSystemMetrics(1)])
     environment = person_environment()
     app = None
-    steps = (("install", lambda: install(Path(ARGS.installer).resolve())), ("tools", lambda: tools(app, environment)),
-             ("home", lambda: home(app, environment)), ("use", lambda: use(app, environment)), ("uninstall", lambda: uninstall(app)))
+    installer = Path(ARGS.installer).resolve()
+    steps = (("install", lambda: install(installer)), ("tools", lambda: tools(app, environment)),
+             ("home", lambda: home(app, environment)), ("use", lambda: use(app, environment)), ("uninstall", lambda: uninstall(app)),
+             ("other folder", lambda: other_folder(installer, environment)))
     for name, step in steps:
         if name != "install" and app is None:
             break
