@@ -3,7 +3,7 @@
 O pcbsim corre no Windows 10 e 11 (x64) com o mesmo código, as mesmas funções e os
 mesmos resultados do macOS. Este documento diz o que muda no Windows, como se instala
 para desenvolver e como é verificado. A aplicação com instalador (o equivalente ao
-`PCBSim.app`) é o passo seguinte: ver o fim.
+`PCBSim.app`) está em [app-windows.md](app-windows.md).
 
 ## O que muda (e só no Windows)
 
@@ -78,13 +78,14 @@ pcbsim verificar
 - A janela precisa do WebView2, que vem com o Windows 11 e com o Edge; se faltar, o
   pcbsim diz onde o ir buscar.
 
-A aplicação sem consola arranca com `pythonw -m pcbsim.app_win [ficheiro.pcb_sim]`.
+Fora da aplicação instalada, a janela sem consola arranca com
+`pythonw -m pcbsim.app_win [ficheiro.pcb_sim]`.
 Com o pcbsim já aberto, um segundo arranque entrega o ficheiro à janela que está
 aberta e sai.
 
 ## Como é verificado
 
-Dois workflows do GitHub Actions correm em cada alteração, em máquinas Windows
+Três workflows do GitHub Actions correm em cada alteração, em máquinas Windows
 (`windows-2022`) e Linux (a referência):
 
 - `windows-qemu`: compila o QEMU com o patch nos dois sistemas com o comando do
@@ -97,18 +98,22 @@ Dois workflows do GitHub Actions correm em cada alteração, em máquinas Window
   a sério, com capturas de ecrã. Essa máquina não tem placa gráfica: a mesma corrida
   faz-se com e sem o vigia do desenho, para comparar.
 
-Os resultados ficam nas Releases `windows-qemu-latest` e `windows-tests-latest`.
+- `windows-installer`: constrói a aplicação e o instalador (`empacotar/windows/construir.py`)
+  e, noutra máquina sem nada do pcbsim, instala-o, vê o que traz, abre um projeto na
+  janela, compila o firmware com o PlatformIO da aplicação, simula e desinstala.
+
+Os resultados ficam nas Releases `windows-qemu-latest`, `windows-tests-latest` e
+`windows-installer-latest` (esta com o instalador, quando a verificação passa).
 
 ## Limitações conhecidas
 
-- Ainda não há instalador: instala-se como acima. O `app_win.py` já usa as ferramentas
-  de uma pasta `ferramentas` ao lado do Python (QEMU, pio, arduino-cli, ngspice), que é
-  como o instalador as vai trazer.
+- O instalador não tem assinatura digital: o Windows avisa ao abri-lo (ver
+  [app-windows.md](app-windows.md)).
 - A compilação do firmware é a do PlatformIO e a do arduino-cli, com os limites que
   eles têm no Windows (caminhos muito compridos ou com letras fora do ASCII na pasta do
   utilizador podem falhar nas toolchains).
 - Sem placa gráfica, a vista 3D é desenhada pelo processador e fica com os núcleos que
   a simulação não usa: a simulação corre ao ritmo certo, a janela é que fica lenta.
-- Sem compilador de C (o GCC do MinGW-w64), a ponte em C do ngspice não se compila e
-  o osciloscópio analógico usa o caminho em Python, mais lento; o instalador vai
-  trazê-la já compilada.
+- Fora da aplicação instalada (que a traz já compilada), sem compilador de C (o GCC do
+  MinGW-w64) a ponte em C do ngspice não se compila e o osciloscópio analógico usa o
+  caminho em Python, mais lento.

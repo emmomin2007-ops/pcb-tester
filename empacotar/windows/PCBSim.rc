@@ -1,0 +1,31 @@
+// Recursos do PCBSim.exe: o ícone (o primeiro é o da janela e o do Explorador), a versão e o manifesto.
+// O construir.py troca @VERSAO@ e @VERSAO4@ e compila isto com o windres.
+#include <winver.h>
+
+1 ICON "PCBSim.ico"
+1 24 "PCBSim.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @VERSAO_VIRGULAS@
+PRODUCTVERSION @VERSAO_VIRGULAS@
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "081604B0"
+    BEGIN
+      VALUE "ProductName", "PCBSim"
+      VALUE "FileDescription", "PCBSim"
+      VALUE "FileVersion", "@VERSAO@"
+      VALUE "ProductVersion", "@VERSAO@"
+      VALUE "InternalName", "PCBSim"
+      VALUE "OriginalFilename", "PCBSim.exe"
+      VALUE "LegalCopyright", "AGPL-3.0-or-later"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0816, 1200
+  END
+END

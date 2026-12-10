@@ -371,11 +371,16 @@ def saida_utf8() -> None:
 
 def python_de_consola() -> str:
     """O Python que está a correr, para o arrancar de fora com entrada e saída (o servidor
-    MCP). No Windows a app corre com o `pythonw.exe`, sem consola: usa-se o `python.exe`
-    que está ao lado."""
+    MCP). No Windows a app corre sem consola: com o `pythonw.exe` usa-se o `python.exe` que
+    está ao lado; com o `PCBSim.exe` da aplicação instalada, o da pasta `python` dela."""
     exe_atual = Path(sys.executable)
-    if os.name == "nt" and exe_atual.name.lower() == "pythonw.exe" and exe_atual.with_name("python.exe").exists():
-        return str(exe_atual.with_name("python.exe"))
+    if os.name == "nt":
+        ao_lado = exe_atual.with_name("python.exe")
+        da_aplicacao = exe_atual.parent / "python" / "python.exe"
+        if exe_atual.name.lower() == "pythonw.exe" and ao_lado.exists():
+            return str(ao_lado)
+        if exe_atual.name.lower() == "pcbsim.exe" and da_aplicacao.exists():
+            return str(da_aplicacao)
     return sys.executable
 
 

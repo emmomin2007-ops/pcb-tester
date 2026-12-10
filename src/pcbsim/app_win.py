@@ -1,8 +1,8 @@
 """Arranque do pcbsim como aplicação do Windows (PCBSim.exe), sem consola.
 
-    PCBSim/PCBSim.exe                 executável (arranca o Python que vem na pasta)
+    PCBSim/PCBSim.exe                 executável (carrega o Python que vem na pasta; empacotar/windows/lancador.c)
     PCBSim/python/                    Python com o pcbsim e as dependências
-    PCBSim/ferramentas/               QEMU com o patch, arduino-cli, pio, ngspice
+    PCBSim/ferramentas/               QEMU com o patch, arduino-cli, pio, ngspice (ngspice.dll)
 
 Faz no Windows o que o app_mac.py faz no macOS, por esta ordem:
 
@@ -56,7 +56,7 @@ def preparar_ambiente() -> None:
     f = res / "ferramentas"
     for var, caminho in (
         ("PCBSIM_QEMU", f / "qemu" / "bin" / "qemu-system-xtensa.exe"),
-        ("PCBSIM_PIO", f / "bin" / "pio.cmd"),
+        ("PCBSIM_PIO", f / "bin" / "pio.exe"),
         ("PCBSIM_ARDUINO_CLI", f / "bin" / "arduino-cli.exe"),
         ("PCBSIM_NGSPICE", f / "ngspice" / "bin" / "ngspice.dll"),
         ("PCBSIM_NGSPICE_CM", f / "ngspice" / "lib" / "ngspice"),

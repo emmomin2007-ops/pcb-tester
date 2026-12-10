@@ -1131,6 +1131,10 @@ def find_pcb(sch: Path) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     plataforma.saida_utf8()  # Windows: o mesmo texto que no macOS quando a saída vai para outro programa
     plataforma.sem_janelas_de_consola()  # Windows sem consola: o QEMU e os outros não abrem janelas pretas
+    if sys.platform == "win32":  # dentro da aplicação instalada (o `pcbsim mcp` do Claude Desktop): as ferramentas que ela traz
+        from . import app_win
+
+        app_win.preparar_ambiente()
     ap = argparse.ArgumentParser(prog="pcbsim", description="Simulador de PCBs com o firmware real do MCU")
     ap.add_argument("--version", action="version", version=f"pcbsim {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)

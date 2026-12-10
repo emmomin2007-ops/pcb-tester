@@ -1,0 +1,294 @@
+# Build PCBSim's Windows installer, install it on a clean machine, use it, and publish it.
+#
+# What the dmg workflow does for macOS, for Windows (x64). Three jobs:
+#   build    empacotar/windows/construir.py: the application folder (Python, PCBSim, the patched QEMU,
+#            PlatformIO, arduino-cli, ngspice, the C bridge, PCBSim.exe) and the Inno Setup installer.
+#   test     another machine, with nothing of PCBSim on it: installs without questions, checks what is
+#            inside, opens a project in the window, compiles its firmware with the PlatformIO inside the
+#            application, simulates, opens a second .pcb_sim from Explorer, uninstalls.
+#   publish  the pre-release "windows-installer-latest": the reports always, the installer only when the
+#            test passed. On a tag v<version> the installer also goes to that release.
+#
+# The patched QEMU comes from the windows-qemu workflow (its saved build, or its release).
+# The installer is not digitally signed: there is no certificate.
+name: windows-installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths:
+      - "empacotar/windows/**"
+      - ".github/workflows/windows-installer.yml"
+      - ".github/scripts/pcbsim_installer_check.py"
+      - ".github/scripts/pcbsim_window_check.py"
+      - "src/**"
+      - "pyproject.toml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RECIPE_WIN: "3"  # the same number as in windows-qemu.yml, so the QEMU build saved there is reused
+  RELEASE_TAG: windows-installer-latest
+  KICAD_VERSION: "9.0.9"  # the ngspice library that goes into the application is the one KiCad ships
+
+jobs:
+  build:
+    name: Build the application and the installer
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.pin.outputs.version }}
+    steps:
+      - name: Keep LF line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Check out PCBSim
+        uses: actions/checkout@v4
+
+      - name: Read the version, the pinned QEMU tag and the patch hash
+        id: pin
+        shell: bash
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+          TAG="$(sed -n 's/^QEMU_TAG = "\(.*\)"/\1/p' src/pcbsim/qemu.py)"
+          SHA="$(sha256sum src/pcbsim/qemu_patches/entradas-gpio.patch | cut -d' ' -f1)"
+          test -n "$VERSION"
+          test -n "$TAG"
+          test -n "$SHA"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME is not the version of pyproject.toml ($VERSION): use v$VERSION."
+            exit 1
+          fi
+
+      - name: Restore the patched QEMU built by the windows-qemu workflow
+        uses: actions/cache/restore@v4
+        with:
+          path: out/qemu
+          key: pcbsim-qemu-win-${{ env.RECIPE_WIN }}-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+          # An earlier build of the same QEMU tag and the same patch is the same program.
+          restore-keys: |
+            pcbsim-qemu-win-2-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+            pcbsim-qemu-win-1-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.sha }}
+
+      - name: Get the Windows QEMU from the release when no build was saved
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (Test-Path out\qemu\bin\qemu-system-xtensa.exe) {
+            "the patched QEMU came from the saved builds"
+            Get-Content out\qemu\share\pcbsim-patch.sha256
+            exit 0
+          }
+          gh release download windows-qemu-latest --repo $env:GITHUB_REPOSITORY --pattern "pcbsim-qemu-windows-x86_64.zip" --dir .
+          Expand-Archive -Path pcbsim-qemu-windows-x86_64.zip -DestinationPath out -Force
+          Get-ChildItem out\qemu\bin
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Reuse the ngspice library taken out of KiCad in an earlier run
+        id: ngspice
+        uses: actions/cache@v4
+        with:
+          path: ngspice
+          key: ngspice-from-kicad-${{ env.KICAD_VERSION }}-v1
+
+      - name: Take the ngspice library out of KiCad
+        if: steps.ngspice.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/KiCad/kicad-source-mirror/releases/download/$env:KICAD_VERSION/kicad-$env:KICAD_VERSION-x86_64.exe"
+          $installer = "$env:RUNNER_TEMP\kicad-installer.exe"
+          curl.exe -L --fail --silent --show-error --retry 3 -o $installer $url
+          $process = Start-Process -FilePath $installer -ArgumentList "/S", "/allusers" -Wait -PassThru
+          "KiCad installer exit code: $($process.ExitCode)"
+          $kicad = Get-ChildItem "C:\Program Files\KiCad" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $kicad) { throw "KiCad was not installed" }
+          New-Item -ItemType Directory -Force -Path ngspice\bin, ngspice\lib\ngspice | Out-Null
+          Copy-Item "$($kicad.FullName)\bin\ngspice.dll" ngspice\bin\
+          Copy-Item "$($kicad.FullName)\lib\ngspice\*.cm" ngspice\lib\ngspice\
+          Get-ChildItem ngspice -Recurse -File | Select-Object -ExpandProperty FullName
+
+      - name: Tools for the build (uv, Pillow, arduino-cli, Inno Setup, GCC)
+        shell: pwsh
+        run: |
+          python -m pip install -q uv pillow
+          $tools = "$env:RUNNER_TEMP\arduino-cli"
+          New-Item -ItemType Directory -Force -Path $tools | Out-Null
+          $url = "https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Windows_64bit.zip"
+          curl.exe -L --fail --silent --show-error --retry 3 -o "$env:RUNNER_TEMP\arduino-cli.zip" $url
+          Expand-Archive -Path "$env:RUNNER_TEMP\arduino-cli.zip" -DestinationPath $tools -Force
+          & "$tools\arduino-cli.exe" version
+          "PCBSIM_ARDUINO_CLI=$tools\arduino-cli.exe" >> $env:GITHUB_ENV
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            "Inno Setup is not on this machine, installing it"
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw "there is no Inno Setup: $iscc" }
+          "PCBSIM_ISCC=$iscc" >> $env:GITHUB_ENV
+          foreach ($candidate in "C:\mingw64\bin\gcc.exe", "C:\msys64\mingw64\bin\gcc.exe", "C:\msys64\ucrt64\bin\gcc.exe") {
+            if (Test-Path $candidate) {
+              "CC=$candidate" >> $env:GITHUB_ENV
+              "C compiler for PCBSim.exe and the ngspice bridge: $candidate"
+              & $candidate --version | Select-Object -First 1
+              break
+            }
+          }
+
+      - name: Build the application and the installer
+        shell: pwsh
+        env:
+          PCBSIM_QEMU: ${{ github.workspace }}\out\qemu\bin\qemu-system-xtensa.exe
+          PCBSIM_NGSPICE_DIR: ${{ github.workspace }}\ngspice
+          PYTHONUTF8: "1"
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\report-build" | Out-Null
+          python empacotar\windows\construir.py "$env:RUNNER_TEMP\saida" 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-build\installer-build-log.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:RUNNER_TEMP\saida\PCBSim-${{ steps.pin.outputs.version }}-setup.exe" "$env:GITHUB_WORKSPACE\report-build\"
+          Get-ChildItem "$env:GITHUB_WORKSPACE\report-build" | Select-Object Name, Length
+
+      - name: Keep the installer and the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-build
+          path: report-build/
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 30
+
+  test:
+    name: Install it on a clean machine, use it, uninstall it
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Keep LF line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Check out PCBSim (for the check and the example projects only)
+        uses: actions/checkout@v4
+        with:
+          path: pcbsim
+
+      - name: Set up Python (for the check only; the application brings its own)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Get the installer
+        uses: actions/download-artifact@v4
+        with:
+          name: installer-build
+          path: installer
+
+      - name: Reuse the PlatformIO toolchain from earlier runs
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-esp32-windows-${{ hashFiles('pcbsim/examples/blink/firmware/platformio.ini') }}-v1
+
+      - name: A laptop-sized screen
+        shell: pwsh
+        run: |
+          try {
+            Set-DisplayResolution -Width 1366 -Height 768 -Force -ErrorAction Stop
+          } catch {
+            "the screen size could not be changed: $_"
+          }
+
+      - name: Install, use and uninstall
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          python -m pip install -q pillow
+          $installer = Get-ChildItem installer -Filter "PCBSim-*-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "the build left no installer" }
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\report-installer" | Out-Null
+          $arguments = @(
+            "pcbsim\.github\scripts\pcbsim_installer_check.py",
+            "--installer", $installer.FullName,
+            "--out-dir", "$env:GITHUB_WORKSPACE\report-installer",
+            "--examples", "$env:GITHUB_WORKSPACE\pcbsim\examples"
+          )
+          python @arguments 2>&1 | Tee-Object -FilePath "$env:GITHUB_WORKSPACE\report-installer\installer-check-runner.txt"
+          exit $LASTEXITCODE
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-test
+          path: report-installer/
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    name: Publish the installer
+    needs: [build, test]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Get the installer and the reports
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish as the pre-release "windows-installer-latest" (and on a version tag, in its release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          mkdir -p publish
+          find artifacts -maxdepth 2 -type f \( -name 'installer-*' \) -exec cp -n {} publish/ \;
+          if [ "$TEST" = success ]; then
+            find artifacts -maxdepth 2 -type f -name 'PCBSim-*-setup.exe' -exec cp -n {} publish/ \;
+          fi
+          echo "build: $BUILD, test: $TEST" > publish/installer-job-status.txt
+          ls -la publish
+          {
+            echo "PCBSim $VERSION for Windows (x64), built from commit ${GITHUB_SHA::7} (${GITHUB_REF_NAME})."
+            echo
+            if [ "$TEST" = success ]; then
+              echo "To install: download PCBSim-$VERSION-setup.exe and open it. It installs for your user only, without administrator rights."
+              echo "The installer is not digitally signed. The first time, Windows shows \"Windows protected your PC\": choose \"More info\", then \"Run anyway\"."
+              echo
+              echo "Checked on a clean GitHub Windows machine: installed, a project opened in the window, its firmware compiled with the PlatformIO inside the application and simulated, uninstalled. See installer-check.json and the installer-app-*.png screenshots."
+            else
+              echo "The check did not pass (build: $BUILD, test: $TEST), so the installer is not published here. See installer-check.json, installer-check-runner.txt and installer-build-log.txt."
+            fi
+            echo
+            echo "Inside: Python, PCBSim, Espressif's QEMU with the PCBSim patch, PlatformIO, arduino-cli and ngspice. Their licences are in TERCEIROS.txt in the application folder."
+            echo "QEMU is GPL-2.0-or-later: source https://github.com/espressif/qemu at the tag in src/pcbsim/qemu.py, plus src/pcbsim/qemu_patches/entradas-gpio.patch from this repository."
+          } > notes.md
+          gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$RELEASE_TAG" publish/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "PCBSim $VERSION for Windows, installer (${GITHUB_REF_NAME}: build $BUILD, test $TEST)" --notes-file notes.md
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$TEST" = success ]; then
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || \
+              gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "PCBSim $VERSION" --notes-file notes.md --verify-tag
+            gh release upload "$GITHUB_REF_NAME" publish/PCBSim-*-setup.exe --repo "$GITHUB_REPOSITORY" --clobber
+          fi

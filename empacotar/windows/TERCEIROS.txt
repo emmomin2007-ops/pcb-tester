@@ -1,0 +1,21 @@
+PCBSim @VERSAO@ para Windows: o que vem dentro e as licenças
+
+O pcbsim é software livre, AGPL-3.0-or-later (LICENSE.txt). O código está em
+https://github.com/rafaelandresmaio2005-ui/pcb-tester e é dele que esta aplicação se constrói
+(empacotar/windows/construir.py). Com ele vêm estes programas, cada um com a sua licença:
+
+- QEMU da Espressif (ferramentas\qemu), GPL-2.0-or-later. Código: https://github.com/espressif/qemu,
+  na tag indicada em src/pcbsim/qemu.py (QEMU_TAG), com o patch src/pcbsim/qemu_patches/entradas-gpio.patch
+  do repositório do pcbsim. Compila-se com `pcbsim instalar-qemu --compilar`.
+- ngspice (ferramentas\ngspice), licença BSD modificada; a biblioteca é a que o KiCad distribui.
+  https://ngspice.sourceforge.io
+- arduino-cli (ferramentas\bin), GPL-3.0. https://github.com/arduino/arduino-cli
+- Python (python), licença da PSF, na distribuição python-build-standalone. https://www.python.org
+- PlatformIO Core, Apache-2.0. https://github.com/platformio/platformio-core
+- pywebview (BSD-3-Clause), pythonnet (MIT), numpy (BSD-3-Clause), pypdf (BSD-3-Clause), cryptography
+  (Apache-2.0 ou BSD-3-Clause) e as outras bibliotecas de Python em python\Lib\site-packages: a licença
+  de cada uma está na sua pasta *.dist-info.
+- three.js (MIT) e as outras bibliotecas da interface, em python\Lib\site-packages\pcbsim\ui\vendor.
+
+O WebView2 da Microsoft não vem na aplicação: é o do Windows, ou instala-o o instalador a partir
+da Microsoft.

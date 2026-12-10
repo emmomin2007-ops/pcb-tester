@@ -10,8 +10,8 @@
 > estão preparados para o Mac. Suporte a Linux está no [ROADMAP](ROADMAP.md).
 >
 > **Windows (neste ramo).** O pcbsim também corre no Windows 10 e 11 (x64), com as
-> mesmas funções e os mesmos resultados; falta o instalador. O que muda, como
-> instalar e como é verificado: [docs/windows.md](docs/windows.md).
+> mesmas funções e os mesmos resultados. O instalador: [docs/app-windows.md](docs/app-windows.md).
+> O que muda no Windows e como é verificado: [docs/windows.md](docs/windows.md).
 
 **In English.** pcb-tester (`pcbsim`) is a PCB simulator that runs the *real*
 ESP32 / ESP32-S3 firmware of a board on Espressif's QEMU, before you order it. It
@@ -115,7 +115,7 @@ pcbsim projetos --remover ID                      # só tira da lista, não apag
 | Janela | `src/pcbsim/janela.py`, `server.py`, `inicio.py`, `espaco.py`, `ui/` | Janela nativa única (pywebview) com os separadores Início, Preparar e Simular; PCB em 3D (three.js) e os modelos 3D do KiCad; periféricos externos só no painel lateral; espaço de trabalho (`~/.pcbsim/espaco.json`). Não abre o browser |
 | App do macOS | `src/pcbsim/app_mac.py`, `empacotar/mac/` | PCBSim.app e .dmg com Python, QEMU com o patch e arduino-cli lá dentro |
 | Sistemas operativos | `src/pcbsim/plataforma.py` | O que muda de um sistema para outro, num só sítio: ligações ao QEMU (sockets unix ou TCP), o rasto do QEMU, processos, texto, programas instalados e pastas |
-| App do Windows | `src/pcbsim/app_win.py` | O mesmo que o `app_mac.py`: o ficheiro do Explorador, uma só janela, registo (ver [docs/windows.md](docs/windows.md)) |
+| App do Windows | `src/pcbsim/app_win.py`, `empacotar/windows/` | O mesmo que o `app_mac.py`: o ficheiro do Explorador, uma só janela, registo. Instalador com Python, QEMU com o patch, PlatformIO, arduino-cli e ngspice lá dentro (ver [docs/app-windows.md](docs/app-windows.md)) |
 
 Exemplos:
 
@@ -308,7 +308,8 @@ para correr os do patch: `PCBSIM_QEMU_ENTRADAS=~/.pcbsim/qemu-pcbsim/bin/qemu-sy
 O GitHub Actions (`.github/workflows/testes.yml`) corre os outros em cada push e
 pull request, em Linux, com Python 3.11 e 3.14. Os workflows `windows-qemu` e
 `windows-tests` correm todos, com o QEMU, o kicad-cli, o ngspice e o Renode, em
-Windows e em Linux (ver [docs/windows.md](docs/windows.md)).
+Windows e em Linux, e o `windows-installer` constrói o instalador, instala-o e usa-o
+(ver [docs/windows.md](docs/windows.md)).
 
 ## Limitações conhecidas
 
@@ -330,7 +331,7 @@ Windows e em Linux (ver [docs/windows.md](docs/windows.md)).
 - O modelo elétrico é só DC (correntes e tensões em regime estável), sem
   transitórios nem sinais analógicos.
 - Só macOS (Apple Silicon); a app é assinada ad hoc (ver [docs/app-mac.md](docs/app-mac.md)).
-  No Windows ainda não há instalador (ver [docs/windows.md](docs/windows.md)).
+  No Windows o instalador não tem assinatura digital (ver [docs/app-windows.md](docs/app-windows.md)).
 
 ## Energia: consumos, reguladores e baterias
 

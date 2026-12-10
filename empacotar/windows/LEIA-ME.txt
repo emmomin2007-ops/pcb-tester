@@ -1,0 +1,25 @@
+PCBSim @VERSAO@ para Windows (x64)
+
+Instalar: abre o PCBSim-@VERSAO@-setup.exe. Instala-se só para o teu utilizador (não pede
+permissões de administrador), em %LOCALAPPDATA%\Programs\PCBSim, com um atalho no menu
+Iniciar. Os ficheiros .pcb_sim passam a abrir-se no PCBSim com duplo clique.
+
+O instalador não tem assinatura digital (não há certificado). Da primeira vez o Windows
+mostra "O Windows protegeu o seu PC": carrega em "Mais informações" e depois em
+"Executar mesmo assim".
+
+A janela usa o WebView2 da Microsoft (o motor do Edge), que vem com o Windows 11 e com o
+Edge; se faltar, o instalador instala-o (precisa de Internet).
+
+Dentro da aplicação: Python, o pcbsim, o QEMU da Espressif com o patch do pcbsim, o
+PlatformIO (o programa), o arduino-cli e o ngspice. Fora, descarregados na primeira
+compilação: a toolchain do ESP32 do PlatformIO (%USERPROFILE%\.platformio, cerca de 2,5 GB)
+e o core esp32 do arduino-cli. O KiCad é opcional (sem ele usa-se o leitor próprio, só uma
+folha).
+
+Tudo o que o pcbsim escreve fica em %LOCALAPPDATA%\pcbsim\Logs\pcbsim.log.
+Desinstalar: Definições do Windows, Aplicações, PCBSim. Os teus projetos (Documentos\
+pcbsim-placas) e o que foi descarregado (%USERPROFILE%\.pcbsim, %USERPROFILE%\.platformio)
+ficam onde estão.
+
+Mais informação em docs/app-windows.md, no repositório. Licenças: LICENSE.txt e TERCEIROS.txt.

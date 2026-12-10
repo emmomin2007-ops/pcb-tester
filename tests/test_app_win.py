@@ -38,7 +38,7 @@ def test_fora_da_aplicacao_nao_ha_recursos(monkeypatch):
 def _aplicacao(tmp_path: Path) -> Path:
     """Uma pasta de aplicação a fingir: PCBSim/python/python.exe e as ferramentas."""
     app = tmp_path / "PCBSim"
-    ferramentas = ["qemu/bin/qemu-system-xtensa.exe", "bin/pio.cmd", "bin/arduino-cli.exe", "ngspice/bin/ngspice.dll",
+    ferramentas = ["qemu/bin/qemu-system-xtensa.exe", "bin/pio.exe", "bin/arduino-cli.exe", "ngspice/bin/ngspice.dll",
                    "ngspice/lib/ngspice/analog.cm", "ngspice/share/ngspice/scripts/spinit"]
     for f in ["python/python.exe", "python/pythonw.exe"] + ["ferramentas/" + f for f in ferramentas]:
         (app / f).parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +55,7 @@ def test_dentro_da_aplicacao_usam_se_as_ferramentas_dela(tmp_path, monkeypatch):
     app_win.preparar_ambiente()
     f = app.resolve() / "ferramentas"
     assert os.environ["PCBSIM_QEMU"] == str(f / "qemu" / "bin" / "qemu-system-xtensa.exe")
-    assert os.environ["PCBSIM_PIO"] == str(f / "bin" / "pio.cmd")
+    assert os.environ["PCBSIM_PIO"] == str(f / "bin" / "pio.exe")
     assert os.environ["PCBSIM_NGSPICE"] == str(f / "ngspice" / "bin" / "ngspice.dll")
     assert os.environ["PCBSIM_NGSPICE_CM"] == str(f / "ngspice" / "lib" / "ngspice")
     assert os.environ["SPICE_SCRIPTS"] == str(f / "ngspice" / "share" / "ngspice" / "scripts")
@@ -64,6 +64,8 @@ def test_dentro_da_aplicacao_usam_se_as_ferramentas_dela(tmp_path, monkeypatch):
     # o lançador que embute o Python fica na pasta da aplicação: é a mesma aplicação
     monkeypatch.setattr(sys, "executable", str(app / "PCBSim.exe"))
     assert app_win.recursos() == app.resolve()
+    if os.name == "nt":  # o servidor MCP da aplicação arranca com o Python de consola que ela traz
+        assert plataforma.python_de_consola() == str(app / "python" / "python.exe")
 
 
 class _Janela:
@@ -126,6 +128,21 @@ if os.name == "nt":
             sys.stdout, sys.stderr = antes
         registo.close()
         assert "olá do pcbsim, 4,7 kΩ" in (tmp_path / "Logs" / "pcbsim.log").read_text(encoding="utf-8")
+
+    def test_no_windows_a_linha_de_comandos_da_aplicacao_usa_as_ferramentas_dela(tmp_path, monkeypatch, capsys):
+        # O `pcbsim mcp` que o Claude Desktop arranca é o python.exe da aplicação: tem de ver o QEMU e o pio dela.
+        from pcbsim import cli
+
+        app = _aplicacao(tmp_path)
+        monkeypatch.setattr(sys, "executable", str(app / "python" / "python.exe"))
+        _sem_variaveis(monkeypatch)
+        try:
+            cli.main(["--version"])
+        except SystemExit:
+            pass
+        assert "pcbsim" in capsys.readouterr().out
+        assert os.environ["PCBSIM_QEMU"] == str(app.resolve() / "ferramentas" / "qemu" / "bin" / "qemu-system-xtensa.exe")
+        assert os.environ["PCBSIM_PIO"] == str(app.resolve() / "ferramentas" / "bin" / "pio.exe")
 
     def test_no_windows_o_canal_e_do_utilizador_e_a_janela_e_deste_processo():
         assert app_win._canal().startswith("\\\\.\\pipe\\pcbsim-app-") and " " not in app_win._canal()
