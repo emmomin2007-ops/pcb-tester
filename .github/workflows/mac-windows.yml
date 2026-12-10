@@ -1,21 +1,31 @@
 # PCBSim on macOS (the system it was written for) and on native Windows, side by side.
 #
-# Everything runs on GitHub machines: a Mac with Apple Silicon, a Mac with an Intel processor and a
-# Windows machine, with the same commit, the same Python, the same KiCad version, the same firmware
-# images (built once, on Linux) and, on each one, the patched QEMU built for it.
+# Everything runs on GitHub machines: a Mac and a Windows machine, with the same commit, the same
+# Python, the same KiCad version, the same firmware images (built once, on Linux) and, on each one,
+# the patched QEMU built for it.
 #   1. PCBSim's own tests on each machine, test by test.
 #   2. PCBSim end to end through its command line: the same firmware image has to give the same
 #      list of events everywhere.
 #   3. Every example board analysed and simulated: what the window shows in Prepare, what the
 #      command line and the MCP server answer, deterministic simulations with inputs changed on the
-#      way. The answers of each Mac are compared with those of Windows file by file.
-#   4. On the Mac with Apple Silicon, PCBSim.app is built from this branch the way upstream builds it
-#      and opened like a person opens it (the Windows installer has its own workflow, windows-installer).
+#      way. The answers of the Mac are compared with those of Windows file by file.
+#
+# The Mac is an Intel one (macOS 15). GitHub's Macs with Apple Silicon are often all taken, and a job
+# that gets no machine in 15 minutes is cancelled, so they are asked for only on request: run the
+# workflow by hand with "apple_silicon" ticked, or put [apple-silicon] in the message of the commit.
+# Then macOS 15 and macOS 26 on Apple Silicon run as well (either one is enough), and on them
+# PCBSim.app is built from this branch the way upstream builds it and opened like a person opens it
+# (the Windows installer has its own workflow, windows-installer).
 # Published as the pre-release "mac-windows-latest".
 name: mac-windows
 
 on:
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: "Also run on Macs with Apple Silicon (macOS 15 and 26), when GitHub has such machines free"
+        type: boolean
+        default: false
   push:
     paths:
       - ".github/workflows/mac-windows.yml"
@@ -120,26 +130,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # What PCBSim was written on and what its PCBSim.app is built for: a Mac with Apple Silicon.
-          # GitHub's machines of this kind are sometimes all taken, and a job that gets none in
-          # 15 minutes is cancelled; so two system versions are asked for, and either one is enough.
-          - chip: Apple Silicon
-            system: macOS 15
-            runner: macos-15
-            label: macos
-          - chip: Apple Silicon
-            system: macOS 26
-            runner: macos-26
-            label: macos-26
-          # A Mac with the processor family of the Windows machine.
-          - chip: Intel
-            system: macOS 15
-            runner: macos-15-intel
-            label: macos-intel
+        # The Intel Mac always; the two Macs with Apple Silicon (what PCBSim was written on and what its
+        # PCBSim.app is built for) only when asked for, as the comment at the top explains.
+        include: ${{ fromJSON((inputs.apple_silicon || contains(github.event.head_commit.message, '[apple-silicon]')) && '[{"chip":"Intel","system":"macOS 15","runner":"macos-15-intel","label":"macos-intel"},{"chip":"Apple Silicon","system":"macOS 15","runner":"macos-15","label":"macos"},{"chip":"Apple Silicon","system":"macOS 26","runner":"macos-26","label":"macos-26"}]' || '[{"chip":"Intel","system":"macOS 15","runner":"macos-15-intel","label":"macos-intel"}]') }}
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
       LABEL: ${{ matrix.label }}
     steps:
       - name: Check out PCBSim
@@ -150,14 +148,14 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Homebrew libraries (the README's list, ngspice, and what the .app is built with)
+      - name: Homebrew libraries (the README's list, and ngspice)
         run: |
           sw_vers
           sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
-          for FORMULA in ninja pkg-config glib pixman libgcrypt libslirp sdl2 libngspice uv arduino-cli; do
+          for FORMULA in ninja pkg-config glib pixman libgcrypt libslirp sdl2 libngspice; do
             brew list --versions "$FORMULA" > /dev/null 2>&1 || brew install "$FORMULA" || echo "::warning::could not install $FORMULA"
           done
-          brew list --versions ninja glib pixman libgcrypt libslirp sdl2 libngspice uv arduino-cli || true
+          brew list --versions ninja glib pixman libgcrypt libslirp sdl2 libngspice || true
 
       - name: Read the pinned QEMU tag and the patch hash
         id: pin
@@ -303,6 +301,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p report-macos
+          brew install uv arduino-cli
           empacotar/mac/construir.sh "$RUNNER_TEMP/saida" 2>&1 | tee report-macos/mac-app-build.txt
           ls -l "$RUNNER_TEMP/saida"
 
@@ -579,16 +578,15 @@ jobs:
             fi
           done
           cp -n artifacts/test-firmware/firmware-images.json publish/ 2> /dev/null || true
-          echo "firmware: ${{ needs.firmware.result }}, macos (both): ${{ needs.macos.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
+          echo "firmware: ${{ needs.firmware.result }}, macos: ${{ needs.macos.result }}, windows: ${{ needs.windows.result }}" > publish/job-status.txt
           ls -la publish
           {
-            echo "PCBSim on macOS (Apple Silicon and Intel) and on native Windows: the same commit, the same Python, the same KiCad, the same firmware images."
-            echo "The files with macos in their name are of macOS 15 on Apple Silicon, macos-26 of macOS 26 on Apple Silicon, macos-intel of the Intel Mac."
+            echo "PCBSim on macOS and on native Windows: the same commit, the same Python, the same KiCad, the same firmware images."
+            echo "The files with macos-intel in their name are of the Intel Mac (macOS 15); when Macs with Apple Silicon were asked for and got a machine,"
+            echo "macos is macOS 15 and macos-26 is macOS 26 on Apple Silicon."
             echo
             echo "Jobs: macos ${{ needs.macos.result }}, windows ${{ needs.windows.result }}. Branch ${GITHUB_REF_NAME}, commit ${GITHUB_SHA::7}."
-            echo "Start with examples-comparison-macos-windows.md, tests-comparison-macos-windows.md and end-to-end-comparison-macos-windows.md"
-            echo "(and the same files for each of the other Macs)."
-            echo "The mac-app-*.png files are screenshots of PCBSim.app built from this branch; mac-app-check.json says what was seen."
+            echo "Start with examples-comparison-macos-intel-windows.md, tests-comparison-macos-intel-windows.md and end-to-end-comparison-macos-windows.md."
           } > notes.md
           gh release delete "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2> /dev/null || true
           gh release create "$RELEASE_TAG" publish/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \

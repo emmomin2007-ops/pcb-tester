@@ -308,7 +308,8 @@ para correr os do patch: `PCBSIM_QEMU_ENTRADAS=~/.pcbsim/qemu-pcbsim/bin/qemu-sy
 O GitHub Actions (`.github/workflows/testes.yml`) corre os outros em cada push e
 pull request, em Linux, com Python 3.11 e 3.14. Os workflows `windows-qemu` e
 `windows-tests` correm todos, com o QEMU, o kicad-cli, o ngspice e o Renode, em
-Windows e em Linux, e o `windows-installer` constrói o instalador, instala-o e usa-o
+Windows e em Linux, o `windows-installer` constrói o instalador, instala-o e usa-o, e o
+`mac-windows` compara as respostas e as simulações do Mac com as do Windows
 (ver [docs/windows.md](docs/windows.md)).
 
 ## Limitações conhecidas

@@ -86,7 +86,7 @@ aberta e sai.
 ## Como é verificado
 
 Três workflows do GitHub Actions correm em cada alteração, em máquinas Windows
-(`windows-2022`) e Linux (a referência):
+(`windows-2022`) e Linux (a referência), e um quarto põe o Windows ao lado do Mac:
 
 - `windows-qemu`: compila o QEMU com o patch nos dois sistemas com o comando do
   pcbsim e compara-os verificação a verificação (os dispositivos do pcbsim, as
@@ -101,9 +101,23 @@ Três workflows do GitHub Actions correm em cada alteração, em máquinas Windo
 - `windows-installer`: constrói a aplicação e o instalador (`empacotar/windows/construir.py`)
   e, noutra máquina sem nada do pcbsim, instala-o, vê o que traz, abre um projeto na
   janela, compila o firmware com o PlatformIO da aplicação, simula e desinstala.
+- `mac-windows` (quando os seus ficheiros mudam, ou à mão): o mesmo commit num Mac do
+  GitHub e no Windows, com o mesmo Python, o mesmo KiCad e as mesmas imagens de firmware.
+  Correm os testes, o `pcbsim simular` do princípio ao fim e todos os exemplos: o que a
+  janela mostra no Preparar, o que a linha de comandos e o servidor MCP respondem, e
+  simulações determinísticas com entradas a mudar a meio. As respostas comparam-se
+  ficheiro a ficheiro; nas simulações, os eventos da placa têm de ser os mesmos nos
+  mesmos instantes e as linhas da série as mesmas pela mesma ordem (o instante de uma
+  linha da série é o da leitura, e pode cair um passo ao lado em qualquer sistema:
+  `.github/scripts/pcbsim_events.py`). O Mac é um Intel (macOS 15). Os Macs com Apple
+  Silicon do GitHub estão muitas vezes todos ocupados, por isso só entram a pedido
+  (correr o workflow à mão com `apple_silicon`, ou `[apple-silicon]` na mensagem do
+  commit); aí constrói-se também o PCBSim.app deste ramo (`empacotar/mac/construir.sh`)
+  e abre-se como uma pessoa o abre.
 
-Os resultados ficam nas Releases `windows-qemu-latest`, `windows-tests-latest` e
-`windows-installer-latest` (esta com o instalador, quando a verificação passa).
+Os resultados ficam nas Releases `windows-qemu-latest`, `windows-tests-latest`,
+`windows-installer-latest` (esta com o instalador, quando a verificação passa) e
+`mac-windows-latest`.
 
 ## Limitações conhecidas
 
